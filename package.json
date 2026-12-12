@@ -1,0 +1,37 @@
+{
+  "name": "@abhirup-dev/excalidraw-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "src",
+    "cli",
+    "skills"
+  ],
+  "bin": {
+    "excalidraw": "./cli/excalidraw.ts"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    "./*": "./src/*"
+  },
+  "scripts": {
+    "start": "bun src/sidecar/main.ts",
+    "test": "bun test",
+    "check": "tsc --noEmit && bun test"
+  },
+  "dependencies": {
+    "@excalidraw/common": "0.18.0-4ce8305",
+    "@excalidraw/element": "0.18.0-4ce8305",
+    "@excalidraw/mermaid-to-excalidraw": "3.6.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "jsdom": "26.1.0",
+    "path-data-parser": "0.1.0",
+    "roughjs": "4.6.6"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.4",
+    "@types/bun": "1.4.4",
+    "typescript": "7.0.2"
+  }
+}
