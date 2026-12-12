@@ -1,8 +1,10 @@
 // Every board this sidecar owns: its elements (the board store), the converted scene the mods see, its undo
 // history, and the mod sockets subscribed to it. REST or a WebSocket can load a board on first use.
 // The SDK conversion is injected, so this is unit-tested without it.
+
 import type { BoardInfo, Boards } from "../board/http.ts";
-import { Board, type BoardChange } from "../board/store.ts";
+import { cameraShot } from "../board/shot.ts";
+import { Board, type BoardChange, BoardError as CameraError } from "../board/store.ts";
 import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoard } from "../canvas/protocol.ts";
 import type { CanvasElement } from "../canvas/types.ts";
 import { logger } from "../log/log.mjs";
@@ -84,6 +86,14 @@ class Live {
     return (this.converting ?? this.reconvert()).then(() => this.hasScene);
   }
 
+  async camera(body: Record<string, unknown>) {
+    if (!this.viewers.size) throw new CameraError("Open the board in a viewer first", 409);
+    await this.converting;
+    const shot = cameraShot(body, this.prepared);
+    this.broadcast(shot);
+    return { success: true, subscribers: this.viewers.size, shot };
+  }
+
   broadcast(m: ServerMessage): void {
     const data = frame(this.id, m);
     for (const v of this.viewers) v.send(data);
@@ -151,6 +161,10 @@ export class Registry implements Boards {
       this.log(`board ${id} ${state ? "restored" : "created"}`);
     }
     return b;
+  }
+
+  camera(id: string, body: Record<string, unknown>) {
+    return this.get(id).camera(body);
   }
 
   board(id: string): Board {

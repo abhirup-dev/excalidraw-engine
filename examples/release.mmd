@@ -1,0 +1,16 @@
+gantt
+    title Agent Boards • Release plan
+    dateFormat YYYY-MM-DD
+    axisFormat %d %b
+    section Engine
+    Scene fidelity :done, scene, 2026-12-01, 4d
+    Durable saves :done, save, after scene, 3d
+    Media bridge :active, media, after save, 5d
+    section Clients
+    Native shell :done, shell, 2026-12-02, 6d
+    Mac sync :crit, sync, after shell, 4d
+    Herdr adapter :adapter, after save, 4d
+    section Validation
+    Offline recovery :crit, replay, after sync, 3d
+    Visual checks :visual, after media, 4d
+    Pilot :milestone, pilot, after visual, 0d

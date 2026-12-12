@@ -19,6 +19,7 @@ import { BoardSaver, boardsDir } from "./save.ts";
 type Socket = ServerWebSocket<unknown>;
 export interface Host {
   relay?: Remote;
+  cacheImage?(element: import("../canvas/types.ts").CanvasElement): string | undefined;
   follow?(ws: Socket, board: string, on: boolean): void;
   close?(ws: Socket): void;
 }
@@ -29,7 +30,10 @@ export function startEngine(host: Host = {}) {
   process.on("uncaughtException", (e) => log(`uncaught: ${e.stack ?? String(e)}`));
   process.on("unhandledRejection", (e) => log(`unhandled rejection: ${String(e)}`));
 
-  const convert = (raw: readonly RawElement[]) => prepareEditorScene(withSeeds(raw));
+  const convert = async (raw: readonly RawElement[]) => {
+    const scene = await prepareEditorScene(withSeeds(raw));
+    return scene.map((el) => (el.type === "image" && host.cacheImage ? { ...el, cacheKey: host.cacheImage(el) } : el));
+  };
 
   const saver = new BoardSaver(boardsDir(), log);
   const boards = new Registry(convert, log, host.relay, saver);

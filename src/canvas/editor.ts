@@ -70,7 +70,9 @@ export interface TextEdit {
   readonly text: string;
   readonly fontSize: number;
   readonly color: string;
-  readonly align: "left" | "center";
+  readonly align: "left" | "center" | "right";
+  readonly fontFamily: number;
+  readonly draft?: string;
 }
 
 interface Pending {
@@ -198,7 +200,7 @@ export class Editor {
 
   /** A press at world (x, y). `tol` is the hit slop in world units (a few screen px / zoom). */
   down(x: number, y: number, m: Mods, clicks: number, tol: number): void {
-    if (this.editing) this.commitText(this.editing.text);
+    if (this.editing) this.commitText(this.editing.draft ?? this.editing.text);
     const els = this.elements();
     if (this.tool === "eraser") {
       this.gesture = { kind: "erase" };
@@ -433,7 +435,8 @@ export class Editor {
         text: hit.text,
         fontSize: hit.fontSize,
         color: hit.strokeColor,
-        align: "left",
+        align: hit.textAlign,
+        fontFamily: hit.fontFamily,
       };
     } else if (hit && hit.type !== "freedraw") {
       const label = boundTexts(els, new Set([hit.id]))[0];
@@ -443,13 +446,14 @@ export class Editor {
         id: label?.id ?? `${hit.id}-label`,
         isNew: false,
         containerId: hit.id,
-        x: b.minX,
-        y: (b.minY + b.maxY) / 2 - (fontSize * 1.25) / 2,
-        width: Math.max(40, b.maxX - b.minX),
+        x: label?.x ?? b.minX,
+        y: label?.y ?? (b.minY + b.maxY) / 2 - (fontSize * 1.25) / 2,
+        width: label?.width ?? b.maxX - b.minX,
         text: label?.text ?? "",
         fontSize,
         color: label?.strokeColor ?? s.strokeColor,
-        align: "center",
+        align: label?.textAlign ?? "center",
+        fontFamily: label?.fontFamily ?? 5,
       };
     } else {
       this.editing = {
@@ -463,9 +467,14 @@ export class Editor {
         fontSize: s.fontSize,
         color: s.strokeColor,
         align: "left",
+        fontFamily: 5,
       };
     }
     this.selected.clear();
+  }
+
+  updateDraft(draft: string): void {
+    if (this.editing) this.editing = { ...this.editing, draft };
   }
 
   /** Closes the text editor, writing `text` back (empty text deletes a text element). */

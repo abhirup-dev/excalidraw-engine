@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { attachFiles, collectFiles } from "../board/media.ts";
 import { sceneFile } from "../board/scene-file.ts";
 import {
   type BoardElement,
@@ -101,7 +102,12 @@ export class BoardSaver {
       if (state !== undefined && !isRecord(state)) throw new Error("Invalid herdrDraw scene metadata");
       return {
         ...readBoardState(
-          state?.rawElements === undefined ? data.elements : state.rawElements,
+          Array.isArray(state?.rawElements ?? data.elements)
+            ? attachFiles(
+                state?.rawElements === undefined ? data.elements : (state.rawElements as object[]),
+                data.files,
+              )
+            : state?.rawElements,
           state?.blocks,
           state?.snapshots,
         ),
@@ -161,6 +167,7 @@ export class BoardSaver {
       const data = {
         ...sceneFile(elements, blocks),
         ...extras,
+        ...(extras?.files ? { files: { ...extras.files, ...collectFiles(elements) } } : {}),
         herdrDraw: {
           rawElements: elements,
           ...(blocks.length ? { blocks } : {}),

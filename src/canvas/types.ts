@@ -1,6 +1,6 @@
 // The subset of Excalidraw's element format the canvas draws and edits. Field names and meanings match
 // @excalidraw/excalidraw 0.18 so scenes round-trip with excalidraw.com and the excalidraw skill.
-// Out of scope by decision: images, embeds/iframes, frames, libraries, collaboration.
+// Rich media carries portable file data. Hosts decide how to display it.
 import type { Op } from "roughjs/bin/core";
 
 export type PathOp = Op;
@@ -33,6 +33,7 @@ export interface Binding {
 }
 
 interface Base {
+  readonly customData?: Record<string, unknown>;
   readonly id: string;
   readonly x: number;
   readonly y: number;
@@ -94,7 +95,13 @@ export interface TextElement extends Base {
   readonly lineHeight: number;
 }
 
-export type CanvasElement = ShapeElement | LinearElement | FreedrawElement | TextElement;
+export interface MediaElement extends Base {
+  readonly type: "image" | "frame";
+  readonly name?: string;
+  readonly fileId?: string;
+  readonly cacheKey?: string | undefined;
+}
+export type CanvasElement = MediaElement | ShapeElement | LinearElement | FreedrawElement | TextElement;
 export type ElementType = CanvasElement["type"];
 
 const DRAWN_TYPES: ReadonlySet<string> = new Set<ElementType>([
@@ -104,6 +111,8 @@ const DRAWN_TYPES: ReadonlySet<string> = new Set<ElementType>([
   "arrow",
   "line",
   "freedraw",
+  "image",
+  "frame",
   "text",
 ]);
 

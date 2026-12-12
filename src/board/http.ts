@@ -2,6 +2,7 @@
 // that the excalidraw skill's CLI uses (element CRUD, batch, search, clear, snapshots, headless screenshots,
 // health). A plain (boards, Request) -> Response function, so tests need no port.
 import { isLocalBoardId } from "../canvas/protocol.ts";
+import { collectFiles } from "./media.ts";
 import { compileMermaidBlock } from "./mermaid-block.ts";
 import { render } from "./render.ts";
 import { type Board, type BoardChange, type BoardElement, BoardError, type DiagramBlock, isBlockId } from "./store.ts";
@@ -17,6 +18,7 @@ export interface BoardInfo {
 export interface Boards {
   /** The board, opened on first use. */
   board(id: string): Board;
+  camera?(id: string, body: Record<string, unknown>): Promise<unknown>;
   info(id: string): BoardInfo;
   list(): BoardInfo[];
   change?(id: string, job: () => Promise<BoardChange | undefined>): Promise<void>;
@@ -58,6 +60,7 @@ export async function handle(boards: Boards, req: Request): Promise<Response> {
 async function route(boards: Boards, id: string, req: Request, path: string, q: URLSearchParams): Promise<Response> {
   const b = boards.board(id);
   const key = `${req.method} ${path}`;
+  if (key === "POST /api/camera" && boards.camera) return json(await boards.camera(id, await body(req)));
   if (key === "GET /health") {
     const info = boards.info(id);
     return json({
@@ -222,16 +225,20 @@ async function screenshot(b: Board, o: Record<string, unknown>): Promise<Respons
     o[k] !== undefined && ok(o[k]) ? { [k]: o[k] as T } : {};
   const isNum = (v: unknown) => typeof v === "number";
   const isBool = (v: unknown) => typeof v === "boolean";
-  const r = await render(b.list(), {
-    format: o.format,
-    ...pick<boolean>("background", isBool),
-    ...pick<boolean>("dark", isBool),
-    ...pick<boolean>("embedFonts", isBool),
-    ...pick<number>("scale", isNum),
-    ...pick<number>("padding", isNum),
-    ...pick<string[]>("elementIds", Array.isArray),
-    ...pick<string>("frameId", (v) => typeof v === "string"),
-  });
+  const r = await render(
+    b.list(),
+    {
+      format: o.format,
+      ...pick<boolean>("background", isBool),
+      ...pick<boolean>("dark", isBool),
+      ...pick<boolean>("embedFonts", isBool),
+      ...pick<number>("scale", isNum),
+      ...pick<number>("padding", isNum),
+      ...pick<string[]>("elementIds", Array.isArray),
+      ...pick<string>("frameId", (v) => typeof v === "string"),
+    },
+    collectFiles(b.list()),
+  );
   return json({
     success: true,
     format: r.format,

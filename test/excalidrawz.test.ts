@@ -432,7 +432,7 @@ test("syncs scenes, patches and editor ops through a real sidecar without echo",
             upsert: [
               { ...beforePatch, x: 13 },
               { ...arrow, id: "sparse-wire-arrow", startBinding: { elementId: "missing", gap: 4, focus: 0 } },
-              { ...rect("image"), type: "image" },
+              { ...rect("image"), type: "iframe" },
             ],
           },
         }),
@@ -452,7 +452,7 @@ test("syncs scenes, patches and editor ops through a real sidecar without echo",
     expect(helper.calls).toHaveLength(previousApplies + 1);
     expect(helper.scene.some(({ id }) => id === "image")).toBe(false);
     expect(window.agentBoardSync?.status).toMatchObject({
-      warning: expect.stringContaining("image"),
+      warning: expect.stringContaining("iframe"),
       phase: "synced",
     });
     await Bun.sleep(350);

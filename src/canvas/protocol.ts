@@ -27,6 +27,7 @@ export interface BoardFrame<M> {
 
 /** Sidecar -> mod. `scene` replaces everything; `patch` upserts and deletes by id. `rev` increases by one per message. */
 export type ServerMessage =
+  | import("./camera.ts").Shot
   | { readonly type: "scene"; readonly rev: number; readonly elements: readonly CanvasElement[] }
   | {
       readonly type: "patch";
@@ -70,7 +71,7 @@ export type ClientMessage =
   | { readonly type: "undo" }
   | { readonly type: "redo" };
 
-const SERVER_TYPES: ReadonlySet<unknown> = new Set(["scene", "patch", "status", "preview", "history"]);
+const SERVER_TYPES: ReadonlySet<unknown> = new Set(["camera", "scene", "patch", "status", "preview", "history"]);
 const CLIENT_TYPES: ReadonlySet<unknown> = new Set(["subscribe", "unsubscribe", "preview", "ops", "undo", "redo"]);
 
 function parse<M>(raw: string, types: ReadonlySet<unknown>): BoardFrame<M> | null {

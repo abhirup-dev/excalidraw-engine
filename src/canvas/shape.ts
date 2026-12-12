@@ -53,6 +53,7 @@ const generate = ShapeCache.generateElementShape as unknown as (e: CanvasElement
 
 /** Renderer-neutral paints for an element: what to stroke and fill, in element-local coordinates. */
 export function elementPaints(e: CanvasElement): Paint[] {
+  if (e.type === "image" || e.type === "frame") return [];
   const shape = generate(e, null);
   const parts = Array.isArray(shape) ? shape : [shape];
   const paints: Paint[] = [];

@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> Opening
+    Opening --> Synced : Load scene
+    Synced --> Pending : Edit
+    Pending --> Synced : Confirm
+    Pending --> Offline : Disconnect
+    Offline --> Rebase : Reconnect
+    Rebase --> Pending : Replay
+    Rebase --> Conflict : Remote delete
+    Conflict --> Synced : Resolve
+    Synced --> [*] : Close

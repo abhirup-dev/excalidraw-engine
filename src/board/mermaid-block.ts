@@ -141,6 +141,7 @@ function ribbon(path: SvgElement): Skeleton {
   const relative = [...points, first].map(([px, py]): Point => [px - x, py - y]);
   return {
     type: "line",
+    polygon: true,
     x,
     y,
     ...pointsSize(relative),

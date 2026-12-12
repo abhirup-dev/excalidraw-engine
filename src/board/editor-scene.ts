@@ -42,6 +42,7 @@ function editorFields(raw: RawElement, prepared: Element, active: ReadonlySet<st
   const element = isNative(raw) ? nativeFields(raw, prepared, active) : { ...prepared };
   return {
     ...element,
+    ...(raw.type === "line" && typeof raw.polygon === "boolean" ? { polygon: raw.polygon } : {}),
     index: raw.index,
     version: Number.isSafeInteger(raw.version) ? raw.version : prepared.version,
     versionNonce: Number.isSafeInteger(raw.versionNonce)

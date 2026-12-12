@@ -6,7 +6,7 @@
   let url;
   let journalKey;
   const remote = { captureUpdate: "NEVER" };
-  const supported = new Set(["rectangle", "ellipse", "diamond", "arrow", "line", "freedraw", "text"]);
+  const supported = new Set(["rectangle", "ellipse", "diamond", "arrow", "line", "freedraw", "text", "frame", "image"]);
   const metadata = new Set(["id", "type", "version", "versionNonce", "updated", "isDeleted", "paints"]);
   // Non-optional fields shared by the Swift generic, linear, arrow, text and freedraw models.
   // Identity comes from the sidecar. Dimensions and enum fields are handled separately below.
@@ -117,7 +117,16 @@
     localWarning = ignored.length ? `Unsupported editor types stay local: ${ignored.join(", ")}` : null;
     const active = live.filter((el) => supported.has(el.type));
     return new Map(
-      active.map((el) => {
+      active.map((original) => {
+        let el = original;
+        if (el.type === "image" && el.fileId) {
+          const file = helper._api.getFiles?.()[el.fileId];
+          if (file && !el.customData?.agentFile) {
+            if (/^image\/(png|jpeg|webp|gif)$/.test(file.mimeType))
+              el = { ...el, customData: { ...el.customData, agentFile: file } };
+            else localWarning = "Unsupported image format. Keep a local copy.";
+          }
+        }
         const saved = previous.get(el.id);
         // Repair can change a binding without changing the element's version.
         const reuse = sameVersion(saved, el) && (!repaired || sameValue(saved, el));
@@ -206,6 +215,10 @@
     if (!before) return after ? { op: "create", element: elementFromWire(after) } : null;
     if (!after) return { op: "remove", ids: [before.id] };
     const fields = changedFields(before, after);
+    // Layout is derived from text and container geometry. WebKit and the
+    // headless renderer measure fonts differently, even for identical text.
+    if (after.type === "text" && after.containerId && before.containerId === after.containerId)
+      for (const key of ["x", "y", "width", "height"]) delete fields[key];
     return Object.keys(fields).length ? { op: "update", id: after.id, fields } : null;
   }
 
@@ -332,7 +345,7 @@
     if (changed) saveJournal();
   }
 
-  function elementFromWire({ paints: _paints, ...element }) {
+  function elementFromWire({ paints: _paints, cacheKey: _cacheKey, ...element }) {
     return element;
   }
 
@@ -366,6 +379,16 @@
     if (!["solid", "dashed", "dotted"].includes(el.strokeStyle)) el.strokeStyle = "solid";
 
     normalizeGeometry(el);
+    // Older boards encoded polygons by repeating the starting point.
+    if (
+      el.type === "line" &&
+      el.polygon === undefined &&
+      el.points.length > 3 &&
+      sameValue(el.points[0], el.points.at(-1)) &&
+      el.backgroundColor !== "transparent"
+    )
+      el.polygon = true;
+    if (el.strokeColor === "none") el.strokeColor = "transparent";
     if (el.type === "text") normalizeText(el);
     return el;
   }
@@ -438,16 +461,78 @@
     return elements.map((el) => (indexed(el) ? sorted[cursor++] : el));
   }
 
+  let motionFrame, layer;
+  function motion() {
+    motionFrame = undefined;
+    if (stopped || !window.agentBoardFlowPoint || !window.document?.body) return;
+    const animated = helper.getElementsIncludingDeleted().filter((el) => !el.isDeleted && el.customData?.flow === true);
+    if (!animated.length || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      layer?.remove();
+      layer = null;
+      return;
+    }
+    if (!layer) {
+      layer = document.createElement("div");
+      Object.assign(layer.style, {
+        position: "fixed",
+        inset: "0",
+        pointerEvents: "none",
+        overflow: "hidden",
+        zIndex: "1",
+      });
+      document.body.appendChild(layer);
+    }
+    const state = helper._api.getAppState(),
+      zoom = state.zoom.value;
+    let count = 0;
+    for (const el of animated) {
+      const point = window.agentBoardFlowPoint(el, Date.now());
+      if (!point) continue;
+      const dot = layer.children[count++] ?? layer.appendChild(document.createElement("div"));
+      const left = (point[0] + state.scrollX) * zoom + state.offsetLeft - 5;
+      const top = (point[1] + state.scrollY) * zoom + state.offsetTop - 5;
+      Object.assign(dot.style, {
+        position: "absolute",
+        width: "10px",
+        height: "10px",
+        borderRadius: "50%",
+        background: "#0ca678",
+        boxShadow: "0 0 0 2px white",
+        transform: "translate(" + left + "px," + top + "px)",
+      });
+    }
+    while (layer.children.length > count) layer.lastChild.remove();
+    if (count) motionFrame = window.requestAnimationFrame(motion);
+  }
   let fitted = false;
   function applyRemote(elements) {
     const endSuppression = helper._beginStateChangeSuppression?.();
     applying = true;
     try {
       // The fork's replace helper repairs bindings, then calls updateScene once without recording undo.
+      const files = elements.flatMap((el) => {
+        const file = el.customData?.agentFile;
+        if (el.type !== "image" || el.isDeleted || !file || file.id !== el.fileId || helper._api.getFiles?.()[file.id])
+          return [];
+        if (
+          !/^image\/(png|jpeg|webp|gif)$/.test(file.mimeType) ||
+          !file.dataURL?.startsWith("data:" + file.mimeType + ";base64,")
+        )
+          return [];
+        return [file];
+      });
+      if (files.length) helper._api.addFiles(files);
       helper.replaceAllElements(orderedForRestore(elements), remote);
+      if (!motionFrame && elements.some((el) => el.customData?.flow))
+        motionFrame = window.requestAnimationFrame?.(motion);
       if (!fitted && elements.some((element) => !element.isDeleted)) {
         fitted = true;
-        helper._api.scrollToContent?.(undefined, { fitToContent: true, animate: false });
+        // Wait until the host finishes applying its initial document viewport.
+        window.requestAnimationFrame?.(() =>
+          window.requestAnimationFrame(() => {
+            if (!stopped) helper.zoomToFit?.({ animate: false, duration: 0, viewportZoomFactor: 0.76 });
+          }),
+        );
       }
       baseline = readEditor(baseline, true);
       return true;
@@ -591,7 +676,35 @@
     report();
   }
 
+  let cameraFrame;
+  function moveCamera(shot) {
+    if (shot.viewer === "herdr" || !window.agentBoardCamera) return;
+    const api = helper._api;
+    const { width, height, scrollX, scrollY, zoom } = api.getAppState();
+    const from = { zoom: zoom.value, offsetX: scrollX * zoom.value, offsetY: scrollY * zoom.value };
+    const { frameShot, interpolateCamera } = window.agentBoardCamera;
+    const goal = frameShot(from, width, height, shot);
+    const start = performance.now();
+    const duration = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : shot.duration;
+    if (cameraFrame) window.cancelAnimationFrame(cameraFrame);
+    const step = () => {
+      if (stopped) return;
+      const t = duration ? (performance.now() - start) / duration : 1;
+      const cam = interpolateCamera(from, goal, t);
+      api.updateScene({
+        appState: { zoom: { value: cam.zoom }, scrollX: cam.offsetX / cam.zoom, scrollY: cam.offsetY / cam.zoom },
+        ...remote,
+      });
+      cameraFrame = t < 1 ? window.requestAnimationFrame(step) : undefined;
+    };
+    step();
+  }
+
   function accept(msg) {
+    if (msg.type === "camera") {
+      moveCamera(msg);
+      return;
+    }
     if (msg.type === "error") {
       status.error = String(msg.detail ?? msg.message ?? msg.error ?? "Sidecar reported an error");
       report();
@@ -721,6 +834,9 @@
     }
     captureBeforeExit();
     stopped = true;
+    if (cameraFrame) window.cancelAnimationFrame(cameraFrame);
+    if (motionFrame) window.cancelAnimationFrame(motionFrame);
+    layer?.remove();
     unsubscribe?.();
     window.removeEventListener?.("pagehide", captureBeforeExit);
     clearInterval(fallbackPoll);

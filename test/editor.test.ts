@@ -295,3 +295,24 @@ describe("editor", () => {
     expect(ed.tool).toBe("text");
   });
 });
+
+test("a typed draft stays distinct from the original until Escape or click-away commits it", () => {
+  const label = {
+    ...newElement("text", 30, 12, DEFAULT_STYLE, "lbl", 1),
+    width: 40,
+    height: 26,
+    text: "old",
+    textAlign: "center" as const,
+    containerId: "a",
+  };
+  const { ed, ops } = setup([rect("a", 0, 0), label]);
+  ed.down(35, 18, none, 2, 2);
+  ed.updateDraft("new");
+  expect(ed.editing).toMatchObject({ text: "old", draft: "new", x: 30, y: 12, width: 40 });
+  ed.commitText("new");
+  expect(ops()).toEqual([[{ op: "label", containerId: "a", text: "new" }]]);
+  ed.down(35, 18, none, 2, 2);
+  ed.updateDraft("clicked away");
+  ed.down(250, 150, none, 1, 2);
+  expect(ops()).toEqual([[{ op: "label", containerId: "a", text: "clicked away" }]]);
+});

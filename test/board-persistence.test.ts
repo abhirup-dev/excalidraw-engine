@@ -299,7 +299,8 @@ test("legacy scenes restore lazily while a malformed saved board stays protected
     socket = ws;
     ws.send(frame("legacy", { type: "subscribe" }));
     const scene = await until(() => messages.map(({ msg }) => msg).find((msg) => msg.type === "scene"), "legacy scene");
-    expect(scene.elements.map(({ id }) => id)).toEqual(["back", "route", "front"]);
+    expect(scene.elements.map(({ id }) => id)).toEqual(["back", "route", "front", "image"]);
+    expect(scene.elements.at(-1)).toMatchObject({ customData: { agentFile: files.asset } });
     expect(scene.elements.find(({ id }) => id === route.id)).toMatchObject(route);
 
     ws.send(frame("damaged", { type: "subscribe" }));

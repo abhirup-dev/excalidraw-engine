@@ -2,11 +2,13 @@
 // the excalidraw skill uses, against one board's REST URL. Results are JSON on stdout (except `describe`, and raw
 // content without --out); diagnostics on stderr. Exit codes: 0 ok, 1 error, 2 usage, 3 board unreachable.
 //   await run(["add", "-"], { url: "http://127.0.0.1:3077/b/t72", ensure })   -> exit code
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type Alignment, align, type Direction, distribute, duplicate, group, setLocked, ungroup } from "./arrange.ts";
 import { BoardClient, BoardHttpError, UnreachableError } from "./client.ts";
+import { attachFiles, collectFiles } from "./media.ts";
 import { labelOverflowWarnings } from "./overflow.ts";
 import { describeScene, prepareElement, prepareUpdate } from "./prepare.ts";
 import { renderingWarnings } from "./render.ts";
@@ -260,8 +262,9 @@ async function importScene({ c, pos, flags, text }: Ctx): Promise<void> {
   if (!Array.isArray(els) || (!els.length && !Array.isArray(blocks)))
     throw new Error("No elements found in the import data");
   const mode = flags.replace ? "replace" : "merge";
-  await c.batch(els, mode === "replace", blocks);
-  print({ success: true, imported: els.length, files: 0, mode });
+  const attached = attachFiles(els, Array.isArray(data) ? undefined : (data as { files?: unknown })?.files, true);
+  await c.batch(attached, mode === "replace", blocks);
+  print({ success: true, imported: els.length, files: Object.keys(collectFiles(attached)).length, mode });
 }
 
 async function snapshot({ c, pos }: Ctx): Promise<void> {
@@ -381,6 +384,69 @@ export const COMMANDS: Record<string, Command> = {
     usage: "apply [patch.json|-]",
     summary: "Apply a {create,update,delete} patch; creating an existing id is an error",
     run: applyPatch,
+  },
+  camera: {
+    usage:
+      "camera fit | focus ID... | pan DX DY | center X Y | zoom SCALE [--viewer mac|herdr|all] [--duration ms] [--padding px] [--zoom scale]",
+    summary: "Move connected viewers without editing the board. Coordinates use canvas units and zoom 1 means 100%.",
+    flags: { viewer: "value", duration: "value", padding: "value", zoom: "value" },
+    run: async ({ c, pos, flags }) => {
+      const [action, ...args] = pos;
+      const opts: Record<string, unknown> = { action, viewer: str(flags.viewer) };
+      for (const name of ["zoom", "duration", "padding"])
+        if (flags[name] !== undefined) opts[name] = Number(flags[name]);
+      if (action === "focus") opts.ids = args;
+      else if (action === "zoom" && args.length === 1) opts.zoom = Number(args[0]);
+      else if ((action === "pan" || action === "center") && args.length === 2) {
+        opts.x = Number(args[0]);
+        opts.y = Number(args[1]);
+      } else if (action !== "fit" || args.length)
+        throw new UsageError("Expected fit, focus ID..., pan DX DY, center X Y or zoom SCALE");
+      print(await c.call("POST", "/api/camera", opts));
+    },
+  },
+  image: {
+    usage: "image <path> --size width,height [--at x,y] [--id name]",
+    summary: "Embed a PNG, JPEG, WebP or GIF in the board",
+    flags: { at: "value", size: "value", id: "value" },
+    run: async ({ c, pos, flags }) => {
+      const size = readBlockPosition(flags.size);
+      if (!pos[0] || !size || size.x <= 0 || size.y <= 0)
+        throw new UsageError("Supply an image and --size width,height");
+      const bytes = fs.readFileSync(pos[0]);
+      const mimeType =
+        bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
+          ? "image/png"
+          : bytes.subarray(0, 3).toString("hex") === "ffd8ff"
+            ? "image/jpeg"
+            : bytes.subarray(0, 3).toString() === "GIF"
+              ? "image/gif"
+              : bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP"
+                ? "image/webp"
+                : null;
+      if (!mimeType) throw new UsageError("Expected PNG, JPEG, WebP or GIF");
+      const fileId = createHash("sha1").update(bytes).digest("hex");
+      const agentFile = {
+        id: fileId,
+        mimeType,
+        created: Date.now(),
+        dataURL: "data:" + mimeType + ";base64," + bytes.toString("base64"),
+      };
+      const el = prepareElement({
+        id: str(flags.id) ?? crypto.randomUUID(),
+        type: "image",
+        fileId,
+        status: "saved",
+        scale: [1, 1],
+        crop: null,
+        customData: { agentFile },
+        ...(readBlockPosition(flags.at) ?? { x: 0, y: 0 }),
+        width: size.x,
+        height: size.y,
+      });
+      await c.batch([el]);
+      print({ success: true, id: el.id, fileId, mimeType, bytes: bytes.length });
+    },
   },
   add: {
     usage: "add [elements.json] (or stdin) | add --one '{...}'",
