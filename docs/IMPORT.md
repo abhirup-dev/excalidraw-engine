@@ -126,3 +126,9 @@ The snapshot has no image elements, so its import moved no blobs (images are cov
 If first open fails, check `excalidraw doctor` or `/health` (`importFailures`) for the board and reason. REST reads still show readable legacy elements. Writes return HTTP 409 and editor subscriptions stay disconnected until repair.
 
 Stop the daemon, run `excalidraw import --repair BOARD --dry-run`, then `excalidraw import --repair BOARD` and restart the daemon. Repair reads the configured boards directory unless you supply `--from DIR`. It refuses to overwrite a stored board. Valid elements commit together. The source file stays untouched. Inspect `<store_dir>/rejected/BOARD.json` for rejected elements, reasons and dropped image data. Ordinary imports also write this report for dropped images. Dry runs leave no report on disk.
+
+For a single portable scene use `board import scene.excalidraw --board NAME --if-rev REV`.
+The CLI accepts top-level blocks or Excalidraw's herdrDraw.blocks and validates
+raster attachments before replacing the scene. Use `board export --board NAME --json`
+to include the bytes. HTTP clients opt in with `GET /v2/boards/NAME/export?portable=1`.
+The default HTTP export carries file metadata only.
