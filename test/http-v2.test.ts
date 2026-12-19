@@ -169,3 +169,18 @@ test("compressed snapshot validates epoch and revision and resumes through an in
   await engine.boards.lifecycle("bootstrap", "restore");
   expect((await conditional()).headers.get("etag")).not.toContain(state.epoch);
 });
+
+test("public HTTP guide examples execute on a fresh board and reject stale history", async () => {
+  const guide = await Bun.file("docs/HTTP-v2.md").text();
+  const examples = [...guide.matchAll(/```json\n([^\n]+)\n```/g)].map((m) => JSON.parse(m[1]!));
+  expect(examples).toHaveLength(2);
+  expect(await call("guide", {})).toMatchObject({ status: 201 });
+  const { epoch, rev } = await call("guide/describe");
+  const add = { ...examples[0], ifEpoch: epoch, ifRev: rev };
+  expect(await call("guide/add", { ...add, dryRun: true })).toMatchObject({ rev: 0, dryRun: true, touched: ["card"] });
+  expect(await call("guide/add", add)).toMatchObject({ rev: 1, touched: ["card"] });
+  expect(await call("guide/add", add)).toMatchObject({ rev: 1, duplicate: true });
+  expect(await call("guide/tx", { ...examples[1], ifEpoch: "old" })).toMatchObject({ status: 409 });
+  expect(await call("guide/tx", { ...examples[1], ifEpoch: epoch })).toMatchObject({ rev: 2, touched: ["card"] });
+  expect(await call("guide/get?id=card")).toMatchObject({ element: { x: 90 } });
+});
