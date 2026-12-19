@@ -110,7 +110,17 @@ exactly one revision: the client's last known revision is `from` for the next `d
 `ack`. A gap (or an invalid message) means the client resubscribes with `since` its last applied revision.
 
 The originating client gets an `ack`, never a `delta`, for its own transaction, so there is nothing to recognise as
-an echo.
+an echo. A `duplicate` ack (below) is the exception to the one-revision rule: it reports an old revision and does
+not move the client's position.
+
+## Resends
+
+The engine remembers every committed transaction by `(board, client id, tx id)` for the retention window (default
+7 days, config `tx_retention_days`). A `tx` resent with the same ids (after a lost ack, a reconnect or an engine
+restart) is not applied again: the answer is the original `ack` (same `rev`, `results`, `elements` and `blocks`)
+with `duplicate: true`, and no delta goes out. A nacked transaction was never applied, so its resend is applied
+normally. After the window the ids are forgotten (the engine's hourly GC trims them, together with tombstones past
+each board's horizon) and a resend is a new transaction.
 
 ## Resume
 
@@ -118,7 +128,11 @@ an echo.
 
 - Same epoch, and `rev` at or after the board's garbage-collection horizon: one resume `delta` with every element,
   tombstone and block whose `changedRev > rev` (possibly empty, `from = rev`, `rev` = current).
-- Otherwise (new epoch, too old, or `rev` ahead of the board): a full `snapshot`.
+- Otherwise (new epoch, before the horizon, or `rev` ahead of the board), or when more than one snapshot part (500)
+  of elements changed: a full `snapshot`.
+
+Either way the session is subscribed from that point; live deltas continue from the delta's or snapshot's `rev`.
+Deleted blocks arrive as `{id, block: null}`. The client applies the resume delta before resending its outbox.
 
 ## Errors
 

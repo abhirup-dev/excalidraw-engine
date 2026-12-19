@@ -27,6 +27,7 @@ import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoa
 import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
+import { resumable } from "../core/gc.ts";
 import { convertRawElements } from "../core/legacy.ts";
 import { attachMedia, detachMedia } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
@@ -42,6 +43,8 @@ import {
   type NackCode as NackCodeV2,
   RETRYABLE_NACKS,
   type ServerMessage as ServerMessageV2,
+  SNAPSHOT_PART_ELEMENTS,
+  type Since,
   snapshotParts,
   tooManyOps,
 } from "../protocol/index.ts";
@@ -364,9 +367,32 @@ class Live {
   /** v2 sessions subscribed to this board. */
   readonly v2 = new Set<V2Sub>();
 
-  /** Adds a v2 subscriber and sends it the board as a chunked snapshot; nothing can commit in between. */
-  v2Subscribe(sub: V2Sub): void {
+  /**
+   * Adds a v2 subscriber and sends it where the board stands; nothing can commit in between. With a usable `since`
+   * (same epoch, at or after the GC horizon, not ahead) that is one resume delta of everything changed after it
+   * (tombstones and deleted blocks included); otherwise, or when more than a snapshot part changed, a snapshot.
+   */
+  v2Subscribe(sub: V2Sub, since?: Since): void {
     const row = this.canon.board(this.id) ?? this.canon.createBoard(this.id, { now: Date.now() });
+    if (since && resumable(row, since)) {
+      const changed = this.canon.elements(this.id, { since: since.rev, includeDeleted: true }).map((s) => s.element);
+      if (changed.length <= SNAPSHOT_PART_ELEMENTS) {
+        const delta: ServerMessageV2 = {
+          type: "delta",
+          board: this.id,
+          rev: row.rev,
+          from: since.rev,
+          tx: null,
+          elements: changed,
+          blocks: this.canon.blocksSince(this.id, since.rev),
+          files: this.filesFor(changed),
+          comments: [],
+        };
+        sub.send(JSON.stringify(delta));
+        this.v2.add(sub);
+        return;
+      }
+    }
     const elements = this.canon.elements(this.id).map((s) => s.element);
     const parts = snapshotParts(elements);
     const blocks = this.canon.blocks(this.id);
@@ -683,13 +709,13 @@ export class Registry implements Boards {
    * Subscribes a v2 session to a local board: waits for a restored board's first derivation, then sends the
    * snapshot and starts deltas. Throws when the board id is invalid or its saved scene cannot be loaded.
    */
-  async v2Subscribe(sub: V2Sub, id: string): Promise<void> {
+  async v2Subscribe(sub: V2Sub, id: string, since?: Since): Promise<void> {
     if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
     const b = this.get(id);
     const ready = b.ready();
     if (ready && !(await ready)) throw new Error("Saved scene could not be prepared");
     b.v2.delete(sub);
-    b.v2Subscribe(sub);
+    b.v2Subscribe(sub, since);
   }
 
   /** Stops one board's deltas to a v2 session, or all of them (the session ended). */

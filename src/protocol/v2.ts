@@ -414,8 +414,9 @@ export function serverMessageProblems(value: unknown): string[] {
       return p;
     case "delta":
       board();
-      if (!isRev(m.rev) || !isRev(m.from) || (m.from as number) >= (m.rev as number))
-        p.push("rev/from: expected integers with from < rev");
+      // A live delta moves one revision; a resume delta (tx null) may be empty when nothing changed.
+      if (!isRev(m.rev) || !isRev(m.from) || (m.from as number) > (m.rev as number))
+        p.push("rev/from: expected integers with from <= rev");
       if (m.tx !== null) {
         const tx = m.tx;
         if (

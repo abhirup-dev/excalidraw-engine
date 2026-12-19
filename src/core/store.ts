@@ -88,6 +88,8 @@ export interface Store {
   /** Live diagram blocks, by id. */
   blocks(board: string): DiagramBlock[];
   block(board: string, id: string): DiagramBlock | null;
+  /** Blocks changed after revision `since`: the block, or null when it was deleted (for resume). */
+  blocksSince(board: string, since: number): { id: string; block: DiagramBlock | null }[];
   putBlock(board: string, block: DiagramBlock, rev: number): void;
   /** Marks a block deleted; returns false when there was no live block. */
   deleteBlock(board: string, id: string, rev: number): boolean;
@@ -282,6 +284,13 @@ export class SqliteStore implements Store {
 
   trimTx(board: string, before: number): number {
     return this.db.query("DELETE FROM tx WHERE board = ? AND at < ?").run(board, before).changes;
+  }
+
+  blocksSince(board: string, since: number): { id: string; block: DiagramBlock | null }[] {
+    const rows = this.db
+      .query("SELECT id, source, x, y, members, deleted FROM blocks WHERE board = ? AND changed_rev > ? ORDER BY id")
+      .all(board, since) as (BlockSql & { deleted: number })[];
+    return rows.map((r) => ({ id: r.id, block: r.deleted ? null : blockRow(r) }));
   }
 
   blocks(board: string): DiagramBlock[] {
