@@ -21,23 +21,48 @@ try {
   const browser = await chromium.launch(executablePath ? { executablePath } : {});
   try {
     const page = await browser.newPage();
-    let wireBytes = 0;
+    let wireBytes = 0,
+      status = 0,
+      resumed = false;
+    page.on("response", (r) => {
+      if (r.url().endsWith("/large/snapshot")) status = r.status();
+    });
+    page.on("websocket", (s) =>
+      s.on("framesent", (f) => {
+        const msg = JSON.parse(String(f.payload));
+        if (msg.type === "sub" && msg.since) resumed = true;
+      }),
+    );
     page.on("websocket", (s) =>
       s.on("framereceived", (f) => {
         wireBytes += Buffer.byteLength(f.payload);
       }),
     );
     async function open() {
-      wireBytes = 0;
+      wireBytes = status = 0;
+      resumed = false;
       const start = performance.now();
       await page.goto(base + "/b/large", { waitUntil: "commit" });
       await page.waitForFunction(
         () => ((globalThis as unknown as Viewer).reviewEditor?.getSceneElements().length ?? 0) >= 2400,
       );
-      return { ms: Math.round(performance.now() - start), socketBytes: wireBytes };
+      await page.waitForSelector('#status[data-live="true"]', { state: "attached" });
+      const httpBytes = await page.evaluate(
+        () =>
+          (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).find((r) =>
+            r.name.endsWith("/large/snapshot"),
+          )?.encodedBodySize,
+      );
+      assert.ok(resumed);
+      return { httpBytes, status, ms: Math.round(performance.now() - start), socketBytes: wireBytes };
     }
     const cold = await open(),
       warm = await open();
+    assert.equal(cold.status, 200);
+    assert.ok(cold.httpBytes);
+    assert.equal(warm.status, 304);
+    assert.equal(warm.httpBytes, 0);
+    assert.ok(warm.socketBytes < 10000);
     async function write(path: string, method: string, body: object) {
       const r = await fetch(base + path, {
         method,
