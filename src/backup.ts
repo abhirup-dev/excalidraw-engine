@@ -26,7 +26,7 @@ import type { Config } from "./config.ts";
 import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
 import type { ImportReport } from "./legacy-import.ts";
-import { liveLockOwner, lockPath } from "./sidecar/lock.ts";
+import { guardStore, liveLockOwner, lockPath } from "./sidecar/lock.ts";
 import { BUILD } from "./version.ts";
 
 export const BACKUP_FORMAT = "agent-boards-backup";
@@ -178,6 +178,20 @@ function rotateEpochs(storeDir: string): string[] {
 
 /** Replaces the state at `paths` with the archive's. The engine must be stopped. */
 export async function restore(file: string, paths: Paths, now = new Date()): Promise<RestoreResult> {
+  const release = paths.storeDir ? guardStore(lockPath(paths.storeDir)) : undefined;
+  try {
+    return await restoreOwned(file, paths, now, release);
+  } finally {
+    release?.();
+  }
+}
+
+async function restoreOwned(
+  file: string,
+  paths: Paths,
+  now: Date,
+  guard?: ReturnType<typeof guardStore>,
+): Promise<RestoreResult> {
   const owner = paths.storeDir ? liveLockOwner(lockPath(paths.storeDir)) : null;
   if (owner)
     throw new Error(
@@ -217,7 +231,7 @@ export async function restore(file: string, paths: Paths, now = new Date()): Pro
       } else {
         const { runImport } = await import("./legacy-import.ts");
         const args = { from: paths.boardsDir, store: paths.storeDir, replace: false, dryRun: false, json: false };
-        imported = await runImport(args, { storeDir: paths.storeDir, boardsDir: paths.boardsDir });
+        imported = await runImport(args, { storeDir: paths.storeDir, boardsDir: paths.boardsDir }, undefined, guard);
         if (!imported.ok) throw new Error(`Restored the boards, but importing them into the store failed (see report)`);
       }
     }

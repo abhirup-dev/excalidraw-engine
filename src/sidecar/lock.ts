@@ -106,7 +106,7 @@ export function setLockPort(path: string, port: number): void {
  * The OS releases the writer lock even on SIGKILL. The JSON file remains
  * readable for diagnostics and compatibility with older daemons.
  */
-export function guardStore(path: string): () => void {
+export function guardStore(path: string) {
   const store = resolve(dirname(path));
   mkdirSync(dirname(store), { recursive: true, mode: 0o700 });
   const guard = new Database(store + ".ownership.sqlite");
@@ -121,7 +121,14 @@ export function guardStore(path: string): () => void {
     }
     throw error;
   }
-  return () => guard.close();
+  let active = true;
+  return Object.assign(
+    () => {
+      if (active) guard.close();
+      active = false;
+    },
+    { owns: (dir: string) => active && resolve(dir) === store },
+  );
 }
 
 export function acquireLock(path: string, port: number): () => void {
