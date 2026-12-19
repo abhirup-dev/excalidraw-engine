@@ -177,7 +177,8 @@ test("edits made offline survive an app restart (file outbox) and are applied ex
   const board = "ob-offline";
   const storage = new FileStorage(mkdtempSync(join(tmpdir(), "outbox-")));
   const key = outboxKey(engine.url, board);
-  const first = client(board, await Outbox.open(storage, key));
+  const firstOutbox = await Outbox.open(storage, key);
+  const first = client(board, firstOutbox);
   first.s.start();
   await first.live();
   first.s.transact([{ op: "create", element: rect("seed") }]);
@@ -193,7 +194,9 @@ test("edits made offline survive an app restart (file outbox) and are applied ex
   const obs = await observe(board);
   expect(obs.s.status.rev).toBe(1);
 
-  // The app restarts: a new session over the same stored outbox and cached position.
+  // The app restarts once the outbox is on disk (saves are asynchronous: eng-2xt.3.36): a new session over the
+  // same stored outbox and cached position.
+  await firstOutbox.flush();
   const outbox = await Outbox.open(storage, key);
   expect(outbox.list().map((t) => t.id)).toEqual(["off-1", "off-2", "off-3"]);
   const second = client(board, outbox, { since });
