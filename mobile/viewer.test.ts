@@ -1,25 +1,33 @@
 import { capture, reviewThreads, reviewExample } from "./visual-review";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
 import { gateway } from "../src/sharing/gateway";
 import { openStore } from "../src/sharing/store";
+import { chromiumExecutable } from "../test/support/chromium";
 
 const root = join(import.meta.dir, "..");
 let browser: Browser;
+// The viewer is built fresh for every run, into a temp dir, so a clean clone needs no manual build and a stale
+// mobile/dist can't hide a regression. BOARDS_BUILD_DIR still points the test at a prebuilt bundle.
+let buildDir = process.env.BOARDS_BUILD_DIR;
 beforeAll(async () => {
-  const local = join(
-    homedir(),
-    "Library/Caches/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell",
-  );
-  const executablePath =
-    process.env.CHROMIUM_EXECUTABLE ?? ((await Bun.file(local).exists()) ? local : undefined);
-  browser = await chromium.launch({ headless: true, executablePath });
-});
+  if (!buildDir) {
+    buildDir = await mkdtemp(join(tmpdir(), "mobile-viewer-build-"));
+    const build = Bun.spawnSync([process.execPath, "build.ts"], {
+      cwd: import.meta.dir,
+      env: { ...process.env, BOARDS_BUILD_DIR: buildDir },
+      stderr: "pipe",
+    });
+    if (build.exitCode !== 0) throw new Error(`viewer build failed: ${build.stderr.toString()}`);
+  }
+  browser = await chromium.launch({ headless: true, executablePath: chromiumExecutable() });
+}, 120_000);
 afterAll(async () => {
   await browser?.close();
+  if (buildDir && !process.env.BOARDS_BUILD_DIR) await rm(buildDir, { recursive: true, force: true });
 });
 
 async function eventually<T>(label: string, read: () => Promise<T>, accept: (v: T) => unknown) {
@@ -55,7 +63,7 @@ test("phone and tablet sync drawing, edits, comments and reload through isolated
     stderr: "inherit",
   });
   const store = openStore(":memory:");
-  const server = gateway(store, 0, `ws://127.0.0.1:${port}/`, { root: process.env.BOARDS_BUILD_DIR });
+  const server = gateway(store, 0, `ws://127.0.0.1:${port}/`, { root: buildDir });
   const pages: Page[] = [];
   try {
     await eventually(
@@ -507,7 +515,7 @@ test("phone and tablet sync drawing, edits, comments and reload through isolated
 
 test("Capacitor cold start, warm board switch and invalid links use the same isolated editor", async () => {
   const store = openStore(":memory:");
-  const server = gateway(store, 0, undefined, { root: process.env.BOARDS_BUILD_DIR });
+  const server = gateway(store, 0, undefined, { root: buildDir });
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
     isMobile: true,
