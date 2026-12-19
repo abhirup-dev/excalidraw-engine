@@ -648,3 +648,26 @@ test("one independent shape restores alone, but a binding change repairs the sce
   expect(batches).toEqual([2, 1, 2]);
   expect(session.sent).toEqual([]);
 });
+
+test("a multi-shape delta repairs old and new binding peers without restoring unrelated elements", () => {
+  const editor = new FakeEditor(),
+    session = new FakeSession();
+  const repaired: string[][] = [];
+  const binding = new ExcalidrawBinding({
+    editor,
+    coalesceMs: 0,
+    restore(elements) {
+      repaired.push(elements.map((e) => e.id).sort());
+      return elements;
+    },
+  });
+  binding.attach(session);
+  const a = { ...rect("a"), boundElements: [{ type: "arrow" as const, id: "old" }] };
+  const b = rect("b");
+  binding.handlers.onSnapshot?.(snapshot([a, b, rect("old"), rect("new"), rect("unrelated")]), { epochChanged: false });
+  binding.handlers.onDelta?.(
+    delta(2, [bumped(a, { boundElements: [{ type: "arrow", id: "new" }] }), bumped(b, { x: 40 })]),
+  );
+  expect(repaired.at(-1)).toEqual(["a", "b", "new", "old"]);
+  expect(session.sent).toEqual([]);
+});

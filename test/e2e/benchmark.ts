@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
@@ -12,8 +12,10 @@ const host = process.env.CONFORMANCE_HOST || "127.0.0.1";
 const root = mkdtempSync(join(tmpdir(), "board-bench-"));
 mkdirSync(join(root, "boards"));
 copyFileSync("experiments/t3-embed/live/OSI-network-lab.excalidraw", join(root, "boards/large.excalidraw"));
+const trace = join(root, "queue");
 const engine = await spawnEngine(root, {
-  env: { AGENT_BOARDS_LISTEN: host === "127.0.0.1" ? host : "127.0.0.1,tailscale" },
+  argv: ["test/e2e/benchmark-engine.ts"],
+  env: { BENCH_TRACE: trace, AGENT_BOARDS_LISTEN: host === "127.0.0.1" ? host : "127.0.0.1,tailscale" },
 });
 try {
   const base = "http://" + host + ":" + engine.port;
@@ -21,6 +23,7 @@ try {
   const browser = await chromium.launch(executablePath ? { executablePath } : {});
   try {
     const page = await browser.newPage();
+
     let wireBytes = 0,
       status = 0,
       resumed = false;
@@ -73,25 +76,64 @@ try {
       assert.ok(r.ok, data.slice(0, 200));
       return Buffer.byteLength(data);
     }
+    // Place a solid marker in an independent viewport cell for each edit.
+    await page.waitForLoadState("networkidle");
+    const view = (await page.evaluate(`(() => {
+      const {scrollX, scrollY, zoom} = window.reviewEditor.getAppState();
+      return {scrollX, scrollY, scale:zoom.value};
+    })()`)) as { scrollX: number; scrollY: number; scale: number };
+    let serial = 0;
     async function commit(id: string) {
+      const x = 300 + (serial % 10) * 45,
+        y = 220 + Math.floor(serial++ / 10) * 45;
+      const element = {
+        ...rect(id),
+        index: "c" + String(serial).padStart(3, "0"),
+        x: x / view.scale - view.scrollX,
+        y: y / view.scale - view.scrollY,
+        width: 32 / view.scale,
+        height: 32 / view.scale,
+        backgroundColor: "#ff00ff",
+        fillStyle: "solid",
+        roughness: 0,
+      };
       const start = performance.now();
-      const ackBytes = await write("/v2/boards/large/tx", "POST", { id, ops: [{ op: "create", element: rect(id) }] });
+      const ackBytes = await write("/v2/boards/large/tx", "POST", { id, ops: [{ op: "create", element }] });
       const ackMs = Math.round(performance.now() - start);
-      await page.waitForFunction(
-        (key) => (globalThis as unknown as Viewer).reviewEditor?.getSceneElements().some((e) => e.id === key),
-        id,
-      );
+      // Sample the rendered canvas, then allow the compositor a frame to present it.
+      await page.evaluate(`(async () => {
+        const deadline = performance.now()+3000;
+        while (performance.now()<deadline) {
+        await new Promise(requestAnimationFrame);
+        const canvas = document.querySelector("canvas.excalidraw__canvas.static");
+        if (!canvas) continue;
+        const [r,g,b] = canvas.getContext("2d").getImageData(${x + 16}*devicePixelRatio,${y + 16}*devicePixelRatio,1,1).data;
+        if (r>245 && g<10 && b>245) return new Promise(resolve=>requestAnimationFrame(()=>resolve(true)));
+        }
+        throw Error("marker not painted: ${id}");
+      })()`);
       return { ackBytes, ackMs, peerMs: Math.round(performance.now() - start) };
     }
     const samples = [];
-    await page.waitForLoadState("networkidle");
     for (let i = 0; i < 20; i++) {
       await Bun.sleep(100);
       samples.push(await commit("bench-" + i));
     }
-    const slow = write("/b/large/api/blocks/flow", "PUT", { source: "flowchart LR\n A[Start] --> B[End]" });
-    await Bun.sleep(5);
-    const [queued] = await Promise.all([commit("queued"), slow]);
+    const queued = [];
+    const events = () => readFileSync(trace, "utf8");
+    for (let i = 0; i < 40 && queued.length < 20; i++) {
+      const offset = events().length;
+      const slow = write("/b/large/api/blocks/flow", "PUT", { source: "flowchart LR\n A[Start] --> B[End " + i + "]" });
+      const deadline = performance.now() + 3000;
+      while (!events().slice(offset).includes("start")) {
+        assert.ok(performance.now() < deadline, "no queue start");
+        await Bun.sleep(1);
+      }
+      const [sample] = await Promise.all([commit("queued-" + i), slow]);
+      if (events().slice(offset).trim() === "enqueue\nstart\nenqueue\nend\nstart\nend") queued.push(sample);
+    }
+    assert.equal(queued.length, 20);
+    const queuedP95Ms = queued.map((s) => s.peerMs).sort((a, b) => a - b)[18];
     const rssKiB = Number(
       Bun.spawnSync(["ps", "-o", "rss=", "-p", String(engine.proc.pid)])
         .stdout.toString()
@@ -99,7 +141,7 @@ try {
     );
     assert.ok(rssKiB > 0);
     const peerP95Ms = samples.map((s) => s.peerMs).sort((a, b) => a - b)[18];
-    const result = { peerP95Ms, host, cold, warm, samples, queued, rssKiB };
+    const result = { queuedP95Ms, peerP95Ms, host, cold, warm, samples, queued, rssKiB };
     console.log(JSON.stringify(result, null, 2));
     if (process.argv.includes("--record"))
       await Bun.write("docs/benchmark.json", JSON.stringify(result, null, 2) + "\n");
