@@ -1,3 +1,4 @@
+import "./boot";
 import { Contents } from "./Contents";
 import React from "react";
 import { Header, Launch } from "./Shell";
@@ -29,7 +30,6 @@ const native = Capacitor.isNativePlatform();
 const readLink = native ? parseNativeLink : (raw: string) => parseLink(raw, location.origin);
 const root = createRoot(document.getElementById("app")!);
 const globals = window as any;
-globals.EXCALIDRAW_ASSET_PATH = "/";
 globals.agentBoardCamera = { frameShot, interpolateCamera };
 globals.agentBoardFlowPoint = flowPoint;
 let current = "";
