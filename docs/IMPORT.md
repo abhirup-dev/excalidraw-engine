@@ -132,3 +132,8 @@ The CLI accepts top-level blocks or Excalidraw's herdrDraw.blocks and validates
 raster attachments before replacing the scene. Use `board export --board NAME --json`
 to include the bytes. HTTP clients opt in with `GET /v2/boards/NAME/export?portable=1`.
 The default HTTP export carries file metadata only.
+
+Portable import and replace requests accept up to 32 MiB of JSON including
+base64 data and metadata. Each raster is limited to 16 MiB before encoding.
+A request over the JSON limit returns HTTP 413 (`too_large`) without replacing
+the board. Ordinary transaction messages retain the 4 MiB limit.

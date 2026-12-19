@@ -193,9 +193,25 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
         peer,
       );
     }
-    const text = await req.text();
-    if (Buffer.byteLength(text) > MAX_MESSAGE_BYTES) return error(413, "too_large", "Request too large");
-    const b = object(JSON.parse(text));
+    // A portable scene includes base64 raster data. Leave ordinary messages at
+    // the protocol limit and bound the wire bytes even for chunked requests.
+    const limit = action === "import" || action === "replace" ? 32 * 1024 * 1024 : MAX_MESSAGE_BYTES;
+    const tooLarge = () => error(413, "too_large", "Request exceeds " + limit + " bytes");
+    if (Number(req.headers.get("content-length")) > limit) return tooLarge();
+    const reader = req.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        return tooLarge();
+      }
+      chunks.push(value);
+    }
+    const b = object(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
     for (const key of ["force", "dryRun"])
       if (b[key] !== undefined && typeof b[key] !== "boolean") throw new BoardError(key + " must be boolean");
     if (

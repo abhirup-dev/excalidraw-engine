@@ -159,6 +159,30 @@ test("portable CLI import preserves raster bytes and diagram blocks or rejects t
       files: { png: { dataURL: file.dataURL } },
       blocks: [block],
     });
+    const bytes = Buffer.alloc(4690248);
+    bytes.set(png(77));
+    const path = join(dir, "large.excalidraw");
+    const dataURL = "data:image/png;base64," + bytes.toString("base64");
+    await Bun.write(path, JSON.stringify({ ...scene, files: { png: { ...file, dataURL } } }));
+    const upload = await run("import", path, "--force");
+    expect(upload.code, upload.err + upload.stdout.slice(0, 200)).toBe(0);
+    const portable = await run("export");
+    expect(portable.stdout.length).toBeGreaterThan(4 * 1024 * 1024);
+    await Bun.write(path, portable.stdout);
+    expect((await run("clear", "--force")).code).toBe(0);
+    expect((await run("import", path, "--force")).code).toBe(0);
+    const hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    expect(blobs.file("portable", "png")?.hash).toBe(hash);
+    const rev = reg.revision("portable")?.rev;
+    await Bun.write(
+      path,
+      JSON.stringify({ elements: [], files: { png: { ...file, dataURL: "a".repeat(32 * 1024 * 1024) } } }),
+    );
+    const huge = await run("import", path, "--force");
+    expect(huge.code).not.toBe(0);
+    expect(huge.err + huge.stdout).toContain("too_large");
+    expect(reg.revision("portable")?.rev).toBe(rev);
+    expect(blobs.file("portable", "png")?.hash).toBe(hash);
   } finally {
     engine.stop();
   }
