@@ -97,3 +97,34 @@ test("legacy routes keep their bodies and point to the same v2 board", async () 
   expect(missing.status).toBe(404);
   expect(missing.headers.has("deprecation")).toBe(true);
 });
+
+test("v2 agent shorthand normalizes top-level text and both arrow endpoint forms", async () => {
+  await call("refs", {});
+  for (const [id, x] of [
+    ["one", 10],
+    ["two", 310],
+  ] as const) {
+    const add = await call("refs/add", {
+      id,
+      element: { type: "rectangle", id, x, y: 0, width: 100, height: 80, text: id },
+    });
+    expect(add.elements).toContainEqual(expect.objectContaining({ id: id + "-label", text: id }));
+  }
+  const updated = await call("refs/update", { id: "rename", target: "one", fields: { text: "First" } });
+  expect(updated.elements).toContainEqual(expect.objectContaining({ id: "one-label", text: "First" }));
+  for (const [id, ends] of [
+    ["legacy", { startElementId: "one", endElementId: "two" }],
+    ["direct", { start: { id: "one" }, end: { id: "two" } }],
+  ] as const) {
+    for (const dryRun of [true, false]) {
+      const r = await call("refs/add", { id, element: { id, type: "arrow", x: 0, y: 0, ...ends }, dryRun });
+      expect(r.elements).toContainEqual(
+        expect.objectContaining({
+          id,
+          startBinding: expect.objectContaining({ elementId: "one" }),
+          endBinding: expect.objectContaining({ elementId: "two" }),
+        }),
+      );
+    }
+  }
+});
