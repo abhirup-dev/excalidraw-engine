@@ -398,3 +398,72 @@ test("two editors: a local undo after a remote change sends only the undone fiel
   a.session.stop();
   b.session.stop();
 });
+
+// eng-2xt.3.33: an edit the engine rejects, or that could not be sent, never stays on screen as if it were saved.
+const nack = (id: string) =>
+  ({ type: "nack", board: "b", id, code: "invalid", message: "rejected", retryable: false }) as const;
+
+test("a nacked transaction reverts its elements to the engine's state; a rejected create disappears", () => {
+  const { editor, session, binding } = local();
+  const box = rect("box");
+  binding.handlers.onSnapshot?.(snapshot([box]), { epochChanged: false });
+  editor.edit("box", { x: 50 });
+  editor.draw(rect("bad", 30));
+  expect(session.pending.map((t) => t.id)).toEqual(["t1", "t2"]);
+  // The session drops a non-retryable nack's transaction before telling the binding.
+  for (const id of ["t1", "t2"]) {
+    session.ack(id);
+    binding.handlers.onNack?.(nack(id));
+  }
+  expect(editor.get("box")).toMatchObject({ x: 0, isDeleted: false });
+  expect(editor.get("bad")?.isDeleted).toBe(true);
+  expect(session.sent).toHaveLength(2); // reverting is not editing
+});
+
+test("a nack keeps the element's other pending edits", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([rect("box")]), { epochChanged: false });
+  editor.edit("box", { x: 50 });
+  editor.edit("box", { strokeColor: "#f00" });
+  session.ack("t1");
+  binding.handlers.onNack?.(nack("t1"));
+  expect(editor.get("box")).toMatchObject({ x: 0, strokeColor: "#f00" });
+});
+
+test("an edit the session cannot queue (full outbox) is reverted and reported", () => {
+  const editor = new FakeEditor();
+  const errors: unknown[] = [];
+  const session = new FakeSession();
+  const binding = new ExcalidrawBinding({ editor, onError: (e) => errors.push(e) });
+  binding.attach(session);
+  binding.handlers.onSnapshot?.(snapshot([rect("box")]), { epochChanged: false });
+  session.transact = () => {
+    throw new Error("Outbox full: 5000 ops");
+  };
+  editor.edit("box", { x: 50 });
+  editor.draw(rect("new", 30));
+  expect(editor.get("box")).toMatchObject({ x: 0 });
+  expect(editor.get("new")?.isDeleted).toBe(true);
+  expect(errors.map(String)).toEqual(["Error: Outbox full: 5000 ops", "Error: Outbox full: 5000 ops"]);
+});
+
+test("an image whose upload fails is removed from the editor and reported, not left diverged", async () => {
+  const errors: unknown[] = [];
+  const files: FileTransport = {
+    upload: async () => {
+      throw new Error("upload failed: 413");
+    },
+    download: async () => null,
+  };
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  const binding = new ExcalidrawBinding({ editor, files, onError: (e) => errors.push(e) });
+  binding.attach(session);
+  binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });
+  editor.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA==", created: 1 };
+  editor.draw(complete({ id: "img", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f1" }, 1));
+  await until(() => errors.length > 0, "upload error");
+  expect(String(errors[0])).toContain("upload failed");
+  await until(() => editor.get("img")?.isDeleted === true, "image reverted");
+  expect(session.sent.some((ops) => ops.some((op) => op.op === "create"))).toBe(false);
+});
