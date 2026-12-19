@@ -1,6 +1,7 @@
 // The board REST API, one per board under /b/<board>/: the routes and answers of mcp-excalidraw-server 2.1.2
 // that the excalidraw skill's CLI uses (element CRUD, batch, search, clear, snapshots, headless screenshots,
 // health). A plain (boards, Request) -> Response function, so tests need no port.
+import { BUILD } from "../version.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
 import { collectFiles } from "./media.ts";
 import { compileMermaidBlock } from "./mermaid-block.ts";
@@ -43,7 +44,7 @@ async function body(req: Request): Promise<Record<string, unknown>> {
 export async function handle(boards: Boards, req: Request): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === "/health")
-    return json({ status: "healthy", service: SIDECAR_SERVICE, pid: process.pid, boards: boards.list() });
+    return json({ status: "healthy", service: SIDECAR_SERVICE, ...BUILD, pid: process.pid, boards: boards.list() });
   if (url.pathname === "/boards") return json({ success: true, boards: boards.list() });
   const m = url.pathname.match(/^\/b\/([^/]+)(\/.*)$/);
   const id = m?.[1] ? decodeURIComponent(m[1]) : "";
@@ -66,6 +67,7 @@ async function route(boards: Boards, id: string, req: Request, path: string, q: 
     return json({
       status: "healthy",
       service: UPSTREAM_SERVICE,
+      ...BUILD,
       board: id,
       timestamp: new Date().toISOString(),
       elements_count: b.elements.size,
