@@ -30,7 +30,7 @@ import { BoardSaver } from "./save.ts";
 import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
 import { probeTailnet, probeTailnetSync, type Tailnet } from "./tailnet.ts";
 import { V2Server } from "./v2.ts";
-import { parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
+import { parseDiscussion, parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
 
 type Socket = ServerWebSocket<SocketData>;
 export interface Host {
@@ -174,6 +174,13 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     if (!boards.exists(board)) return ws.close(4404, "Board not found");
     await boards.open(board);
     if (ws.readyState !== 1) return;
+    const row = boards.revision(board);
+    if (!row || row.archived) return ws.close(4404, "Board unavailable");
+    const live = boards.get(board);
+    discussions.set(ws, { epoch: row.epoch, live });
+    live.reviewers.add(ws);
+    ws.send(JSON.stringify({ review: reviewFrame(board) }));
+    if (ws.data?.reviewsOnly) return;
     const proxy = {
       paints: false,
       close: (code: number, reason: string) => ws.close(code, reason),
@@ -182,27 +189,20 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
       },
     };
     viewerProxies.set(ws, proxy);
-    const row = boards.revision(board);
-    if (!row || row.archived) return ws.close(4404, "Board unavailable");
-    const live = boards.get(board);
-    discussions.set(ws, { epoch: row.epoch, live });
-    live.reviewers.add(ws);
-    ws.send(JSON.stringify({ review: reviewFrame(board) }));
-    if (ws.data?.reviewsOnly) return;
     boards.onClient(proxy, board, { type: "subscribe" }).catch((err: unknown) => refused(ws, board, "subscribe", err));
   }
   function viewerMessage(ws: Socket, board: string, data: string) {
     const proxy = viewerProxies.get(ws);
-    if (!proxy) return;
+    if (!discussions.has(ws)) return;
     let m: ViewerMessage;
     try {
-      m = parseViewerMessage(board, data);
+      m = ws.data?.reviewsOnly ? parseDiscussion(data) : parseViewerMessage(board, data);
     } catch (e) {
       log.debug(`viewer ${socketId(ws)} ${board} sent an invalid message: ${String(e)}`);
       ws.close(4000, "Invalid board message");
       return;
     }
-    if (m.kind === "ops" && !ws.data?.reviewsOnly)
+    if (m.kind === "ops" && proxy)
       boards
         .onClient(proxy, board, m.msg, authorOf(proxy, "viewer", ws.data?.tailscale))
         .catch((err: unknown) => refused(ws, board, "ops", err));
@@ -210,7 +210,7 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
       const discussion = discussions.get(ws);
       if (!discussion || !discussion.live.reviewers.has(ws)) return;
       void discussion.live
-        .changeComments(m, authorOf(proxy, "viewer", ws.data?.tailscale), m.epoch ?? discussion.epoch)
+        .changeComments(m, authorOf(proxy ?? ws, "viewer", ws.data?.tailscale), m.epoch ?? discussion.epoch)
         .then(({ review, conflict }) => {
           const frame = { review: { version: review.version, value: review.value, epoch: discussion.epoch }, conflict };
           ws.send(JSON.stringify({ ...frame, ...(!conflict && m.requestId ? { accepted: m.requestId } : {}) }));

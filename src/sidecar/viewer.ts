@@ -155,11 +155,17 @@ export function parseViewerMessage(board: string, data: string): ViewerMessage {
       throw new Error("invalid ops");
     return { kind: "ops", msg: f.msg };
   }
+  return parseDiscussion(data, true);
+}
+
+/** A discussion channel never accepts a scene frame or a link-era handshake. */
+export function parseDiscussion(data: string, legacy = false): ViewerMessage {
   const msg = JSON.parse(data) as { token?: unknown; version?: unknown; value?: unknown };
+  if (!msg || typeof msg !== "object" || "kind" in msg) throw new Error("Invalid discussion");
   if ("epoch" in msg && (typeof msg.epoch !== "string" || !msg.epoch)) throw Error("Invalid review epoch");
   const history = "epoch" in msg ? { epoch: msg.epoch as string } : {};
   // A link-era client still sends its token first; there is nothing to check.
-  if (msg && typeof msg === "object" && "token" in msg && !("value" in msg)) return { kind: "ignore" };
+  if (legacy && "token" in msg && !("value" in msg)) return { kind: "ignore" };
   if (
     "ops" in msg &&
     Array.isArray(msg.ops) &&

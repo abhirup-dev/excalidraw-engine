@@ -129,7 +129,7 @@ function launch(raw: string) {
       socket.send(msg);
       return true;
     };
-    function authenticate(ws: WebSocket) {
+    function onDiscussionSocket(ws: WebSocket) {
       socket = ws;
       version = -1;
     }
@@ -157,7 +157,7 @@ function launch(raw: string) {
       else localStorage.removeItem(reviewKey);
       window.dispatchEvent(new StorageEvent("storage", { key: reviewKey }));
     }
-    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, authenticate, onControl, reviewStatus, loading);
+    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, onDiscussionSocket, onControl, reviewStatus, loading);
   }
   function comment(id?: string) {
     if (!api || globals.agentBoardSync?.status.phase === "blocked") return;
