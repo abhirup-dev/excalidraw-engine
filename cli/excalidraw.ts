@@ -80,19 +80,20 @@ async function ensure(port: number) {
   const host = Bun.which("herdr-draw");
   if (service.installed()) {
     const r = service.control("start");
-    if (r.status !== 0) throw Error(`Could not start the ${service.SERVICE} service: ${r.stderr.trim()}`);
+    if (r.status !== 0)
+      throw Error(`Could not start the ${service.SERVICE} service: ${r.stderr.trim()}\n${service.installHint}`);
   } else if (host) {
     const started = spawnSync(host, ["canvas", "start"], {
       stdio: "inherit",
       env: { ...process.env, CANVAS_SIDECAR_PORT: String(port) },
     });
-    if (started.status !== 0) throw Error("Herdr could not start the engine");
+    if (started.status !== 0) throw Error(`Herdr could not start the engine.\n${service.installHint}`);
   } else throw Error(service.installHint);
   for (let n = 0; n < 60; n++) {
     if (await ready()) return base;
     await Bun.sleep(150);
   }
-  throw Error("Board engine did not start");
+  throw Error(service.installHint);
 }
 const EXPORT_USAGE = "Usage: excalidraw export <board> [file.excalidraw]";
 /** `export <board> [file]`: the board as stored in the canonical store, not as the running engine holds it. */

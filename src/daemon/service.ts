@@ -142,4 +142,9 @@ export function control(action: "start" | "stop" | "restart" | "status", ops: Se
   return exec("launchctl", ["print", target]);
 }
 
-export const installHint = "Board engine is not running. Install and start it: excalidraw daemon install && excalidraw daemon start";
+export const installHint = [
+  "Board engine is not running. If this is your first run, install the " +
+    (process.platform === "darwin" ? "launchd agent." : "systemd user service."),
+  "excalidraw daemon install",
+  "excalidraw daemon start",
+].join("\n");
