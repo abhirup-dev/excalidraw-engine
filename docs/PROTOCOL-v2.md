@@ -96,6 +96,8 @@ Rules:
 - The resulting element must still be canonical, so removing a required field (such as `width` or `link`) gets `nack invalid`.
 - A removal is a write like any other: it takes a field clock, counts for `overwrote`, and server undo puts the field back.
 
+A transaction with no effective operations receives an ack at the current revision. The server retains its receipt for retries and sends no delta to peers.
+
 Op statuses: `ok`, `rebased`, `noop`, `exists`, `gone`, `missing`. Later phases add `block.move`, `block.detach`,
 `comment.*` and the coarse `replace`/`clear`/`import` (which will require `ifRev` or `force`); until then they are
 unknown ops (`nack invalid`).

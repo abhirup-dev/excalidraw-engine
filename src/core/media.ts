@@ -106,13 +106,34 @@ export function detachMedia<T extends object>(
   return withoutAgentFile(element);
 }
 
+// Cache only immutable encoded content. The mapping is checked on every read.
+const encoded = new WeakMap<BlobStore, Map<string, string>>();
+const maxEncoded = 16 * 1024 * 1024;
+
 /** The legacy inline entry `{id, dataURL, mimeType, created}` for a board's file, or undefined. */
 export function fileEntry(blobs: BlobStore, board: string, fileId: string, snapshot?: string): Attachment | undefined {
   const ref: FileRef | null =
     snapshot === undefined ? blobs.file(board, fileId) : blobs.snapshotFile(board, snapshot, fileId);
-  const bytes = ref && blobs.get(ref.hash);
-  if (!ref || !bytes) return;
-  return { id: fileId, dataURL: encodeDataURL(bytes, ref.mime), mimeType: ref.mime, created: ref.createdAt };
+  if (!ref) return;
+  const cache = encoded.get(blobs) ?? new Map<string, string>();
+  encoded.set(blobs, cache);
+  let dataURL = cache.get(ref.hash);
+  if (!dataURL) {
+    const bytes = blobs.get(ref.hash);
+    if (!bytes) return;
+    dataURL = encodeDataURL(bytes, ref.mime);
+    if (dataURL.length <= maxEncoded) {
+      let size = dataURL.length;
+      for (const value of cache.values()) size += value.length;
+      for (const [key, value] of cache) {
+        if (size <= maxEncoded && cache.size < 256) break;
+        cache.delete(key);
+        size -= value.length;
+      }
+      cache.set(ref.hash, dataURL);
+    }
+  }
+  return { id: fileId, dataURL, mimeType: ref.mime, created: ref.createdAt };
 }
 
 /** The element with `customData.agentFile` rebuilt from the blob store (unchanged when there is no such file). */

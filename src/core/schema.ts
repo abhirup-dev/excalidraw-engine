@@ -147,6 +147,12 @@ export const MIGRATIONS: readonly string[] = [
     FOREIGN KEY (board,name) REFERENCES snapshots(board,name) ON DELETE CASCADE
   ) WITHOUT ROWID;
   CREATE INDEX snapshot_files_hash ON snapshot_files(hash);`,
+  `ALTER TABLE snapshots ADD COLUMN element_count INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE noop_receipts (
+     board TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+     client TEXT NOT NULL, tx_id TEXT NOT NULL, at INTEGER NOT NULL, receipt TEXT NOT NULL,
+     PRIMARY KEY(board,client,tx_id)
+   ) WITHOUT ROWID;`,
 ];
 
 export function pinSnapshotFiles(
@@ -212,14 +218,20 @@ export function openDatabase(path: string, migrations: readonly string[] = MIGRA
       db.transaction(() => {
         db.exec(migrations[v] as string);
         // Older scenes only have file IDs. Pin the bytes still available at upgrade.
-        if (v === 5)
+        if (v === 5 || v === 6)
           for (const row of db.query("SELECT board,name,content FROM snapshots").iterate() as Iterable<{
             board: string;
             name: string;
             content: Uint8Array;
           }>) {
             const scene = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(row.content))));
-            pinSnapshotFiles(db, row.board, row.name, scene.elements);
+            if (v === 5) pinSnapshotFiles(db, row.board, row.name, scene.elements);
+            else
+              db.query("UPDATE snapshots SET element_count=? WHERE board=? AND name=?").run(
+                scene.elements.length,
+                row.board,
+                row.name,
+              );
           }
         db.exec(`PRAGMA user_version = ${v + 1}`);
       })();

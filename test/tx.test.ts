@@ -38,7 +38,17 @@ const tx = (ops: Op[], extra: Record<string, unknown> = {}) => ({ id: `t${++seq}
 
 test("a committed transaction gets rev+1, writes its elements and records a tx row", () => {
   const s = fresh();
-  const a = ok(applyTx(s, "b", tx([{ op: "create", element: rect("r1") }, { op: "create", element: rect("r2") }]), opts));
+  const a = ok(
+    applyTx(
+      s,
+      "b",
+      tx([
+        { op: "create", element: rect("r1") },
+        { op: "create", element: rect("r2") },
+      ]),
+      opts,
+    ),
+  );
   expect(a.rev).toBe(1);
   expect(a.results).toEqual([
     { status: "ok", id: "r1" },
@@ -61,9 +71,16 @@ test("revisions strictly increase per board and are independent across boards", 
   expect(ok(applyTx(s, "other", tx([{ op: "create", element: rect("x") }]), opts)).rev).toBe(1);
   expect(ok(applyTx(s, "b", tx([{ op: "delete", ids: ["r0"] }]), opts)).rev).toBe(6);
   expect(txCount(s, "b")).toBe(6);
-  // A transaction whose ops all turn out to be no-ops still commits (the client still needs an ordered ack).
-  expect(ok(applyTx(s, "b", tx([{ op: "delete", ids: ["r0"] }]), opts)).results).toEqual([{ status: "noop", id: "r0" }]);
-  expect(s.board("b")?.rev).toBe(7);
+  // A no-op still gets an idempotent receipt.
+  expect(ok(applyTx(s, "b", tx([{ op: "delete", ids: ["r0"] }]), opts)).results).toEqual([
+    { status: "noop", id: "r0" },
+  ]);
+  expect(s.board("b")?.rev).toBe(6);
+  const missing = tx([{ op: "delete", ids: ["future"] }]);
+  expect(ok(applyTx(s, "b", missing, opts)).rev).toBe(6);
+  ok(applyTx(s, "b", tx([{ op: "create", element: rect("future") }]), opts));
+  expect(ok(applyTx(s, "b", missing, opts))).toMatchObject({ duplicate: true, rev: 6 });
+  expect(s.element("b", "future")?.element.isDeleted).toBe(false);
 });
 
 test("a failing op rolls back the whole transaction", () => {
@@ -102,7 +119,15 @@ test("a store failure mid-transaction rolls back everything already written", ()
     },
   });
   expect(() =>
-    applyTx(failing, "b", tx([{ op: "create", element: rect("c") }, { op: "delete", ids: ["a"] }]), opts),
+    applyTx(
+      failing,
+      "b",
+      tx([
+        { op: "create", element: rect("c") },
+        { op: "delete", ids: ["a"] },
+      ]),
+      opts,
+    ),
   ).toThrow("disk full");
   expect(s.element("b", "c")).toBeNull();
   expect(s.element("b", "a")?.element.isDeleted).toBe(false);
@@ -166,7 +191,17 @@ test("a resent transaction returns the stored ack and is not applied twice", () 
 
 test("per-op outcomes: exists, gone, missing, noop", () => {
   const s = fresh();
-  ok(applyTx(s, "b", tx([{ op: "create", element: rect("a") }, { op: "create", element: rect("d") }]), opts));
+  ok(
+    applyTx(
+      s,
+      "b",
+      tx([
+        { op: "create", element: rect("a") },
+        { op: "create", element: rect("d") },
+      ]),
+      opts,
+    ),
+  );
   ok(applyTx(s, "b", tx([{ op: "delete", ids: ["d"] }]), opts));
   const a = ok(
     applyTx(
@@ -202,7 +237,9 @@ test("set merges only the named fields and moves the clock forward", () => {
     applyTx(
       s,
       "b",
-      tx([{ op: "set", id: "a", fields: { y: 20 }, base: { version: e1.version, nonce: e1.versionNonce }, clock: mine }]),
+      tx([
+        { op: "set", id: "a", fields: { y: 20 }, base: { version: e1.version, nonce: e1.versionNonce }, clock: mine },
+      ]),
       opts,
     ),
   );
@@ -263,7 +300,17 @@ test("delete leaves a tombstone with the latest content and a bumped clock; rest
 
 test("elements since a revision includes tombstones for resume", () => {
   const s = fresh();
-  ok(applyTx(s, "b", tx([{ op: "create", element: rect("a") }, { op: "create", element: rect("b") }]), opts));
+  ok(
+    applyTx(
+      s,
+      "b",
+      tx([
+        { op: "create", element: rect("a") },
+        { op: "create", element: rect("b") },
+      ]),
+      opts,
+    ),
+  );
   ok(applyTx(s, "b", tx([{ op: "delete", ids: ["a"] }]), opts));
   ok(applyTx(s, "b", tx([{ op: "set", id: "b", fields: { x: 1 } }]), opts));
   const since = s.elements("b", { since: 1, includeDeleted: true }).map((x) => [x.element.id, x.changedRev]);
