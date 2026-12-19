@@ -370,9 +370,19 @@ test("syncs scenes, patches and editor ops through a real sidecar without echo",
       expect(helper.current("user-label")).toMatchObject({ text: "User label", containerId: "remote" });
       expect(helper.current("remote").boundElements).toContainEqual({ type: "text", id: "user-label" });
     });
+    // A metadata-only commit must advance this same connection without a resubscribe.
+    const subscribed = TrackedSocket.latest;
+    const saved = await fetch(origin + "/b/poc/api/snapshots", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "before-move" }),
+    });
+    expect(saved.ok, await saved.text()).toBe(true);
     // Observe a conversion after all label operations have reached the raw store.
     await write("PUT", "/seed", { x: 12 });
     await eventually(() => expect(helper.current("seed").x).toBe(12));
+    expect(TrackedSocket.latest).toBe(subscribed);
+    expect(window.agentBoardSync?.status.pending).toBe(0);
     const lastRev = window.agentBoardSync?.status.rev ?? 0;
     expect(window.agentBoardSync?.status.sentOps).toBe(8);
 

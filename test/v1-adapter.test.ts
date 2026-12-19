@@ -238,3 +238,29 @@ test("after a restart images come back inline, the listing comes from the store,
   // The box keeps its stored size (it is complete now), so the longer label wraps inside it.
   expect(boards.get("m").prepared.get("box-label")).toMatchObject({ originalText: "Hello", containerId: "box" });
 });
+
+test("a v1 subscriber receives consecutive patches through a v2 snapshot and subsequent edit", async () => {
+  const boards = engine(scratch());
+  const mod = viewer(false);
+  await boards.subscribe(mod.v, "seq");
+  const sub = { client: { id: "web", kind: "web" as const }, actor: { kind: "human" as const }, send: () => {} };
+  await boards.v2Subscribe(sub, "seq");
+  const before = mod.scene()?.rev ?? -1;
+  expect(
+    await boards.v2Transact(sub, {
+      type: "tx",
+      board: "seq",
+      id: "snapshot",
+      ops: [{ op: "snapshot.save", name: "first" }],
+    }),
+  ).toMatchObject({ type: "ack" });
+  const result = await call(boards, "POST", "/b/seq/api/elements/batch", {
+    elements: [{ id: "next", type: "rectangle", x: 0, y: 0, width: 40, height: 20 }],
+  });
+  expect(result.ok).toBe(true);
+  const patches = mod.frames.filter((m) => m.type === "patch");
+  expect(patches.map((m) => m.rev)).toEqual([before + 1, before + 2]);
+  expect(patches[0]).toMatchObject({ upsert: [], remove: [] });
+  expect(patches[1]?.upsert[0]?.id).toBe("next");
+  expect(mod.frames.filter((m) => m.type === "scene")).toHaveLength(1);
+});
