@@ -1,3 +1,4 @@
+import { randomId } from "../id";
 import { createPanel, type Thread } from "./comment-panel";
 import { bounds, box, targets, readReview, type Review, type Shape, type Point } from "./model";
 type View = {
@@ -35,7 +36,7 @@ declare global {
     toggleAgentComments: (file: string, targetId?: string) => void;
   }
 }
-const uid = () => crypto.randomUUID();
+const uid = randomId;
 function mount(file: string, api: Editor) {
   const key = "agentboards:review:v1:" + file;
   const host = document.createElement("div");

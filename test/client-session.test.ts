@@ -442,3 +442,17 @@ test("invalid_board and unauthorized halt the session with the reason instead of
     expect(t.sockets).toHaveLength(2);
   }
 });
+
+test("client code uses no secure-context-only API (the viewer is plain HTTP on the tailnet)", async () => {
+  const { Glob } = await import("bun");
+  const offenders: string[] = [];
+  for await (const file of new Glob("client/**/*.{ts,js}").scan(".")) {
+    const text = await Bun.file(file).text();
+    if (/crypto\.randomUUID|crypto\.subtle/.test(text)) offenders.push(file);
+  }
+  expect(offenders).toEqual([]);
+  const { randomId } = await import("../client/id.ts");
+  const ids = new Set(Array.from({ length: 1000 }, randomId));
+  expect(ids.size).toBe(1000);
+  for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
