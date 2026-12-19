@@ -253,7 +253,9 @@ test("a board whose saved scene cannot be loaded is invalid_board, and the file 
   let closedWith = 0;
   const ws = {
     send: (d: string) => (sent.push(JSON.parse(d)), d.length),
-    close: (code?: number) => void (closedWith = code ?? 0),
+    close: (code?: number) => {
+      closedWith = code ?? 0;
+    },
   };
   server2.open(ws);
   await server2.message(ws, JSON.stringify({ type: "hello", protocol: 2, client: { id: "x", kind: "web" } }));
