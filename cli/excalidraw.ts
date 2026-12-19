@@ -103,11 +103,11 @@ async function exportFromStore(board: string, file: string | undefined): Promise
   const { storeDir } = loadConfig();
   const path = join(storeDir, "boards.db");
   if (!existsSync(path)) throw Error(`No board store at ${path}, so no board ${board}`);
-  const { openDatabase } = await import("../src/core/schema.ts");
+  const { openReadOnly } = await import("../src/core/schema.ts");
   const { SqliteStore } = await import("../src/core/store.ts");
   const { BlobStore } = await import("../src/core/blobs.ts");
   const { exportBoard, sceneText, writeExport } = await import("../src/core/export.ts");
-  const db = openDatabase(path);
+  const db = openReadOnly(path);
   try {
     const scene = exportBoard(new SqliteStore(db), new BlobStore(db, join(storeDir, "blobs")), board);
     if (!file) {

@@ -152,6 +152,20 @@ export class SchemaTooNew extends Error {
   }
 }
 
+/** A database older than this engine, opened where migrating is not allowed (a CLI read; see openReadOnly). */
+export class SchemaTooOld extends Error {
+  override readonly name = "SchemaTooOld";
+  constructor(
+    readonly path: string,
+    readonly found: number,
+    readonly supported: number,
+  ) {
+    super(
+      `${path} has schema ${found}, older than this engine's ${supported}, and reading does not migrate it. Start the engine (excalidraw daemon restart) to upgrade it, then try again; the database was not changed.`,
+    );
+  }
+}
+
 export const userVersion = (db: Database): number =>
   (db.query("PRAGMA user_version").get() as { user_version: number }).user_version;
 
@@ -177,6 +191,25 @@ export function openDatabase(path: string, migrations: readonly string[] = MIGRA
     }
     const instance = db.query("SELECT value FROM meta WHERE key = 'instance'").get() as { value: string } | null;
     if (!instance) db.query("INSERT INTO meta (key, value) VALUES ('instance', ?)").run(crypto.randomUUID());
+    return db;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+}
+
+/**
+ * Opens an existing store read-only for a CLI read: no migration, no meta write, nothing created. The running engine
+ * owns upgrades, so a store at any other schema than this engine's is refused (SchemaTooNew / SchemaTooOld) rather
+ * than read with the wrong column set or upgraded under an older daemon that would then refuse to start.
+ */
+export function openReadOnly(path: string, migrations: readonly string[] = MIGRATIONS): Database {
+  const db = new Database(path, { readonly: true, strict: true });
+  try {
+    const found = userVersion(db);
+    if (found > migrations.length) throw new SchemaTooNew(path, found, migrations.length);
+    if (found < migrations.length) throw new SchemaTooOld(path, found, migrations.length);
+    db.exec("PRAGMA busy_timeout = 5000");
     return db;
   } catch (e) {
     db.close();
