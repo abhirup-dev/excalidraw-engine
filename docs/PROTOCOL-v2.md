@@ -206,3 +206,20 @@ The session is `live` only when the outbox is empty. Roles `view` and `comment` 
 A non-retryable `precondition_failed` or `forbidden` nack is a `conflict` until `resolveConflict()`.
 A retryable nack keeps the transaction queued and reconnects.
 WebSocket, timers and randomness are injectable for tests.
+
+### Outbox
+
+`client/outbox.ts` holds the transactions waiting for an ack.
+Writes are kept in memory by default.
+For durable storage, call `Outbox.open(storage, outboxKey(url, board))` and pass the result as `outbox`.
+Storage backends:
+- `FileStorage(dir)` from `client/outbox-file.ts`: one JSON file per outbox, written atomically
+- `IndexedDbStorage()` from `client/outbox-idb.ts`: for browsers and web views
+- `MemoryStorage`
+
+Behaviour:
+- **Order and ids:** the session reads and writes the queue synchronously. Storage keeps a copy, written in order.
+- **Replay:** after every sync, the queue is resent in order with the original ids. The engine's dedupe makes a resend of a committed transaction a `duplicate` ack, so an edit applies exactly once, even when its ack was lost or the app restarted.
+- **Epoch change:** the queue remembers the epoch its edits were made against. If a sync lands on a different epoch, the edits are not replayed. They are saved as a recovery record, the queue is emptied, and `onRecovery` fires with where the record was saved (a file path, an IndexedDB key or a memory slot). Edits queued before the first sync, when the epoch is unknown, are replayed.
+- **Cap:** 5,000 ops or 20 MB by default. An edit past the cap throws `OutboxFullError`, and the status turns `read-only`, with the reason in `detail`, until an ack makes room.
+- **Key:** the outbox is keyed by engine URL and board, not by server instance, because the instance id changes on every engine restart and edits should survive that.
