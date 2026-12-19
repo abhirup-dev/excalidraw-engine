@@ -2,7 +2,7 @@
 
 `excalidraw import` is the one-time move from the v1 engine's board files (`<boards_dir>/<id>.excalidraw`) into the
 SQLite store (`<store_dir>/boards.db`, images in `<store_dir>/blobs/`). Design: `docs/PLATFORM-PROPOSAL.md`
-section 2.4, "Migration from today". Code: `src/core/legacy.ts` (per board), `src/legacy-import.ts` (the command).
+section 2.4, "Migration from today". Code: `src/legacy/convert.ts` (per board), `src/legacy-import.ts` (the command).
 
 ## Usage
 

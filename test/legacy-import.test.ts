@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BlobStore } from "../src/core/blobs.ts";
-import { convertRawElements, importSavedBoard, type LegacyBoard, verifyImport } from "../src/core/legacy.ts";
+import { convertRawElements, importSavedBoard, type LegacyBoard, verifyImport } from "../src/legacy/convert.ts";
 import { openDatabase } from "../src/core/schema.ts";
 import { MAX_OPS } from "../src/core/tx.ts";
 import { SqliteStore } from "../src/core/store.ts";
@@ -25,7 +25,12 @@ const tempDir = () => {
 // A real 1x1 PNG.
 const PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-const agentFile = (id: string, dataURL = PNG) => ({ id, mimeType: dataURL.slice(5, dataURL.indexOf(";")), dataURL, created: 5 });
+const agentFile = (id: string, dataURL = PNG) => ({
+  id,
+  mimeType: dataURL.slice(5, dataURL.indexOf(";")),
+  dataURL,
+  created: 5,
+});
 const image = (id: string, fileId: string, dataURL = PNG) => ({
   id,
   type: "image",
@@ -65,7 +70,8 @@ function target() {
   return { root, db, store, blobs };
 }
 const load = (dir: string, id: string) => new BoardSaver(dir).load(id) as LegacyBoard;
-const live = (store: SqliteStore, board: string) => new Map(store.elements(board).map((s) => [s.element.id, s.element]));
+const live = (store: SqliteStore, board: string) =>
+  new Map(store.elements(board).map((s) => [s.element.id, s.element]));
 const clean = (els: Iterable<CanonicalElement>) => {
   for (const e of els) {
     expect(elementProblems(e), e.id).toEqual([]);
@@ -77,7 +83,12 @@ const hashes = (dir: string) =>
   Object.fromEntries(
     readdirSync(dir)
       .sort()
-      .map((f) => [f, createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")]),
+      .map((f) => [
+        f,
+        createHash("sha256")
+          .update(readFileSync(join(dir, f)))
+          .digest("hex"),
+      ]),
   );
 
 test("shorthand: labels become <id>-label text, arrows get bindings, counts match a whole-scene convert", async () => {
@@ -96,7 +107,11 @@ test("shorthand: labels become <id>-label text, arrows get bindings, counts matc
   clean(els.values());
   const tx = store.db.query("SELECT client, actor FROM tx WHERE board = 'short'").all();
   expect(tx).toEqual([{ client: "import", actor: '{"kind":"import"}' }]);
-  expect(await verifyImport(store, "short", saved, prepare, blobs)).toMatchObject({ expected: 5, imported: 5, ok: true });
+  expect(await verifyImport(store, "short", saved, prepare, blobs)).toMatchObject({
+    expected: 5,
+    imported: 5,
+    ok: true,
+  });
 }, 30_000);
 
 test("editor-native raw elements with inline images: images move to blobs, nothing keeps agentFile", async () => {
@@ -134,7 +149,11 @@ test("a legacy plain scene (no rawElements) imports its elements, block and `fil
   expect(r).toMatchObject({ raw: 16, elements: 16, blocks: 1, files: 1, snapshots: 0 });
   expect(blobs.file("plain", "file-logo-png")).not.toBeNull();
   clean(live(store, "plain").values());
-  expect(await verifyImport(store, "plain", saved, prepare, blobs)).toMatchObject({ expected: 16, imported: 16, ok: true });
+  expect(await verifyImport(store, "plain", saved, prepare, blobs)).toMatchObject({
+    expected: 16,
+    imported: 16,
+    ok: true,
+  });
 }, 30_000);
 
 test("blocks and snapshots: snapshot content is canonical, keeps createdAt, images in snapshots go to blobs", async () => {
@@ -210,7 +229,14 @@ test("a big board commits in MAX_OPS chunks; a failure after the first chunk lea
     height: 20,
   }));
   // The snapshot's image is detached last, after both element transactions ran.
-  write(src, "big", scene({ rawElements: many, snapshots: [{ name: "s", createdAt: "2026-01-01T00:00:00Z", elements: [image("p", "p-file")] }] }));
+  write(
+    src,
+    "big",
+    scene({
+      rawElements: many,
+      snapshots: [{ name: "s", createdAt: "2026-01-01T00:00:00Z", elements: [image("p", "p-file")] }],
+    }),
+  );
   const { store, blobs } = target();
   const saved = load(src, "big");
   const failing = Object.create(blobs, {
@@ -222,7 +248,9 @@ test("a big board commits in MAX_OPS chunks; a failure after the first chunk lea
   }) as BlobStore;
   await expect(importSavedBoard({ store, blobs: failing }, "big", saved, prepare)).rejects.toThrow("disk full");
   expect(store.board("big")).toBeNull();
-  expect(store.db.query("SELECT (SELECT count(*) FROM elements) + (SELECT count(*) FROM tx) AS n").get()).toEqual({ n: 0 });
+  expect(store.db.query("SELECT (SELECT count(*) FROM elements) + (SELECT count(*) FROM tx) AS n").get()).toEqual({
+    n: 0,
+  });
 
   const ok = await importSavedBoard({ store, blobs }, "big", saved, prepare);
   expect(ok).toMatchObject({ elements: MAX_OPS + 5, snapshots: 1, rev: 2, status: "imported" });
@@ -231,7 +259,11 @@ test("a big board commits in MAX_OPS chunks; a failure after the first chunk lea
 
 test("an image whose data the store can't hold is imported but fails verification", async () => {
   const src = tempDir();
-  write(src, "svg", scene({ rawElements: [...shorthand, image("pic", "svg-file", "data:image/svg+xml;base64,PHN2Zy8+")] }));
+  write(
+    src,
+    "svg",
+    scene({ rawElements: [...shorthand, image("pic", "svg-file", "data:image/svg+xml;base64,PHN2Zy8+")] }),
+  );
   const { store, blobs } = target();
   const saved = load(src, "svg");
   await importSavedBoard({ store, blobs }, "svg", saved, prepare);
@@ -251,10 +283,13 @@ test("runImport: every board in a directory, malformed files reported, sources b
   const before = hashes(src);
   expect(legacyBoards(src)).toEqual(["broken", "notascene", "plain", "short"]);
   const storeDir = join(tempDir(), "store");
-  const report = await runImport({ from: src, replace: false, dryRun: false, json: false, store: storeDir }, {
-    storeDir: "/nonexistent",
-    boardsDir: join(src, "never"),
-  });
+  const report = await runImport(
+    { from: src, replace: false, dryRun: false, json: false, store: storeDir },
+    {
+      storeDir: "/nonexistent",
+      boardsDir: join(src, "never"),
+    },
+  );
   expect(report.ok).toBe(false);
   const by = Object.fromEntries(report.boards.map((b) => [b.board, b]));
   expect(by.short).toMatchObject({ ok: true, status: "imported", expected: 5, elements: 5 });
@@ -266,10 +301,13 @@ test("runImport: every board in a directory, malformed files reported, sources b
 
   // Dry run: same report shape, nothing written anywhere.
   const dry = join(tempDir(), "dry");
-  const d = await runImport({ from: src, board: "short", replace: false, dryRun: true, json: false, store: dry }, {
-    storeDir: dry,
-    boardsDir: src,
-  });
+  const d = await runImport(
+    { from: src, board: "short", replace: false, dryRun: true, json: false, store: dry },
+    {
+      storeDir: dry,
+      boardsDir: src,
+    },
+  );
   expect(d.boards).toEqual([expect.objectContaining({ board: "short", ok: true, elements: 5 })]);
   expect(() => readdirSync(dry)).toThrow();
 }, 60_000);
@@ -296,7 +334,11 @@ test("CLI: excalidraw import --from <dir> end to end, re-runnable, refuses while
   const cli = join(import.meta.dir, "../cli/excalidraw.ts");
   const run = async (...args: string[]) => {
     const p = Bun.spawn([process.execPath, cli, ...args], { env, stdout: "pipe", stderr: "pipe" });
-    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
     return { out, err, code };
   };
 

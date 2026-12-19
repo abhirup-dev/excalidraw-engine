@@ -1,29 +1,9 @@
 // Keep each attachment with its element through patches, snapshots and undo.
 // Portable Excalidraw files use a single top-level files dictionary instead.
+import { type Attachment, attachment } from "../core/media.ts";
+
 type Media = { type?: string; fileId?: string; customData?: Record<string, unknown> };
-export interface Attachment {
-  id: string;
-  dataURL: string;
-  mimeType: string;
-  created: number;
-}
-export function attachment(element: Media): Attachment | undefined {
-  const file = element.customData?.agentFile as Attachment | undefined;
-  if (
-    element.type !== "image" ||
-    !file ||
-    !element.fileId ||
-    file.id !== element.fileId ||
-    typeof file.dataURL !== "string"
-  )
-    return;
-  if (
-    !/^image\/(png|jpeg|webp|gif)$/.test(file.mimeType) ||
-    !file.dataURL.startsWith("data:" + file.mimeType + ";base64,")
-  )
-    return;
-  return file;
-}
+
 export function collectFiles(elements: readonly object[]): Record<string, Attachment> {
   return Object.fromEntries(
     elements.flatMap((el) => {

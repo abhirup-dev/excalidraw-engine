@@ -13,7 +13,7 @@ import { frame, parseClientFrame, type ServerMessage } from "../canvas/protocol.
 import { elementPaints } from "../canvas/shape.ts";
 import type { CanvasElement } from "../canvas/types.ts";
 import { loadConfig } from "../config.ts";
-import { blobRoutes } from "../core/blob-routes.ts";
+import { blobRoutes } from "./blob-routes.ts";
 import { BlobStore } from "../core/blobs.ts";
 import { collectAll } from "../core/gc.ts";
 import { ExportMirror } from "../core/mirror.ts";
