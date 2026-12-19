@@ -203,8 +203,27 @@ export class IndexedDbStorage implements OutboxStorage {
     }
   }
 
-  async authorize(key: string, send: () => void): Promise<void> {
-    await this.locked(key, [], () => send());
+  async authorize(key: string, send: () => void, replay?: PendingTx, conflict?: () => void): Promise<void> {
+    await this.locked(key, [], (t) => {
+      const base = this.base;
+      if (!replay || !base) return send();
+      // Check in the same transaction as lease ownership and socket send, even
+      // if the handshake or reconnect happened much later than claim().
+      const ids = [...new Set(targets(replay))];
+      let remaining = ids.length,
+        stale = false;
+      if (!remaining) return send();
+      for (const id of ids) {
+        const request = t.objectStore("meta").get([base, "writer", id]);
+        request.onsuccess = () => {
+          if (request.result !== undefined && request.result !== key) stale = true;
+          if (!--remaining) {
+            if (stale) conflict?.();
+            else send();
+          }
+        };
+      }
+    });
   }
 
   async putTx(key: string, seq: number, tx: PendingTx): Promise<void> {

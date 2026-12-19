@@ -44,7 +44,7 @@ export interface Recovery {
  */
 export interface OutboxStorage {
   /** The outbox stored under `key`, or null when there is none. */
-  authorize?(key: string, send: () => void): Promise<void>;
+  authorize?(key: string, send: () => void, replay?: PendingTx, conflict?: () => void): Promise<void>;
   load(key: string): Promise<StoredOutbox | null>;
   /** Stores one transaction's record. */
   putTx(key: string, seq: number, tx: PendingTx): Promise<void>;
@@ -224,10 +224,14 @@ export class Outbox {
     this.release = null;
   }
 
-  sendWhenOwned(send: () => void): void {
+  sendWhenOwned(send: () => void, replay?: PendingTx, conflict?: () => void): void {
     if (!this.storage.authorize) return send();
     const authorize = this.storage.authorize.bind(this.storage);
-    this.write(() => authorize(this.key, send));
+    this.write(() => authorize(this.key, send, replay, conflict));
+  }
+
+  get guardedReplay() {
+    return !!this.storage.authorize;
   }
 
   list(): readonly PendingTx[] {
