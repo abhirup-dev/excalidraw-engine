@@ -275,15 +275,20 @@ export async function verifyImport(
   const expected = want.length;
   const live = store.elements(board).map((s) => s.element);
   const problems: string[] = [];
-  const check = (where: string, e: CanonicalElement) => {
+  const check = (where: string, e: CanonicalElement, snapshot?: string) => {
     for (const p of storedProblems(e)) problems.push(`${where}${e.id}: ${p}`);
     const fileId = (e as Media).fileId;
-    if (blobs && e.type === "image" && typeof fileId === "string" && fileId && !blobs.file(board, fileId))
-      problems.push(`${where}${e.id}: image file ${fileId} is not in the blob store`);
+    if (blobs && e.type === "image" && typeof fileId === "string" && fileId) {
+      const ref = snapshot === undefined ? blobs.file(board, fileId) : blobs.snapshotFile(board, snapshot, fileId);
+      const bytes = ref && blobs.get(ref.hash);
+      if (bytes && new Bun.CryptoHasher("sha256").update(bytes).digest("hex") === ref?.hash) return;
+      problems.push(`${where}${e.id}: image file ${fileId} ${bytes ? "is corrupt" : "is not in the blob store"}`);
+    }
   };
   for (const e of live) check("", e);
   problems.push(...contentProblems(want, live));
-  for (const snap of store.snapshots(board)) for (const e of snap.elements) check(`snapshot ${snap.name}: `, e);
+  for (const snap of store.snapshots(board))
+    for (const e of snap.elements) check(`snapshot ${snap.name}: `, e, snap.name);
   if (live.length !== expected) problems.unshift(`expected ${expected} live elements, store has ${live.length}`);
   return { board, expected, imported: live.length, problems, ok: problems.length === 0 };
 }

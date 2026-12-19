@@ -222,6 +222,11 @@ test("a backup without a store restored over a store moves it aside and imports 
   const { openDatabase } = await import("../src/core/schema.ts");
   const { SqliteStore } = await import("../src/core/store.ts");
   const source = seed(join(scratch, "v1-src"));
+  const saver = new BoardSaver(source.boardsDir, quiet);
+  const photo = saver.load(FIXTURE_BOARD)!.elements.find((e) => e.type === "image")!;
+  saver.write("with-snapshot", [], [], {
+    snapshots: [{ name: "past", createdAt: "2026-12-01T00:00:00.000Z", elements: [{ ...photo, frameId: null }] }],
+  });
   const file = join(scratch, "v1.tar.gz");
   const manifest = backup(file, source); // no storeDir: what a version 1 backup holds
   expect(manifest.store ?? null).toBeNull();
@@ -235,6 +240,12 @@ test("a backup without a store restored over a store moves it aside and imports 
   expect(r.imported?.ok).toBe(true);
   const back = openDatabase(join(target.storeDir, "boards.db"));
   try {
+    const { BlobStore } = await import("../src/core/blobs.ts");
+    const blobs = new BlobStore(back, join(target.storeDir, "blobs"));
+    const id = photo.fileId as string;
+    expect(blobs.file("with-snapshot", id)).toBeNull();
+    const pinned = blobs.snapshotFile("with-snapshot", "past", id)!;
+    expect(blobs.get(pinned.hash)?.length).toBeGreaterThan(0);
     const ids = new SqliteStore(back).boardList().map((b) => b.id);
     expect(ids).toEqual([FIXTURE_BOARD, "with-snapshot"].sort());
   } finally {
