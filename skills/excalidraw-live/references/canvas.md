@@ -40,6 +40,8 @@ x grows right, y grows down.
 Do:
 - **Size shapes to their labels:** width ≥ characters × 11 + 40 at the default font (20), × 9 at
   16. "Payments gateway API" (20 characters) needs about 240px. Height 60 for one line, 80 for two.
+  Changing a box's label grows the box to fit (top-left fixed, never shrinking), except a locked or framed
+  box or a label wider than 1600px; those keep their size and the write warns about the overflow.
 - **Leave room for arrow labels:** the gap between two shapes ≥ label characters × 13 + 40. "HTTPS 443"
   (9 characters) needs about 160px; an unlabelled arrow needs 40px.
 - **Keep the canvas tall:** rows 80-120px apart, at most 3-4 boxes per row, the scene taller than

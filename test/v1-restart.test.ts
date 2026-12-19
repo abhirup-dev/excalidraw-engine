@@ -34,6 +34,7 @@ function engine(dir: string) {
         .elements(board)
         .filter((s) => s.element.type === "text")
         .map((s) => `${s.element.id}=${(s.element as { originalText?: string }).originalText}`),
+    element: (board: string, id: string) => store.element(board, id)?.element as Record<string, unknown> | undefined,
     restart() {
       db.close();
       db = openDatabase(join(dir, "boards.db"));
@@ -104,4 +105,43 @@ test("after a restart, updating a Mermaid block keeps the labels of nodes whose 
   const without = await run(false);
   expect(without).toEqual(["flow:anchor:flowchart:A:label=Start", "flow:anchor:flowchart:D:label=Other"]);
   expect(await run(true)).toEqual(without);
+});
+
+test("relabelling grows a box to fit, never shrinks it, the same before and after a restart (eng-2xt.3.39)", async () => {
+  const e = engine(mkdtempSync(join(root, "grow-")));
+  const created = await e.call("POST", "/b/g/api/elements/batch", {
+    elements: [
+      { id: "box", type: "rectangle", x: 10, y: 20, label: { text: "Hi" } },
+      { id: "fixed", type: "rectangle", x: 0, y: 200, width: 80, height: 40, locked: true, label: { text: "Lock" } },
+    ],
+  });
+  expect(created.status).toBe(200);
+  const size = () => {
+    const el = e.element("g", "box") as { x: number; y: number; width: number; height: number };
+    return { x: el.x, y: el.y, width: el.width, height: el.height };
+  };
+  const first = size();
+  const long = "A much longer label than before";
+  const relabel = async (id: string, text: string) =>
+    expect((await e.call("PUT", `/b/g/api/elements/${id}`, { label: { text } })).status).toBe(200);
+
+  await relabel("box", long);
+  const grown = size();
+  expect(grown.width).toBeGreaterThan(first.width + 100);
+  expect([grown.x, grown.y]).toEqual([10, 20]);
+  // A shorter label leaves the size alone.
+  await relabel("box", "Hi");
+  expect(size()).toEqual(grown);
+
+  e.restart();
+  await relabel("box", `${long}, and longer still after a restart`);
+  const after = size();
+  expect(after.width).toBeGreaterThan(grown.width + 100);
+  expect([after.x, after.y]).toEqual([10, 20]);
+  // The label is not wrapped: the generated text is one line.
+  expect((e.element("g", "box-label") as { text: string }).text).not.toContain("\n");
+
+  // A locked box does not grow (the CLI's overflow warning covers it).
+  await relabel("fixed", long);
+  expect((e.element("g", "fixed") as { width: number }).width).toBe(80);
 });

@@ -5,6 +5,7 @@
 
 import { CREATABLE_TYPES, type DiagramBlock, isBlockId } from "../protocol/index.ts";
 import { layerOrder } from "./order.ts";
+import { labelFit, MAX_FIT_WIDTH } from "./overflow.ts";
 
 /** An element as the board stores it: agent shorthand (label/start/end) or a full Excalidraw element. */
 export type BoardElement = Record<string, unknown> & { id: string; type: string };
@@ -209,6 +210,24 @@ function edgePoint(el: BoardElement, tx: number, ty: number): { x: number; y: nu
 const center = (e: BoardElement) => ({ x: num(e.x) + num(e.width) / 2, y: num(e.y) + num(e.height) / 2 });
 
 type RoutePoint = { x: number; y: number };
+
+/**
+ * A relabelled box grows to show its new label unwrapped, top-left fixed, never shrinking: what agents saw when a box
+ * created without a size was re-sized by the SDK. Not for locked or framed boxes, or past MAX_FIT_WIDTH (the label
+ * wraps and the overflow warning says so). True when the box grew.
+ */
+function growToFit(el: BoardElement): boolean {
+  if (el.locked === true || (typeof el.frameId === "string" && el.frameId)) return false;
+  if (typeof el.width !== "number" || typeof el.height !== "number") return false;
+  const fit = labelFit(el);
+  if (!fit || fit.width > MAX_FIT_WIDTH) return false;
+  const width = Math.max(el.width, fit.width);
+  const height = Math.max(el.height, fit.height);
+  if (width === el.width && height === el.height) return false;
+  el.width = width;
+  el.height = height;
+  return true;
+}
 
 /** Keep locked interior segments attached to the same world waypoints after endpoint doglegs are inserted. */
 function fixedSegments(segments: unknown[], before: RoutePoint[], after: RoutePoint[], local: number[][]): object[] {
@@ -448,9 +467,10 @@ export class Board {
         routeArrow(el, (id) => this.elements.get(id));
     }
     if (el.type === "text" && has(body, "text") && !has(body, "originalText")) syncOriginalText(el, old, body);
+    const grown = has(body, "label") && !has(body, "width") && !has(body, "height") && growToFit(el);
     this.elements.set(id, el);
     if (el.index !== old.index) this.syncOrder();
-    if (!isLinear(el) && GEOMETRY.some((k) => has(body, k) && body[k] !== old[k]))
+    if (!isLinear(el) && (grown || GEOMETRY.some((k) => has(body, k) && body[k] !== old[k])))
       this.rerouteArrowsOf(id, editorRoutes);
     this.onChange();
     return this.get(id);
