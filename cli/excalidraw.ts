@@ -9,6 +9,7 @@ import { logDir } from "../src/log/log.mjs";
 
 const usage = `excalidraw canvas <command> --board <name> [options]
   open        Open this board (Agent Boards app on macOS, the browser elsewhere)
+  doctor      Check the engine: service, one process, versions, port owner (exit 1 on failure)
   link B      Print the board's address for other tailnet machines: http://<machine>:<port>/b/<board>
   share       Create a 7-day mobile edit link, or revoke all links with --revoke
   status      Show board and viewer counts, engine version
@@ -123,6 +124,13 @@ async function main() {
     return run(["help", ...argv.slice(1)], { url: "" });
   }
   if (cmd === "daemon") return daemon(argv.slice(1), port);
+  if (cmd === "doctor") {
+    if (argv.length !== 1) throw Error("Usage: excalidraw doctor");
+    const { diagnose, gather, report } = await import("../src/daemon/doctor.ts");
+    const { text, ok } = report(diagnose(await gather()));
+    console.log(text);
+    return ok ? 0 : 1;
+  }
   if (cmd === "link") {
     const name = argv[1] ?? board;
     if (!name || argv.length > 2 || !isLocalBoardId(name)) throw Error("Usage: excalidraw link <board>");

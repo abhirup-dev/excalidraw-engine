@@ -50,6 +50,9 @@ excalidraw daemon start      # systemctl --user enable --now agent-boards
 excalidraw daemon status     # also: stop, restart; logs: journalctl --user -u agent-boards
 ```
 
+`excalidraw doctor` checks the service, that exactly one engine runs, CLI vs engine version, and who owns the
+port; it exits 1 if anything fails.
+
 The unit runs the Bun that ran `install` (absolute path) on this checkout, with `Restart=on-failure`. Re-run
 `daemon install` after moving the checkout or changing Bun.
 
