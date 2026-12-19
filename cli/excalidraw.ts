@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isLocalBoardId, SIDECAR_PORT } from "../src/canvas/protocol.ts";
@@ -11,6 +11,7 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   share       Create a 7-day mobile edit link, or revoke all links with --revoke
   status      Show board and viewer counts, engine version
   daemon run  Run the board engine in the foreground (one per state dir; a second start exits)
+  daemon install|start|stop|restart|status   Manage the supervised engine (systemd user service / launchd)
   list        List live and saved boards
   help        List shared drawing commands
 Use EXCALIDRAW_BOARD or a Herdr terminal ID as the default board.`;
@@ -69,32 +70,51 @@ async function ensure(port: number) {
     return true;
   }
   if (await ready()) return base;
-  // Prefer the Herdr host when installed, so its optional remote bridge is available too.
+  // Never spawn the engine here: ask the supervisor, or Herdr's host when that is how this machine runs it.
+  const service = await import("../src/daemon/service.ts");
   const host = Bun.which("herdr-draw");
-  if (host) {
+  if (service.installed()) {
+    const r = service.control("start");
+    if (r.status !== 0) throw Error(`Could not start the ${service.SERVICE} service: ${r.stderr.trim()}`);
+  } else if (host) {
     const started = spawnSync(host, ["canvas", "start"], {
       stdio: "inherit",
       env: { ...process.env, CANVAS_SIDECAR_PORT: String(port) },
     });
     if (started.status !== 0) throw Error("Herdr could not start the engine");
-  } else {
-    mkdirSync(logDir(), { recursive: true });
-    const fd = openSync(join(logDir(), "engine-" + port + ".log"), "a", 0o600);
-    try {
-      spawn(process.execPath, [join(import.meta.dir, "../src/sidecar/main.ts")], {
-        detached: true,
-        stdio: ["ignore", fd, fd],
-      }).unref();
-    } finally {
-      closeSync(fd);
-    }
-  }
+  } else throw Error(service.installHint);
   for (let n = 0; n < 60; n++) {
     if (await ready()) return base;
     await Bun.sleep(150);
   }
   throw Error("Board engine did not start");
 }
+const DAEMON_USAGE = "Usage: excalidraw daemon run|install|start|stop|restart|status";
+async function daemon(args: string[], port: number): Promise<number> {
+  const [action, ...rest] = args;
+  if (rest.length) throw Error(DAEMON_USAGE);
+  if (action === "run") {
+    process.env.CANVAS_SIDECAR_PORT = String(port);
+    const { startEngine } = await import("../src/sidecar/main.ts");
+    startEngine();
+    return new Promise<number>(() => {}); // serve until signalled
+  }
+  const service = await import("../src/daemon/service.ts");
+  if (action === "install") {
+    const path = service.install(service.currentSpec(), logDir());
+    console.log(`Wrote ${path}\nStart it: excalidraw daemon start`);
+    return 0;
+  }
+  if (action === "start" || action === "stop" || action === "restart" || action === "status") {
+    if (!service.installed()) throw Error(`No ${service.SERVICE} service installed. Run: excalidraw daemon install`);
+    const r = service.control(action);
+    process.stdout.write(r.stdout);
+    process.stderr.write(r.stderr);
+    return r.status ?? 1;
+  }
+  throw Error(DAEMON_USAGE);
+}
+
 async function main() {
   const { argv, board, port } = target(process.argv.slice(2));
   const cmd = argv[0];
@@ -103,13 +123,7 @@ async function main() {
     const { run } = await import("../src/board/cli.ts");
     return run(["help", ...argv.slice(1)], { url: "" });
   }
-  if (cmd === "daemon") {
-    if (argv[1] !== "run" || argv.length !== 2) throw Error("Usage: excalidraw daemon run");
-    process.env.CANVAS_SIDECAR_PORT = String(port);
-    const { startEngine } = await import("../src/sidecar/main.ts");
-    startEngine();
-    return new Promise<number>(() => {}); // serve until signalled
-  }
+  if (cmd === "daemon") return daemon(argv.slice(1), port);
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
   if (cmd === "share" && board) {
     if (port !== SIDECAR_PORT || argv.length > 2 || (argv[1] && argv[1] !== "--revoke"))
