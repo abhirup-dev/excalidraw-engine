@@ -228,11 +228,17 @@ async function restoreOwned(
     // Store-only archives omit the empty legacy directory.
     if (!manifest.boards.length) mkdirSync(join(dir, "boards"), { recursive: true });
     cpSync(join(dir, "boards"), paths.boardsDir, { recursive: true });
+    // Absence is part of the backup. A newer review database would otherwise
+    // be imported lazily into the restored board on first open.
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      const path = paths.linksDb + suffix;
+      if (!existsSync(path)) continue;
+      const saved = paths.linksDb + ".pre-restore-" + stamp;
+      if (existsSync(saved + suffix)) throw new Error("Previous restore already exists: " + saved + suffix);
+      renameSync(path, saved + suffix);
+      if (!suffix) previous.linksDb = saved;
+    }
     if (manifest.linksDb) {
-      if (existsSync(paths.linksDb)) {
-        previous.linksDb = `${paths.linksDb}.pre-restore-${stamp}`;
-        renameSync(paths.linksDb, previous.linksDb);
-      }
       mkdirSync(dirname(paths.linksDb), { recursive: true, mode: 0o700 });
       cpSync(join(dir, "links.sqlite"), paths.linksDb);
     }
