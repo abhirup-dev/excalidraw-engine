@@ -8,6 +8,7 @@ import {
   MAX_MESSAGE_BYTES,
   MAX_OPS,
   NACK_CODES,
+  opsProblem,
   parseClientMessage,
   RETRYABLE_NACKS,
   type ServerMessage,
@@ -130,22 +131,6 @@ describe("client messages", () => {
     ["tx without id", { type: "tx", board: "b", ops: [{ op: "delete", ids: ["x"] }] }, /id/],
     ["tx with a long id", { type: "tx", board: "b", id: "x".repeat(129), ops: [{ op: "delete", ids: ["x"] }] }, /id/],
     ["tx without ops", { type: "tx", board: "b", id: "t", ops: [] }, /ops/],
-    ["tx with an unknown op", { type: "tx", board: "b", id: "t", ops: [{ op: "move" }] }, /unknown op/],
-    [
-      "tx with an incomplete element",
-      { type: "tx", board: "b", id: "t", ops: [{ op: "create", element: { id: "x", type: "rectangle" } }] },
-      /create/,
-    ],
-    [
-      "tx setting the clock",
-      { type: "tx", board: "b", id: "t", ops: [{ op: "set", id: "x", fields: { version: 9 } }] },
-      /cannot set version/,
-    ],
-    [
-      "tx with a bad base",
-      { type: "tx", board: "b", id: "t", ops: [{ op: "set", id: "x", fields: {}, base: { version: "1" } }] },
-      /base/,
-    ],
     [
       "tx with a bad ifRev",
       { type: "tx", board: "b", id: "t", ifRev: 1.5, ops: [{ op: "delete", ids: ["x"] }] },
@@ -164,6 +149,18 @@ describe("client messages", () => {
       const parsed = parseClientMessage(JSON.stringify(value));
       expect(parsed.ok).toBe(false);
       if (!parsed.ok) expect(parsed.code).toBe("bad_message");
+    });
+
+  const badOps: [string, unknown, RegExp][] = [
+    ["an unknown op", [{ op: "move" }], /unknown op/],
+    ["an incomplete element", [{ op: "create", element: { id: "x", type: "rectangle" } }], /create/],
+    ["setting the clock", [{ op: "set", id: "x", fields: { version: 9 } }], /cannot set version/],
+    ["a bad base", [{ op: "set", id: "x", fields: {}, base: { version: "1" } }], /base/],
+  ];
+  for (const [name, ops, why] of badOps)
+    test(`a tx with ${name} parses as an envelope; opsProblem names it (the engine nacks it invalid)`, () => {
+      expect(parseClientMessage(JSON.stringify({ type: "tx", board: "b", id: "t", ops })).ok).toBe(true);
+      expect(opsProblem(ops)).toMatch(why);
     });
 
   test("non-JSON is bad_message; over 4 MB is too_large", () => {

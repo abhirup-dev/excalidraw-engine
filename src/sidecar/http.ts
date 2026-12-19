@@ -8,8 +8,8 @@ const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/;
 
-/** What a websocket carries: a mod/agent socket on /, or a web viewer bound to one board. */
-export type SocketData = { readonly viewer?: string } | undefined;
+/** What a websocket carries: a v1 mod/agent socket on /, a v2 session on /v2, or a web viewer bound to one board. */
+export type SocketData = { readonly viewer?: string; readonly v2?: true } | undefined;
 
 export interface FetchOptions {
   /** Extra host names this engine answers to (Tailscale IP, MagicDNS name, short name), without port. */
@@ -63,6 +63,7 @@ export function sidecarFetch(
     if (upgrade) {
       const viewer = VIEWER_SOCKET.exec(pathname)?.[1];
       if (pathname === "/" && server.upgrade(req, { data: undefined })) return;
+      if (pathname === "/v2" && server.upgrade(req, { data: { v2: true } })) return;
       if (viewer && isLocalBoardId(viewer) && server.upgrade(req, { data: { viewer } })) return;
       return reject("Not a websocket endpoint", 400);
     }

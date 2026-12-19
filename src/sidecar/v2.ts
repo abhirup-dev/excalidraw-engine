@@ -1,0 +1,189 @@
+// Protocol v2 sessions on ws://<host>:<port>/v2 (docs/PROTOCOL-v2.md): hello/welcome, sub with a chunked snapshot,
+// tx answered by ack or nack, deltas for everyone else's transactions. Board state, ordering and commits live in
+// the Registry (src/sidecar/boards.ts); this file is the per-socket state machine.
+import {
+  AUTH_TIMEOUT_MS,
+  CAPS,
+  type ClientInfo,
+  type ClientMessage,
+  type ErrorCode,
+  MIN_PROTOCOL_VERSION,
+  PING_INTERVAL_MS,
+  PROTOCOL_VERSION,
+  parseClientMessage,
+  type ServerMessage,
+} from "../protocol/index.ts";
+import type { Registry, V2Sub } from "./boards.ts";
+
+/** What a v2 session needs from its socket (Bun's ServerWebSocket fits). */
+export interface V2Socket {
+  /** Bun: bytes sent, -1 when queued under backpressure, 0 when dropped. */
+  send(data: string): number;
+  close(code?: number, reason?: string): void;
+}
+
+/** WebSocket close codes per error (4000 + an HTTP-like status). */
+const CLOSE: Record<ErrorCode, number> = {
+  protocol_unsupported: 4426,
+  bad_message: 4400,
+  too_large: 4413,
+  hello_required: 4400,
+  unauthorized: 4401,
+  invalid_board: 4404,
+  not_subscribed: 4409,
+  backpressure: 4429,
+  internal: 4500,
+};
+
+/** Agents act as agents; everything else is a person at an editor. */
+const actorKind = (kind: string) => (kind === "cli" || kind === "agent" ? "agent" : "human");
+
+class Session implements V2Sub {
+  readonly id = crypto.randomUUID();
+  client: ClientInfo = { id: "", kind: "unknown" };
+  actor: { kind: string; name?: string } = { kind: "unknown" };
+  caps: string[] = [];
+  hello = false;
+  closed = false;
+  /** Frames are handled one at a time, in arrival order (a tx right after its sub waits for the snapshot). */
+  queue: Promise<void> = Promise.resolve();
+  private readonly timers: ReturnType<typeof setTimeout>[] = [];
+
+  constructor(
+    private readonly ws: V2Socket,
+    private readonly onTimeout: () => void,
+  ) {
+    const auth = setTimeout(() => {
+      if (!this.hello) this.onTimeout();
+    }, AUTH_TIMEOUT_MS);
+    const ping = setInterval(() => this.message({ type: "ping", t: Date.now() }), PING_INTERVAL_MS);
+    for (const t of [auth, ping]) (t as { unref?: () => void }).unref?.();
+    this.timers.push(auth, ping as unknown as ReturnType<typeof setTimeout>);
+  }
+
+  send(data: string): void {
+    if (this.closed) return;
+    if (this.ws.send(data) === 0) this.fail("backpressure", "The client is not reading fast enough");
+  }
+
+  message(m: ServerMessage): void {
+    this.send(JSON.stringify(m));
+  }
+
+  fail(code: ErrorCode, message: string, extra: { min?: number; max?: number; board?: string } = {}): void {
+    if (this.closed) return;
+    this.message({ type: "error", code, message, ...extra });
+    this.closed = true;
+    this.ws.close(CLOSE[code], code);
+  }
+
+  stop(): void {
+    this.closed = true;
+    for (const t of this.timers) clearTimeout(t);
+  }
+}
+
+export class V2Server {
+  private readonly sessions = new WeakMap<V2Socket, Session>();
+
+  constructor(
+    private readonly boards: Registry,
+    private readonly server: { readonly version: string; readonly instance: string },
+    private readonly log: (msg: string) => void = () => {},
+  ) {}
+
+  open(ws: V2Socket): void {
+    const s: Session = new Session(ws, () => {
+      s.fail("unauthorized", `No hello within ${AUTH_TIMEOUT_MS / 1000} s`);
+      this.close(ws);
+    });
+    this.sessions.set(ws, s);
+  }
+
+  close(ws: V2Socket): void {
+    const s = this.sessions.get(ws);
+    if (!s) return;
+    s.stop();
+    this.boards.v2Unsubscribe(s);
+    this.sessions.delete(ws);
+  }
+
+  /** One frame from the client. Resolves when it (and every frame before it) has been handled. */
+  message(ws: V2Socket, data: string | ArrayBuffer | Uint8Array): Promise<void> {
+    const s = this.sessions.get(ws);
+    if (!s || s.closed) return Promise.resolve();
+    s.queue = s.queue.then(() => this.frame(ws, s, data));
+    return s.queue;
+  }
+
+  private async frame(ws: V2Socket, s: Session, data: string | ArrayBuffer | Uint8Array): Promise<void> {
+    if (s.closed) return;
+    const parsed = parseClientMessage(data);
+    if (!parsed.ok) return this.end(ws, s, parsed.code, parsed.message);
+    const m = parsed.msg;
+    if (!s.hello && m.type !== "hello") return this.end(ws, s, "hello_required", "Send hello first");
+    try {
+      await this.handle(ws, s, m);
+    } catch (e) {
+      this.log(`v2 ${s.client.id || s.id} ${m.type} failed: ${String(e)}`);
+      this.end(ws, s, "internal", "Engine error");
+    }
+  }
+
+  private end(ws: V2Socket, s: Session, code: ErrorCode, message: string, extra = {}): void {
+    s.fail(code, message, extra);
+    this.close(ws);
+  }
+
+  private async handle(ws: V2Socket, s: Session, m: ClientMessage): Promise<void> {
+    switch (m.type) {
+      case "hello": {
+        if (s.hello) return this.end(ws, s, "hello_required", "hello was already sent");
+        if (m.protocol < MIN_PROTOCOL_VERSION || m.protocol > PROTOCOL_VERSION)
+          return this.end(ws, s, "protocol_unsupported", `This engine speaks protocol ${PROTOCOL_VERSION}`, {
+            min: MIN_PROTOCOL_VERSION,
+            max: PROTOCOL_VERSION,
+          });
+        s.hello = true;
+        s.client = m.client;
+        s.actor = { kind: actorKind(m.client.kind), ...(m.client.name ? { name: m.client.name } : {}) };
+        // Only caps this engine implements are granted (none yet over v2: paints, server-undo and presence follow).
+        const implemented: readonly string[] = [];
+        s.caps = (m.caps ?? []).filter((c) => (CAPS as readonly string[]).includes(c) && implemented.includes(c));
+        s.message({
+          type: "welcome",
+          protocol: PROTOCOL_VERSION,
+          server: this.server,
+          session: s.id,
+          role: "owner",
+          caps: s.caps,
+        });
+        return;
+      }
+      case "sub":
+        try {
+          await this.boards.v2Subscribe(s, m.board);
+        } catch (e) {
+          return this.end(ws, s, "invalid_board", e instanceof Error ? e.message : String(e), { board: m.board });
+        }
+        return;
+      case "unsub":
+        this.boards.v2Unsubscribe(s, m.board);
+        return;
+      case "tx":
+        if (!this.boards.v2Subscribed(s, m.board))
+          return this.end(ws, s, "not_subscribed", `Subscribe to ${m.board} first`, { board: m.board });
+        s.message(this.boards.v2Transact(s, m));
+        return;
+      case "ping":
+        s.message({ type: "pong", ...(m.t === undefined ? {} : { t: m.t }) });
+        return;
+      case "pong":
+      case "presence":
+      case "undo":
+      case "redo":
+        // Presence and server undo arrive with their own items; until then they are accepted and ignored.
+        return;
+    }
+  }
+}

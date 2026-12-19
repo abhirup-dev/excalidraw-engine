@@ -1,0 +1,265 @@
+// The v2 socket endpoint (src/sidecar/v2.ts on /v2, docs/PROTOCOL-v2.md): handshake and its errors, chunked
+// snapshots, tx answered by ack while everyone else gets a delta, v1 and v2 seeing each other's changes, and the
+// ordering guarantee (acks and deltas arrive in revision order, one revision per message) under concurrent writers.
+import { afterAll, expect, test } from "bun:test";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { handle } from "../src/board/http.ts";
+import { parseServerFrame, type ServerMessage as V1Message } from "../src/canvas/protocol.ts";
+import { complete } from "../src/core/ingest.ts";
+import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
+import { Registry, type Viewer } from "../src/sidecar/boards.ts";
+import { type SocketData, sidecarFetch } from "../src/sidecar/http.ts";
+import { V2Server } from "../src/sidecar/v2.ts";
+
+const boards = new Registry((raw) => prepareElements(raw));
+const v2 = new V2Server(boards, { version: "test", instance: "instance-1" });
+const server = Bun.serve<SocketData>({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: sidecarFetch(boards, "", () => {}),
+  websocket: {
+    perMessageDeflate: true,
+    open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
+    message: (ws, d) => (ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined),
+    close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
+  },
+});
+afterAll(() => server.stop(true));
+const url = `ws://127.0.0.1:${server.port}/v2`;
+
+async function until<T>(read: () => T | undefined | false, what: string, ms = 8000): Promise<T> {
+  const deadline = performance.now() + ms;
+  for (;;) {
+    const v = read();
+    if (v) return v;
+    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
+    await Bun.sleep(5);
+  }
+}
+
+type Msg = ServerMessage & Record<string, unknown>;
+async function connect() {
+  const ws = new WebSocket(url);
+  const inbox: Msg[] = [];
+  let closed: number | null = null;
+  ws.onmessage = (e) => inbox.push(JSON.parse(String(e.data)));
+  ws.onclose = (e) => {
+    closed = e.code;
+  };
+  await until(() => ws.readyState === WebSocket.OPEN, "open");
+  const send = (m: unknown) => ws.send(typeof m === "string" ? m : JSON.stringify(m));
+  const next = (pred: (m: Msg) => boolean, what: string) => until(() => inbox.find(pred), what);
+  return { ws, inbox, send, next, closed: () => closed };
+}
+type Client = Awaited<ReturnType<typeof connect>>;
+
+async function session(id: string, kind = "web") {
+  const c = await connect();
+  c.send({ type: "hello", protocol: 2, client: { id, kind, name: id } });
+  await c.next((m) => m.type === "welcome", "welcome");
+  return c;
+}
+
+async function subscribe(c: Client, board: string) {
+  c.send({ type: "sub", board });
+  const first = await c.next((m) => m.type === "snapshot" && m.board === board, "snapshot");
+  await until(() => c.inbox.filter((m) => m.type === "snapshot" && m.board === board).length === first.parts, "parts");
+  return first as Extract<ServerMessage, { type: "snapshot" }>;
+}
+
+const rect = (id: string, x = 0) =>
+  complete({ id, type: "rectangle", x, y: 0, width: 20, height: 20 }, 1) as unknown as CanonicalElement;
+const call = (method: string, path: string, body?: unknown) =>
+  handle(
+    boards,
+    new Request(`http://127.0.0.1${path}`, {
+      method,
+      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    }),
+  );
+
+test("hello is answered with welcome; protocol and ordering errors close the socket", async () => {
+  const c = await connect();
+  c.send({ type: "hello", protocol: 2, client: { id: "w1", kind: "web" }, caps: ["paints", "made-up"] });
+  const welcome = await c.next((m) => m.type === "welcome", "welcome");
+  expect(welcome).toMatchObject({ protocol: 2, server: { version: "test", instance: "instance-1" }, role: "owner" });
+  expect(welcome.caps).toEqual([]);
+  c.send({ type: "ping", t: 7 });
+  expect(await c.next((m) => m.type === "pong", "pong")).toMatchObject({ t: 7 });
+  c.send({ type: "hello", protocol: 2, client: { id: "w1", kind: "web" } });
+  expect(await c.next((m) => m.type === "error", "second hello")).toMatchObject({ code: "hello_required" });
+  await until(() => c.closed(), "closed");
+
+  const cases: [unknown, string, Record<string, unknown>][] = [
+    [{ type: "sub", board: "b" }, "hello_required", {}],
+    [{ type: "hello", protocol: 3, client: { id: "x", kind: "web" } }, "protocol_unsupported", { min: 2, max: 2 }],
+    ["{not json", "bad_message", {}],
+  ];
+  for (const [first, code, extra] of cases) {
+    const d = await connect();
+    d.send(first);
+    expect(await d.next((m) => m.type === "error", code)).toMatchObject({ code, ...extra });
+    expect(await until(() => d.closed(), "closed")).toBeGreaterThanOrEqual(4000);
+  }
+  const t = await session("t1");
+  t.send({ type: "tx", board: "nosub", id: "x", ops: [{ op: "delete", ids: ["a"] }] });
+  expect(await t.next((m) => m.type === "error", "not subscribed")).toMatchObject({
+    code: "not_subscribed",
+    board: "nosub",
+  });
+  const b = await session("t2");
+  b.send({ type: "sub", board: "remote/thing" });
+  expect(await b.next((m) => m.type === "error", "bad board id")).toMatchObject({ code: "bad_message" });
+});
+
+test("a large board arrives as an ordered, chunked snapshot of at most 500 elements per part", async () => {
+  const a = await session("bulk-writer");
+  await subscribe(a, "big");
+  const ops = Array.from({ length: 1001 }, (_, i) => ({ op: "create", element: rect(`r${i}`, i) }));
+  a.send({ type: "tx", board: "big", id: "bulk", ops });
+  const ack = await a.next((m) => m.type === "ack" && m.id === "bulk", "bulk ack");
+  const c = await session("late");
+  const first = await subscribe(c, "big");
+  const parts = c.inbox.filter((m) => m.type === "snapshot") as Extract<ServerMessage, { type: "snapshot" }>[];
+  expect(parts.map((p) => [p.part, p.parts, p.elements.length])).toEqual([
+    [1, 3, 500],
+    [2, 3, 500],
+    [3, 3, 1],
+  ]);
+  expect(new Set(parts.map((p) => `${p.epoch}@${p.rev}`))).toEqual(new Set([`${first.epoch}@${ack.rev}`]));
+  const indices = parts.flatMap((p) => p.elements.map((e) => e.index as string));
+  expect(indices).toEqual([...indices].sort());
+});
+
+test("the sender gets an ack, everyone else a delta; v1 and v2 see each other's changes", async () => {
+  const a = await session("editor-a");
+  const b = await session("editor-b");
+  const snap = await subscribe(a, "mixed");
+  await subscribe(b, "mixed");
+  const v1: V1Message[] = [];
+  const viewer: Viewer = { send: (d) => v1.push(parseServerFrame(d)?.msg as V1Message), paints: false };
+  await boards.subscribe(viewer, "mixed");
+
+  a.send({ type: "tx", board: "mixed", id: "t-create", ops: [{ op: "create", element: rect("shape", 10) }] });
+  const ack = await a.next((m) => m.type === "ack" && m.id === "t-create", "ack");
+  expect(ack).toMatchObject({ rev: snap.rev + 1, results: [{ status: "ok", id: "shape" }] });
+  const delta = await b.next((m) => m.type === "delta", "delta");
+  expect(delta).toMatchObject({
+    rev: snap.rev + 1,
+    from: snap.rev,
+    tx: { id: "t-create", client: "editor-a", actor: { kind: "human", name: "editor-a" } },
+  });
+  expect(a.inbox.some((m) => m.type === "delta")).toBe(false);
+  // The v1 side: the mod/viewer gets a patch and REST reads the element.
+  await until(() => v1.find((m) => m.type === "patch" && m.upsert.some((e) => e.id === "shape")), "v1 patch");
+  const rest = (await (await call("GET", "/b/mixed/api/elements/shape")).json()) as { element: { x: number } };
+  expect(rest.element.x).toBe(10);
+
+  // A v1 edit reaches both v2 sessions as one delta from the engine.
+  expect((await call("PUT", "/b/mixed/api/elements/shape", { x: 99 })).status).toBe(200);
+  const fromV1 = await a.next(
+    (m) => m.type === "delta" && (m.elements as CanonicalElement[]).some((e) => e.x === 99),
+    "v1 delta",
+  );
+  expect(fromV1).toMatchObject({ tx: { client: "v1", actor: { kind: "engine" } } });
+  await b.next((m) => m.type === "delta" && m.rev === fromV1.rev, "v1 delta at b");
+
+  // Nacks: a stale ifRev, too many ops, an invalid op. Nothing applied, no delta.
+  const before = boards.get("mixed").rev;
+  a.send({ type: "tx", board: "mixed", id: "t-stale", ifRev: 0, ops: [{ op: "delete", ids: ["shape"] }] });
+  expect(await a.next((m) => m.type === "nack" && m.id === "t-stale", "stale")).toMatchObject({
+    code: "precondition_failed",
+    retryable: false,
+    rev: before,
+  });
+  a.send({ type: "tx", board: "mixed", id: "t-big", ops: Array(2001).fill({ op: "delete", ids: ["shape"] }) });
+  expect(await a.next((m) => m.type === "nack" && m.id === "t-big", "too many")).toMatchObject({ code: "too_large" });
+  a.send({ type: "tx", board: "mixed", id: "t-bad", ops: [{ op: "set", id: "shape", fields: { version: 5 } }] });
+  expect(await a.next((m) => m.type === "nack" && m.id === "t-bad", "invalid")).toMatchObject({ code: "invalid" });
+  expect(boards.get("mixed").rev).toBe(before);
+  // The socket is still usable after nacks.
+  a.send({ type: "tx", board: "mixed", id: "t-del", ops: [{ op: "delete", ids: ["shape"] }] });
+  expect(await a.next((m) => m.type === "ack" && m.id === "t-del", "delete ack")).toMatchObject({ rev: before + 1 });
+  const tomb = await b.next((m) => m.type === "delta" && m.rev === before + 1, "tombstone delta");
+  expect((tomb.elements as CanonicalElement[])[0]).toMatchObject({ id: "shape", isDeleted: true });
+  expect((await call("GET", "/b/mixed/api/elements/shape")).status).toBe(404);
+});
+
+test("acks and deltas arrive in revision order, one revision per message, under concurrent writers", async () => {
+  const a = await session("order-a");
+  const b = await session("order-b");
+  const snapA = await subscribe(a, "order");
+  const snapB = await subscribe(b, "order");
+  expect(snapB.rev).toBe(snapA.rev);
+  const n = 25;
+  const sends: Promise<unknown>[] = [];
+  for (let i = 0; i < n; i++) {
+    a.send({ type: "tx", board: "order", id: `a${i}`, ops: [{ op: "create", element: rect(`a${i}`, i) }] });
+    b.send({ type: "tx", board: "order", id: `b${i}`, ops: [{ op: "create", element: rect(`b${i}`, i) }] });
+    if (i % 5 === 0)
+      sends.push(call("POST", "/b/order/api/elements", { id: `rest${i}`, type: "ellipse", x: i, y: 50 }));
+  }
+  await Promise.all(sends);
+  await boards.get("order").settled();
+  const final = () => boards.get("order").rev;
+  for (const c of [a, b])
+    await until(() => {
+      const last = c.inbox.filter((m) => m.type === "ack" || m.type === "delta").at(-1);
+      return last && last.rev === final();
+    }, "caught up");
+  for (const [c, snap, own] of [
+    [a, snapA, "a"],
+    [b, snapB, "b"],
+  ] as const) {
+    let rev = snap.rev;
+    for (const m of c.inbox) {
+      if (m.board !== "order" || (m.type !== "ack" && m.type !== "delta")) continue;
+      const from = m.type === "delta" ? (m.from as number) : (m.rev as number) - 1;
+      expect(from).toBe(rev);
+      rev = m.rev as number;
+    }
+    expect(rev).toBe(final());
+    const acks = c.inbox.filter((m) => m.type === "ack" && m.board === "order").map((m) => m.id);
+    expect(acks).toEqual(Array.from({ length: n }, (_, i) => `${own}${i}`));
+  }
+  // Every transaction is seen exactly once by each session (as its ack or as a delta).
+  const seenBy = (c: Client) =>
+    c.inbox.filter((m) => m.board === "order" && (m.type === "ack" || m.type === "delta")).length;
+  expect(seenBy(a)).toBe(final() - snapA.rev);
+  expect(seenBy(b)).toBe(final() - snapB.rev);
+});
+
+test("a board whose saved scene cannot be loaded is invalid_board, and the file is left alone", async () => {
+  const { mkdtempSync, readFileSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { BoardSaver } = await import("../src/sidecar/save.ts");
+  const dir = mkdtempSync(join(tmpdir(), "v2-damaged-"));
+  const damaged = JSON.stringify({
+    type: "excalidraw",
+    version: 2,
+    elements: [],
+    herdrDraw: { rawElements: [{}, {}] },
+  });
+  writeFileSync(join(dir, "damaged.excalidraw"), damaged);
+  const legacy = new Registry(
+    (raw) => prepareElements(raw),
+    () => {},
+    undefined,
+    new BoardSaver(dir),
+  );
+  const server2 = new V2Server(legacy, { version: "test", instance: "i2" });
+  const sent: Msg[] = [];
+  let closedWith = 0;
+  const ws = {
+    send: (d: string) => (sent.push(JSON.parse(d)), d.length),
+    close: (code?: number) => void (closedWith = code ?? 0),
+  };
+  server2.open(ws);
+  await server2.message(ws, JSON.stringify({ type: "hello", protocol: 2, client: { id: "x", kind: "web" } }));
+  await server2.message(ws, JSON.stringify({ type: "sub", board: "damaged" }));
+  expect(sent.at(-1)).toMatchObject({ type: "error", code: "invalid_board", board: "damaged" });
+  expect(closedWith).toBe(4404);
+  expect(readFileSync(join(dir, "damaged.excalidraw"), "utf8")).toBe(damaged);
+  server2.close(ws);
+});

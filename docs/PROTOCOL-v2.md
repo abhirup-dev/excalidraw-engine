@@ -23,7 +23,13 @@ Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` 
 5. From then on: the client sends `tx`; it gets `ack` or `nack` for its own transactions and `delta` for everyone
    else's. Both sides send `ping` every 15 s and answer with `pong`.
 
-Until the auth phase lands, `hello.token` is accepted and ignored and `welcome.role` is `owner`.
+Until the auth phase lands, `hello.token` is accepted and ignored and `welcome.role` is `owner`. Frames from one
+session are handled in order: a `tx` sent right after its `sub` waits for the snapshot.
+
+Engine side: `src/sidecar/v2.ts` (sessions) on top of the Registry (`src/sidecar/boards.ts`), where every commit to a
+board, from a v2 `tx`, a v1 mod or agent edit, or a derivation, is published in revision order: an `ack` to its
+sender, a `delta` to every other v2 subscriber, a patch to v1 clients. A v2 transaction's elements also enter the
+v1 raw model as complete elements, so v1 REST reads them.
 
 ## Messages
 
@@ -100,7 +106,7 @@ an echo.
 | Code | When |
 |---|---|
 | `protocol_unsupported` | `hello.protocol` outside `min..max`. |
-| `bad_message` | Not JSON, or fails validation (the message says which field). |
+| `bad_message` | Not JSON, or fails validation (the message says which field). A `tx` is checked as an envelope (board, id, `ifRev`, a non-empty `ops` list); invalid ops are a `nack invalid` for that tx, not a closed socket. |
 | `too_large` | A frame over 4 MB. |
 | `hello_required` | A message before `hello`, or a second `hello`. |
 | `unauthorized` | No `hello` within 10 s; later, a bad token. |
@@ -108,6 +114,10 @@ an echo.
 | `not_subscribed` | A board-scoped message for a board the session did not `sub`. |
 | `backpressure` | The client is not reading fast enough. |
 | `internal` | Engine failure. |
+
+The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_required`, 4401 `unauthorized`,
+4404 `invalid_board` (a board whose saved scene cannot be loaded), 4409 `not_subscribed`, 4413 `too_large`,
+4426 `protocol_unsupported`, 4429 `backpressure`, 4500 `internal`.
 
 `nack` codes (per transaction; nothing applied):
 

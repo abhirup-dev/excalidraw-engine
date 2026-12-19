@@ -31,9 +31,20 @@ import { convertRawElements } from "../core/legacy.ts";
 import { attachMedia, detachMedia } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
-import { applyTx, type Op } from "../core/tx.ts";
+import { type Ack, applyTx, type Op } from "../core/tx.ts";
 import { logger } from "../log/log.mjs";
-import type { CanonicalElement } from "../protocol/index.ts";
+import {
+  type CanonicalElement,
+  type ClientInfo,
+  type ClientMessage as ClientMessageV2,
+  type FileInfo,
+  MAX_OPS,
+  type NackCode as NackCodeV2,
+  RETRYABLE_NACKS,
+  type ServerMessage as ServerMessageV2,
+  snapshotParts,
+  tooManyOps,
+} from "../protocol/index.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
 import type { RawElement } from "./seeds.ts";
 import { Writer } from "./writer.ts";
@@ -52,6 +63,13 @@ export interface Viewer {
   send(data: string): void;
   /** False for clients that draw with their own renderer (web viewers): they get no `paints`. Default true. */
   readonly paints?: boolean;
+}
+
+/** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
+export interface V2Sub {
+  readonly client: ClientInfo;
+  readonly actor: { readonly kind: string; readonly name?: string };
+  send(data: string): void;
 }
 
 /** The SDK step for a subset of raw elements: complete elements (generated labels included), any order. */
@@ -245,17 +263,22 @@ class Live {
     return op;
   }
 
+  /** Commits derived ops (v1 changes) as engine transactions; publishes each once the SQLite transaction is done. */
   private commit(input: Op[]): CanonicalElement[] {
     // Blob references need the board row, so it exists before images are detached (all in one SQLite transaction).
-    const changed = this.canon.atomic(() => {
+    const acks = this.canon.atomic(() => {
       if (this.blobs && !this.canon.board(this.id)) this.canon.createBoard(this.id, { now: Date.now() });
       return this.apply(input.map((op) => this.detach(op)));
     });
-    this.core.mirror?.changed(this.id);
-    return changed;
+    const changed = new Map<string, CanonicalElement>();
+    for (const ack of acks) {
+      this.committed(ack);
+      for (const e of ack.elements) changed.set(e.id, e);
+    }
+    return [...changed.values()];
   }
 
-  private apply(ops: Op[]): CanonicalElement[] {
+  private apply(ops: Op[]): Ack[] {
     const tx = (list: Op[]) =>
       applyTx(
         this.canon,
@@ -266,23 +289,159 @@ class Live {
         },
       );
     const all = tx(ops);
-    if (all.ok) {
-      this.rev = all.rev;
-      return [...all.elements];
-    }
+    if (all.ok) return [all];
     // One bad element must not wedge the board: apply what is valid, log the rest.
     this.log(`${this.id} derivation rejected (${all.message}); applying op by op`);
-    const changed = new Map<string, CanonicalElement>();
+    const acks: Ack[] = [];
     for (const op of ops) {
       const one = tx([op]);
-      if (!one.ok) {
-        this.log(`${this.id} skipped ${op.op}: ${one.message}`);
-        continue;
-      }
-      this.rev = one.rev;
-      for (const e of one.elements) changed.set(e.id, e);
+      if (one.ok) acks.push(one);
+      else this.log(`${this.id} skipped ${op.op}: ${one.message}`);
     }
-    return [...changed.values()];
+    return acks;
+  }
+
+  /**
+   * Publishes one committed transaction, in revision order: the canonical map, a v1 patch for mods and viewers, a
+   * v2 delta for every v2 subscriber except `origin` (which gets the ack), the export mirror.
+   */
+  private committed(ack: Ack, origin?: V2Sub): void {
+    this.rev = ack.rev;
+    const elements = ack.elements;
+    for (const e of elements) {
+      if (e.isDeleted) this.prepared.delete(e.id);
+      else this.prepared.set(e.id, e);
+    }
+    const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
+    const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
+    for (const id of remove) this.paints.forget(id);
+    live.sort(byIndex);
+    if (live.length || remove.length)
+      this.broadcastElements((paint) => ({ type: "patch", rev: this.rev, upsert: this.forMods(live, paint), remove }));
+    if (this.v2.size) {
+      const delta: ServerMessageV2 = {
+        type: "delta",
+        board: this.id,
+        rev: ack.rev,
+        from: ack.rev - 1,
+        tx: { id: ack.tx, client: ack.client, actor: ack.actor },
+        elements,
+        blocks: ack.blocks ?? [],
+        files: this.filesFor(elements),
+        comments: [],
+      };
+      const data = JSON.stringify(delta);
+      for (const sub of this.v2) if (sub !== origin) sub.send(data);
+    }
+    this.core.mirror?.changed(this.id);
+  }
+
+  /** File infos for the image elements in `elements` (all of the board's files when omitted). */
+  private filesFor(elements?: readonly CanonicalElement[]): Record<string, FileInfo> {
+    const out: Record<string, FileInfo> = {};
+    const blobs = this.blobs;
+    if (!blobs) return out;
+    if (!elements) {
+      for (const f of blobs.files(this.id)) out[f.fileId] = { hash: f.hash, mime: f.mime, size: f.size };
+      return out;
+    }
+    for (const e of elements) {
+      const fileId = (e as { fileId?: unknown }).fileId;
+      if (e.type !== "image" || typeof fileId !== "string" || out[fileId]) continue;
+      const f = blobs.file(this.id, fileId);
+      if (f) out[fileId] = { hash: f.hash, mime: f.mime, size: f.size };
+    }
+    return out;
+  }
+
+  /** v2 sessions subscribed to this board. */
+  readonly v2 = new Set<V2Sub>();
+
+  /** Adds a v2 subscriber and sends it the board as a chunked snapshot; nothing can commit in between. */
+  v2Subscribe(sub: V2Sub): void {
+    const row = this.canon.board(this.id) ?? this.canon.createBoard(this.id, { now: Date.now() });
+    const elements = this.canon.elements(this.id).map((s) => s.element);
+    const parts = snapshotParts(elements);
+    const blocks = this.canon.blocks(this.id);
+    const files = this.filesFor();
+    parts.forEach((part, i) => {
+      const msg: ServerMessageV2 = {
+        type: "snapshot",
+        board: this.id,
+        epoch: row.epoch,
+        rev: row.rev,
+        part: i + 1,
+        parts: parts.length,
+        elements: part,
+        blocks: i === 0 ? blocks : [],
+        files: i === 0 ? files : {},
+        comments: [],
+      };
+      sub.send(JSON.stringify(msg));
+    });
+    this.v2.add(sub);
+  }
+
+  /** One v2 transaction from `sub`: committed and published (deltas to the others), answered with ack or nack. */
+  v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): ServerMessageV2 {
+    const nack = (code: NackCodeV2, message: string, rev?: number): ServerMessageV2 => ({
+      type: "nack",
+      board: this.id,
+      id: m.id,
+      code,
+      message,
+      retryable: RETRYABLE_NACKS.has(code),
+      ...(rev === undefined ? {} : { rev }),
+    });
+    if (tooManyOps(m.ops)) return nack("too_large", `at most ${MAX_OPS} ops per transaction`);
+    const out = applyTx(
+      this.canon,
+      this.id,
+      {
+        id: m.id,
+        client: sub.client.id,
+        actor: sub.actor,
+        ops: m.ops,
+        ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
+      },
+      { create: true },
+    );
+    if (!out.ok) return nack(out.code, out.message, out.rev);
+    if (!out.duplicate) {
+      this.adopt(out, m.ops);
+      this.committed(out, sub);
+    }
+    return {
+      type: "ack",
+      board: this.id,
+      id: m.id,
+      rev: out.rev,
+      results: out.results,
+      elements: out.elements,
+      blocks: out.blocks ?? [],
+      ...(out.duplicate ? { duplicate: true } : {}),
+    };
+  }
+
+  /** A v2 transaction's result enters the raw model as complete elements, so v1 REST, undo and derivation agree. */
+  private adopt(ack: Ack, ops: readonly Op[]): void {
+    const removed = ack.elements.filter((e) => e.isDeleted).map((e) => e.id);
+    const kept = ack.elements.filter((e) => !e.isDeleted).map((e) => this.inline(e));
+    this.store.adopt(kept, removed, ack.blocks ?? []);
+    for (const id of removed) this.seen.delete(id);
+    for (const e of kept) this.seen.set(e.id, this.store.elements.get(e.id));
+    for (const { id, block } of ack.blocks ?? []) {
+      if (block) this.seenBlocks.set(id, this.store.blocks.get(id));
+      else this.seenBlocks.delete(id);
+    }
+    for (const op of ops) {
+      if (op.op !== "snapshot.save") continue;
+      const row = this.canon.snapshot(this.id, op.name);
+      if (!row) continue;
+      const snap = rawSnapshot(row, (e) => this.inline(e));
+      this.store.adoptSnapshot(snap);
+      this.seenSnapshots.set(op.name, snap);
+    }
   }
 
   private async loop(): Promise<void> {
@@ -325,25 +484,12 @@ class Live {
         for (const id of dropBlocks) this.seenBlocks.delete(id);
         for (const name of saveSnapshots) this.seenSnapshots.set(name, snapshots.get(name));
         this.hasScene = true;
-        for (const e of elements) {
-          if (e.isDeleted) this.prepared.delete(e.id);
-          else this.prepared.set(e.id, e);
-        }
         await this.importSnapshots();
         if (!elements.length) continue;
-        const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
-        const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
-        for (const id of remove) this.paints.forget(id);
-        live.sort(byIndex);
-        this.broadcastElements((paint) => ({
-          type: "patch",
-          rev: this.rev,
-          upsert: this.forMods(live, paint),
-          remove,
-        }));
         const ms = (performance.now() - t0).toFixed(1);
+        const up = elements.filter((e) => !e.isDeleted).length;
         this.log(
-          `${this.id} rev ${this.rev}: ${live.length} up, ${remove.length} removed, ${prepared} prepared (${ms} ms)`,
+          `${this.id} rev ${this.rev}: ${up} up, ${elements.length - up} removed, ${prepared} prepared (${ms} ms)`,
         );
       } catch (e) {
         this.log(`${this.id} conversion failed: ${String(e)}`);
@@ -490,6 +636,34 @@ export class Registry implements Boards {
     }
     b.viewers.add(v);
     b.hello(v);
+  }
+
+  /**
+   * Subscribes a v2 session to a local board: waits for a restored board's first derivation, then sends the
+   * snapshot and starts deltas. Throws when the board id is invalid or its saved scene cannot be loaded.
+   */
+  async v2Subscribe(sub: V2Sub, id: string): Promise<void> {
+    if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
+    const b = this.get(id);
+    const ready = b.ready();
+    if (ready && !(await ready)) throw new Error("Saved scene could not be prepared");
+    b.v2.delete(sub);
+    b.v2Subscribe(sub);
+  }
+
+  /** Stops one board's deltas to a v2 session, or all of them (the session ended). */
+  v2Unsubscribe(sub: V2Sub, id?: string): void {
+    for (const b of this.live.values()) if (id === undefined || b.id === id) b.v2.delete(sub);
+  }
+
+  /** Whether the v2 session is subscribed to the board. */
+  v2Subscribed(sub: V2Sub, id: string): boolean {
+    return this.live.get(id)?.v2.has(sub) ?? false;
+  }
+
+  /** A v2 transaction on a board the session is subscribed to. */
+  v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): ServerMessageV2 {
+    return this.get(m.board).v2Transact(sub, m);
   }
 
   /** Stops one board's frames to the socket, or all of them (the socket closed). */
