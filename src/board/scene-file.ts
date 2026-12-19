@@ -1,7 +1,7 @@
 // A board as a .excalidraw file: what `export` prints and what the sidecar saves in the background. `import` reads
 // it back, and excalidraw.com opens it.
 
-import { collectFiles, portable } from "./media.ts";
+import { collectFiles, portable } from "../core/media.ts";
 import { layerOrder } from "./order.ts";
 import type { SceneFile } from "../core/export.ts";
 import type { DiagramBlock } from "./store.ts";

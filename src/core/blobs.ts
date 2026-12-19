@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-/** Raster types the engine accepts (the same set board/media.ts allows inline). */
+/** Raster types the engine accepts (the same set core/media.ts allows inline). */
 export const BLOB_MIMES: readonly string[] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 export const MAX_BLOB_BYTES = 16 * 1024 * 1024;
 

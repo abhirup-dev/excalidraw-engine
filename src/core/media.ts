@@ -133,3 +133,33 @@ export function filesOf(elements: readonly object[], blobs: BlobStore, board: st
   }
   return out;
 }
+
+// Legacy scene and portable file adapters.
+export function collectFiles(elements: readonly object[]): Record<string, Attachment> {
+  return Object.fromEntries(
+    elements.flatMap((el) => {
+      const file = attachment(el);
+      return file ? [[file.id, file]] : [];
+    }),
+  );
+}
+export function attachFiles<T extends object>(elements: readonly T[], files: unknown, strict = false): T[] {
+  return elements.map((el) => {
+    const item = el as Media;
+    if (item?.type !== "image" || typeof item.fileId !== "string" || !item.fileId || attachment(item)) return el;
+    const file =
+      files && typeof files === "object" && Object.hasOwn(files, item.fileId)
+        ? (files as Record<string, unknown>)[item.fileId]
+        : undefined;
+    const next = { ...el, customData: { ...item.customData, agentFile: file } };
+    if (attachment(next)) return next;
+    if (strict) throw Error("Missing or unsupported raster attachment: " + item.fileId);
+    return el;
+  });
+}
+export function portable(el: object) {
+  const item = el as Media;
+  if (!attachment(item)) return el;
+  const { agentFile: _file, ...customData } = item.customData!;
+  return { ...el, customData };
+}

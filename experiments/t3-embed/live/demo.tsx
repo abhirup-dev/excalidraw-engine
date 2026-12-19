@@ -1,5 +1,5 @@
 import snapshot from "./snapshot.json";
-import {startSync} from "./sync.js";
+import {startSync} from "../../../client/sync.js";
 import React from "react";
 import {createRoot} from "react-dom/client";
 import {Excalidraw,serializeAsJSON,restoreElements} from "@excalidraw/excalidraw";

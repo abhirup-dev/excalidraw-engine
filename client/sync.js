@@ -159,7 +159,7 @@ export function startSync(config) {
 
   function readJournal() {
     try {
-      journalValue = window.localStorage.getItem(journalKey);
+      journalValue = (config.storage ?? window.localStorage).getItem(journalKey);
     } catch (error) {
       status.recoveryError = `Recovery storage unavailable: ${error}`;
       return;
@@ -200,7 +200,7 @@ export function startSync(config) {
   function saveJournal() {
     if (!journalWritable) return;
     try {
-      const storage = window.localStorage;
+      const storage = config.storage ?? window.localStorage;
       if (storage.getItem(journalKey) !== (journalValue ?? null)) {
         journalWritable = false;
         status.recoveryError = "Recovery data changed in another editor. Local edits are only in memory.";
@@ -910,7 +910,7 @@ export function startSync(config) {
     const isCurrent = () => !stopped && socket === ws;
     subscriptionTimer = setTimeout(() => {
       if (isCurrent()) transportError("No board scene received");
-    }, config.authenticate ? 90000 : 10000);
+    }, config.authenticate || config.storage ? 90000 : 10000);
     ws.addEventListener("open", () => {
       if (!isCurrent()) return;
       status.connected = true;

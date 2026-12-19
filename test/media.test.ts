@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { attachFiles } from "../src/board/media.ts";
+import { attachFiles } from "../src/core/media.ts";
 import { sceneFile } from "../src/board/scene-file.ts";
 import { flowPoint } from "../src/canvas/motion.ts";
 import { paintedScene } from "./support/scene.ts";
