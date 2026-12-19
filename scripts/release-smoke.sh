@@ -79,6 +79,27 @@ echo 'throw Error("startup probe failure")' > "$previous/src/sidecar/main.ts"
 if "$dir/install-release.sh" rollback "$other"; then echo "Accepted broken engine" >&2; exit 1; fi
 [[ $(readlink "$app") == "$home/app/versions/$tag" ]]
 mv main.original "$previous/src/sidecar/main.ts"
+# Simulate a supervisor failure after the symlink switch, without touching a real service.
+cp "$previous/src/daemon/service.ts" service.original
+cat > "$previous/src/daemon/service.ts" <<'EOF'
+export function currentSpec() { return {}; }
+export function activateRelease() { throw Error("simulated supervisor failure"); }
+EOF
+fail_activation() {
+  if AGENT_BOARDS_NO_SERVICE=0 "$dir/install-release.sh" rollback "$other" 2>failure.log; then exit 1; fi
+  grep -q "simulated supervisor failure" failure.log
+  grep -q "Running version unverified" failure.log
+}
+fail_activation
+[[ $(readlink "$app") == "$home/app/versions/$tag" ]]
+grep -q "Restored selection" failure.log
+cp "$app/src/core/schema.ts" current.original
+bun -e 'const f=process.argv[1];await Bun.write(f,(await Bun.file(f).text()).replace("SCHEMA_VERSION = MIGRATIONS.length","SCHEMA_VERSION = 1"))' "$app/src/core/schema.ts"
+fail_activation
+[[ $(readlink "$app") == "$previous" ]]
+grep -q "No safe previous reader" failure.log
+mv current.original "$home/app/versions/$tag/src/core/schema.ts"
+mv service.original "$previous/src/daemon/service.ts"
 "$dir/install-release.sh" rollback "$other"
 start_engine "$other"
 bun "$app/cli/board.ts" get after --board smoke --json
