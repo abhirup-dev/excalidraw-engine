@@ -1,0 +1,91 @@
+// File revisions (docs/PROTOCOL-v2.md "Files"): a files row records the revision at which its fileId last pointed at
+// new bytes, so a resume delta names exactly the files that changed after `since` (a re-pointed id included, even
+// when no element changed) and a live delta names the files re-pointed since the previous revision.
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { BlobStore } from "../src/core/blobs.ts";
+import { complete } from "../src/core/ingest.ts";
+import { openDatabase } from "../src/core/schema.ts";
+import { SqliteStore } from "../src/core/store.ts";
+import type { ServerMessage } from "../src/protocol/index.ts";
+import { Registry, type V2Sub } from "../src/sidecar/boards.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "v2-files-"));
+const db = openDatabase(join(dir, "boards.db"));
+afterAll(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+const blobs = new BlobStore(db, join(dir, "blobs"));
+const reg = new Registry(
+  (raw) => prepareElements(raw),
+  () => {},
+  undefined,
+  undefined,
+  undefined,
+  { store: new SqliteStore(db), blobs },
+);
+
+const png = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n]);
+type Delta = Extract<ServerMessage, { type: "delta" }>;
+
+function client(id: string) {
+  const inbox: ServerMessage[] = [];
+  const sub: V2Sub = { client: { id, kind: "web" }, actor: { kind: "human" }, send: (d) => inbox.push(JSON.parse(d)) };
+  return { sub, inbox, deltas: () => inbox.filter((m): m is Delta => m.type === "delta") };
+}
+
+let n = 0;
+const create = (sub: V2Sub, element: object) =>
+  reg.v2Transact(sub, { type: "tx", board: "img", id: `t${++n}`, ops: [{ op: "create", element: element as never }] });
+const rect = (id: string) => complete({ id, type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1);
+
+async function resume(rev: number): Promise<Delta> {
+  const c = client(`resume-${rev}-${++n}`);
+  const row = reg.get("img").canon.board("img");
+  await reg.v2Subscribe(c.sub, "img", { epoch: row?.epoch as string, rev });
+  const [first] = c.inbox;
+  expect(first?.type).toBe("delta");
+  return first as Delta;
+}
+
+test("files carry their revision; resume and live deltas name only files changed since", async () => {
+  const writer = client("writer");
+  const watcher = client("watcher");
+  await reg.v2Subscribe(writer.sub, "img");
+  await reg.v2Subscribe(watcher.sub, "img");
+
+  // An upload before the first commit records revision 1, the commit that brings the image.
+  const one = blobs.put(png(1), "image/png");
+  expect(blobs.attach("img", "f1", one.hash).rev).toBe(1);
+  const image = complete({ id: "pic", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f1" }, 1);
+  await create(writer.sub, { ...image, status: "saved" });
+  expect(watcher.deltas().at(-1)?.files).toEqual({ f1: { hash: one.hash, mime: "image/png", size: 9 } });
+
+  await create(writer.sub, rect("r2"));
+  expect(watcher.deltas().at(-1)?.files).toEqual({});
+
+  // Nothing changed after 2: no files, though the board has one.
+  expect((await resume(2)).files).toEqual({});
+  expect(Object.keys((await resume(0)).files)).toEqual(["f1"]);
+
+  // Re-pointing f1 at new bytes, with no element changing, reaches a resume from 2 and the next live delta.
+  const two = blobs.put(png(2), "image/png");
+  expect(blobs.attach("img", "f1", two.hash).rev).toBe(3);
+  const resumed = await resume(2);
+  expect(resumed.elements).toEqual([]);
+  expect(resumed.files).toEqual({ f1: { hash: two.hash, mime: "image/png", size: 9 } });
+  await create(writer.sub, rect("r3"));
+  expect(watcher.deltas().at(-1)?.files).toEqual({ f1: { hash: two.hash, mime: "image/png", size: 9 } });
+  expect((await resume(3)).files).toEqual({});
+
+  // The same bytes again change nothing.
+  expect(blobs.attach("img", "f1", two.hash).rev).toBe(3);
+  await create(writer.sub, rect("r4"));
+  expect(watcher.deltas().at(-1)?.files).toEqual({});
+  expect(blobs.files("img", 2).map((f) => f.fileId)).toEqual(["f1"]);
+  expect(blobs.files("img", 3)).toEqual([]);
+});

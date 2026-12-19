@@ -11,7 +11,13 @@ Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` 
 - Agents can send the same transaction body over HTTP `POST /b/<board>/tx` and get the `ack`/`nack` as the response
   body. Both paths go through one code path in the engine.
 - Image bytes never travel in these messages: elements carry `fileId`; `files` maps a fileId to `{hash, mime, size}`
-  and the bytes are at `GET /b/<board>/files/<fileId>`.
+  and the bytes are at `GET /b/<board>/files/<fileId>?v=<hash>`. A fileId can later point at new bytes (an upload
+  with an existing `fileId`), so only the hash-keyed URL is cached immutable; the bare URL and a stale `v` answer
+  `Cache-Control: no-cache` (ETag = hash, so revalidation is a 304).
+- Each files row records the revision at which its fileId last pointed at new bytes: the commit that brought it, or
+  for an upload the first commit after it. A delta's `files` names the files of its image elements plus every file
+  re-pointed after `from` (a re-pointed id reaches clients even when no element changed); a snapshot names all of
+  the board's files.
 
 ## Session
 
@@ -262,7 +268,7 @@ Remote changes, from snapshots, deltas and acks:
 - The client's own unacknowledged transactions (`session.pending`) are laid over them, so a remote patch never overwrites a pending edit or resurrects a pending delete.
 - Remote changes to an element mid-gesture are held until the gesture ends.
 - A snapshot deletes editor elements the board lacks, unless a pending create explains them.
-- Missing image files are downloaded (`GET /b/<board>/files/<id>`).
+- Missing image files are downloaded (`GET /b/<board>/files/<id>?v=<hash>`).
 - Pending edits from a durable outbox show in a fresh editor before the first sync.
 
 A key the editor drops goes out as `unset`; a pending removal is laid over remote changes like a pending field.

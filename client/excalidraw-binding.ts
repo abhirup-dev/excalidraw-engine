@@ -570,7 +570,7 @@ export function httpFiles(sessionUrl: string, board: string, fetchImpl: typeof f
       if (!res.ok) throw new Error(`Upload of ${file.id} failed: ${res.status} ${await res.text()}`);
     },
     async download(fileId, info) {
-      const res = await fetchImpl(`${base}/${encodeURIComponent(fileId)}`);
+      const res = await fetchImpl(`${base}/${encodeURIComponent(fileId)}?v=${encodeURIComponent(info.hash)}`);
       if (!res.ok) return null;
       const bytes = new Uint8Array(await res.arrayBuffer());
       let binary = "";

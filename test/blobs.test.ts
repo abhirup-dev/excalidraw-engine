@@ -134,15 +134,27 @@ test("gc sweeps interrupted writes and rowless blob files, and leaves other file
 const app = () => blobRoutes(blobs);
 const req = (path: string, init?: RequestInit) => new Request(`http://localhost${path}`, init);
 
-test("download returns the bytes with their type, an immutable cache header and the hash as ETag", async () => {
+test("download returns the bytes with their type and the hash as ETag; only a hash-keyed URL is immutable", async () => {
   const { hash } = blobs.put(PNG, "image/png");
   blobs.attach("alpha", "logo", hash);
   const res = (await app()(req("/b/alpha/files/logo"))) as Response;
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toBe("image/png");
-  expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  expect(res.headers.get("cache-control")).toBe("no-cache");
   expect(res.headers.get("etag")).toBe(`"${hash}"`);
   expect(new Uint8Array(await res.arrayBuffer())).toEqual(PNG);
+  const keyed = (await app()(req(`/b/alpha/files/logo?v=${hash}`))) as Response;
+  expect(keyed.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  expect(new Uint8Array(await keyed.arrayBuffer())).toEqual(PNG);
+
+  // The id can be re-pointed: an old hash in the URL gets the current bytes, revalidated, never cached for good.
+  const gif = blobs.put(GIF, "image/gif");
+  blobs.attach("alpha", "logo", gif.hash);
+  const moved = (await app()(req(`/b/alpha/files/logo?v=${hash}`))) as Response;
+  expect(moved.headers.get("cache-control")).toBe("no-cache");
+  expect(moved.headers.get("etag")).toBe(`"${gif.hash}"`);
+  expect(new Uint8Array(await moved.arrayBuffer())).toEqual(GIF);
+  blobs.attach("alpha", "logo", hash);
 
   const cached = (await app()(req("/b/alpha/files/logo", { headers: { "If-None-Match": `"${hash}"` } }))) as Response;
   expect(cached.status).toBe(304);
