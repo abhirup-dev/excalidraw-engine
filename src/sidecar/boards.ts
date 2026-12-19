@@ -33,7 +33,7 @@ import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { resumable } from "../core/gc.ts";
-import { attachMedia, detachMedia } from "../core/media.ts";
+import { attachMedia, detachMedia, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyChunked, applyTx, type Op } from "../core/tx.ts";
@@ -557,6 +557,13 @@ class Live {
       ...(rev === undefined ? {} : { rev }),
     });
     if (tooManyOps(m.ops)) return nack("too_large", `at most ${MAX_OPS} ops per transaction`);
+    // Image bytes never travel in v2 messages: a client uploads the file (POST /b/<board>/files) and sends fileId.
+    const inline = m.ops.flatMap((op) => inlineImageIds(op));
+    if (inline.length)
+      return nack(
+        "invalid",
+        `inline image data (customData.agentFile) on ${inline.join(", ")}: upload the file to /b/${this.id}/files and send only fileId`,
+      );
     const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
     const out = applyTx(
       this.canon,

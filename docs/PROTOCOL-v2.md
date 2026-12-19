@@ -10,7 +10,8 @@ Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` 
   engine). `permessage-deflate` is on.
 - Agents can send the same transaction body over HTTP `POST /b/<board>/tx` and get the `ack`/`nack` as the response
   body. Both paths go through one code path in the engine.
-- Image bytes never travel in these messages: elements carry `fileId`; `files` maps a fileId to `{hash, mime, size}`
+- Image bytes never travel in these messages (a `tx` whose element carries inline `customData.agentFile` is nacked
+  `invalid`; upload the file first): elements carry `fileId`; `files` maps a fileId to `{hash, mime, size}`
   and the bytes are at `GET /b/<board>/files/<fileId>?v=<hash>`. A fileId can later point at new bytes (an upload
   with an existing `fileId`), so only the hash-keyed URL is cached immutable; the bare URL and a stale `v` answer
   `Cache-Control: no-cache` (ETag = hash, so revalidation is a 304).
