@@ -1,5 +1,5 @@
 // Proves a state dir survives backup and restore on this machine (used for the Mac -> omarchy check):
-//   bun scripts/verify-restore.ts <state-dir with herdr-draw/ and agent-boards-mobile/> <empty work dir> <repo root>
+//   bun scripts/verify-restore.ts <state-dir with herdr-draw/, agent-boards-mobile/ [, agent-boards/]> <empty work dir> <repo root>
 // Backs the state up, restores it into a fresh dir, opens every board on a throwaway engine and compares counts.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,10 +9,15 @@ const { backup, restore } = await import(join(root, "src/backup.ts"));
 const src = {
   boardsDir: join(srcState, "herdr-draw/boards"),
   linksDb: join(srcState, "agent-boards-mobile/links.sqlite"),
+  storeDir: join(srcState, "agent-boards"),
 };
 const archive = join(work, "mac.tar.gz");
 const m = backup(archive, src);
-const dst = { boardsDir: join(work, "fresh/boards"), linksDb: join(work, "fresh/links.sqlite") };
+const dst = {
+  boardsDir: join(work, "fresh/boards"),
+  linksDb: join(work, "fresh/links.sqlite"),
+  storeDir: join(work, "fresh/store"),
+};
 restore(archive, dst);
 const expected = new Map<string, number>();
 for (const f of readdirSync(src.boardsDir).filter((f) => f.endsWith(".excalidraw"))) {
@@ -30,6 +35,7 @@ const engine = Bun.spawn([process.execPath, join(root, "src/sidecar/main.ts")], 
     HERDR_DRAW_BOARDS: dst.boardsDir,
     HERDR_DRAW_LOGS: join(work, "logs"),
     AGENT_BOARDS_LINKS_DB: dst.linksDb,
+    AGENT_BOARDS_STORE_DIR: dst.storeDir,
     HERDR_APP_HOME: join(work, "home"),
   },
   stdout: "ignore",

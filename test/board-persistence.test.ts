@@ -28,6 +28,8 @@ async function start(root: string) {
       HERDR_APP_HOME: path.join(root, "herdr"),
       HERDR_DRAW_ALLOWED_ORIGINS: "",
       HERDR_DRAW_BOARDS: path.join(root, "boards"),
+      AGENT_BOARDS_STORE_DIR: path.join(root, "store"),
+      AGENT_BOARDS_EXPORT_DIR: path.join(root, "export"),
       HERDR_DRAW_LOGS: logs,
     },
     stdout: "ignore",
@@ -165,7 +167,7 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
       frame("session", {
         type: "ops",
         ops: [
-          { op: "update", id: front.id, fields: { x: 310, index: "a4" } },
+          { op: "update", id: front.id, fields: { x: 310, index: "a8" } },
           {
             op: "update",
             id: route.id,
@@ -207,18 +209,23 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
     expect((await request(service.url, "/b/session/api/snapshots", "POST", { name: "before restart" })).status).toBe(
       200,
     );
+    const lastRev = messages.flatMap(({ msg }) => (msg.type === "patch" ? [msg.rev] : [])).at(-1) as number;
     expect(await service.stop()).toBe(143);
     ws.close();
 
-    const saved = path.join(root, "boards/session.excalidraw");
+    // The store is where the board persists; the legacy boards folder is never written. Shutdown flushed the
+    // export mirror: canonical elements in z-order.
+    expect(fs.existsSync(path.join(root, "boards/session.excalidraw"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "store/boards.db"))).toBe(true);
+    const saved = path.join(root, "export/session.excalidraw");
     const before = fs.readFileSync(saved, "utf8");
     const exported = JSON.parse(before).elements as { id: string; index: string }[];
-    expect(exported.map(({ id }) => id)).toEqual(["back", "route", "scope:node", "front", "scope:node-label"]);
+    expect(exported.map(({ id }) => id)).toEqual(["back", "route", "scope:node", "scope:node-label", "front"]);
     expect(exported.find(({ id }) => id === route.id)).toMatchObject(movedFields);
 
     service = await start(root);
     const listing = await json<{ boards: unknown }>(service.url, "/boards");
-    expect(listing.boards).toEqual([{ id: "session", elements: 4, viewers: 0 }]);
+    expect(listing.boards).toEqual([{ id: "session", elements: 5, viewers: 0 }]);
     const second = await connect(service.socket);
     socket = second.ws;
     second.ws.send(frame("session", { type: "subscribe" }));
@@ -228,11 +235,24 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
     );
     expect(scene.elements.map(({ id }) => id)).toEqual(["back", "route", "scope:node", "scope:node-label", "front"]);
     expect(scene.elements.find(({ id }) => id === route.id)).toMatchObject(movedFields);
-    const state = await json<{ blocks: unknown; elements: { id: string }[] }>(service.url, "/b/session/api/scene");
+    // rev survives the restart (the snapshot after the last patch took one more).
+    expect(scene.rev).toBe(lastRev + 1);
+    const state = await json<{ blocks: unknown; elements: Record<string, unknown>[] }>(
+      service.url,
+      "/b/session/api/scene",
+    );
     expect(state.blocks).toEqual([block]);
-    expect(state.elements.find(({ id }: { id: string }) => id === blockNode.id)).toMatchObject(blockNode);
+    // Shorthand became complete elements when it entered the store: the label is its own bound text.
+    const { label: _label, ...nodeFields } = blockNode;
+    expect(state.elements.find(({ id }) => id === blockNode.id)).toMatchObject(nodeFields);
+    expect(state.elements.find(({ id }) => id === blockNode.id)).not.toHaveProperty("label");
+    expect(state.elements.find(({ id }) => id === "scope:node-label")).toMatchObject({
+      type: "text",
+      text: "Agent label",
+      containerId: blockNode.id,
+    });
     const snapshots = await json<{ snapshots: unknown }>(service.url, "/b/session/api/snapshots");
-    expect(snapshots.snapshots).toMatchObject([{ name: "before restart", elementCount: 4 }]);
+    expect(snapshots.snapshots).toMatchObject([{ name: "before restart", elementCount: 5 }]);
     expect(fs.readFileSync(saved, "utf8")).toBe(before);
 
     expect((await request(service.url, "/b/session/api/elements/clear", "DELETE")).status).toBe(200);
@@ -244,6 +264,9 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
     expect(cleared.remove).toContain(route.id);
     await service.stop();
     service = await start(root);
+    expect(await json<{ boards: unknown }>(service.url, "/boards")).toMatchObject({
+      boards: [{ id: "session", elements: 0, viewers: 0 }],
+    });
     const empty = await json<{ blocks: unknown; elements: { id: string }[] }>(service.url, "/b/session/api/scene");
     expect(empty).toEqual({ elements: [], blocks: [] });
   } finally {
@@ -315,16 +338,31 @@ test("legacy scenes restore lazily while a malformed saved board stays protected
     expect(fs.readFileSync(damagedFile, "utf8")).toBe(damaged);
     expect(fs.readFileSync(legacyFile, "utf8")).toBe(legacy);
 
+    // The first derivation committed the legacy board to the store: a restart loads it from there.
     service = await start(root);
+    expect(await json<{ boards: unknown }>(service.url, "/boards")).toMatchObject({
+      boards: [{ id: "legacy", elements: 4, viewers: 0 }],
+    });
     expect((await request(service.url, "/b/legacy/api/elements/back", "PUT", { strokeColor: "#123456" })).status).toBe(
       200,
     );
-    const saved = await until(() => {
-      const data = fs.readFileSync(legacyFile, "utf8");
-      return data === legacy ? undefined : JSON.parse(data);
-    }, "background autosave");
-    expect(saved).toMatchObject({ appState, files });
-    expect(saved.elements).toContainEqual(expect.objectContaining(image));
+    await service.stop();
+    expect(fs.readFileSync(legacyFile, "utf8")).toBe(legacy);
+    service = await start(root);
+    const restored = await json<{ element: unknown }>(service.url, "/b/legacy/api/elements/back");
+    expect(restored.element).toMatchObject({ strokeColor: "#123456" });
+    const again = await connect(service.socket);
+    socket = again.ws;
+    again.ws.send(frame("legacy", { type: "subscribe" }));
+    const reloaded = await until(
+      () => again.messages.map(({ msg }) => msg).find((msg) => msg.type === "scene"),
+      "stored legacy scene",
+    );
+    expect(reloaded.elements.map(({ id }) => id)).toEqual(["back", "route", "front", "image"]);
+    expect(reloaded.elements.find(({ id }) => id === route.id)).toMatchObject(route);
+    // The image's bytes moved to the blob store and come back inline on the v1 wire.
+    expect(reloaded.elements.at(-1)).toMatchObject({ ...image, customData: { agentFile: files.asset } });
+    expect(fs.readdirSync(path.join(root, "store/blobs")).length).toBe(1);
   } finally {
     socket?.close();
     await service?.stop();

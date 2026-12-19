@@ -107,7 +107,7 @@ test("Mermaid blocks and snapshots from the REST API run as transactions on the 
   expect(members.length).toBeGreaterThan(0);
   for (const id of members) expect(live.canon.element("m", id)?.element.isDeleted).toBe(false);
   // The block row and its elements came from the same transaction.
-  const tx = live.canon.db
+  const tx = (live.canon as SqliteStore).db
     .query("SELECT rev, summary FROM tx WHERE board = 'm' ORDER BY rev DESC LIMIT 1")
     .get() as { rev: number; summary: string };
   expect(JSON.parse(tx.summary).ops).toMatchObject({ "block.put": 1, create: expect.any(Number) });

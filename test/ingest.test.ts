@@ -185,3 +185,14 @@ test("indexBetween gives keys strictly between its bounds", () => {
   expect(indexBetween("a5", null) > "a5").toBe(true);
   expect(indexBetween(null, "a5") < "a5").toBe(true);
 });
+
+test("a container brought to the front takes its generated label with it", async () => {
+  const h = harness();
+  h.board.create({ id: "box", type: "rectangle", x: 0, y: 0, width: 160, height: 80, label: { text: "Hi" } });
+  h.board.create({ id: "top", type: "ellipse", x: 400, y: 0, width: 80, height: 80 });
+  await h.sync();
+  h.board.update("box", { index: indexBetween(h.get("top").index as string, null) });
+  await h.sync();
+  const order = [...h.canonical.values()].sort((a, b) => ((a.index as string) < (b.index as string) ? -1 : 1));
+  expect(order.map((e) => e.id)).toEqual(["top", "box", "box-label"]);
+});

@@ -56,6 +56,7 @@ test("phone and tablet sync drawing, edits, comments and reload through isolated
       PATH: "/usr/bin:/bin",
       CANVAS_SIDECAR_PORT: String(port),
       HERDR_DRAW_BOARDS: join(scratch, "boards"),
+      AGENT_BOARDS_STORE_DIR: join(scratch, "store"),
       HERDR_DRAW_LOGS: join(scratch, "logs"),
       HERDR_APP_HOME: join(scratch, "home"),
     },

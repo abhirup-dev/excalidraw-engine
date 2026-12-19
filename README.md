@@ -101,7 +101,7 @@ access control. It binds 127.0.0.1 and the machine's Tailscale IPv4 (never `0.0.
 ## Backup and restore
 
 ```sh
-excalidraw backup ~/agent-boards-$(date +%F).tar.gz   # boards, snapshots, inline images, comments; engine may run
+excalidraw backup ~/agent-boards-$(date +%F).tar.gz   # store (boards.db + image blobs), legacy board files, comments; engine may run
 excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   # old state kept as *.pre-restore-*
 bun scripts/verify-restore.ts <state-dir> <work-dir> .  # restore a copied state dir into a temp dir and compare
 ```
@@ -137,7 +137,7 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `port` | `CANVAS_SIDECAR_PORT` | `3077` |
 | `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1", "tailscale"]` (`tailscale` = this machine's Tailscale IPv4, re-checked every 30 s) |
 | `state_dir` | `AGENT_BOARDS_STATE_DIR` | `$XDG_STATE_HOME/herdr-draw` (`~/.local/state/herdr-draw`) |
-| `boards_dir` | `HERDR_DRAW_BOARDS` | `<state_dir>/boards` |
+| `boards_dir` | `HERDR_DRAW_BOARDS` | `<state_dir>/boards` (v1 board files: read for boards not yet in the store, never written; the engine lock lives here) |
 | `logs_dir` | `HERDR_DRAW_LOGS` | `<state_dir>/logs` |
 | `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`excalidraw link` then uses the MagicDNS name) |
 | `store_dir` | `AGENT_BOARDS_STORE_DIR` | `$XDG_STATE_HOME/agent-boards` (the SQLite store `boards.db` and `blobs/`) |
@@ -146,8 +146,11 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `gateway_port` (legacy) | `AGENT_BOARDS_GATEWAY_PORT` | `9443` |
 | `gateway_origin` (legacy) | `AGENT_BOARDS_ORIGIN` | the old Mac tailnet origin |
 
-Boards are saved as `<boards_dir>/*.excalidraw`; legacy share links live in
-`~/.local/state/agent-boards-mobile/links.sqlite`.
+Boards persist in the store, `<store_dir>/boards.db` (elements, blocks, snapshots, revisions) with images in
+`<store_dir>/blobs/`. The engine never writes `<boards_dir>`: a board the store does not have yet is read from
+`<boards_dir>/<board>.excalidraw` on first use and committed to the store by its first derivation (or move them all
+at once with `excalidraw import`, below). Set `export_dir` for readable `.excalidraw` copies. Legacy share links and
+comments live in `~/.local/state/agent-boards-mobile/links.sqlite`.
 
 ## Browser smoke
 

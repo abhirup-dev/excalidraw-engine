@@ -7,7 +7,7 @@
 //   listen = ["127.0.0.1", "tailscale"]  # addresses to bind, never 0.0.0.0   env AGENT_BOARDS_LISTEN (comma list)
 //                                        # "tailscale" = this machine's Tailscale IPv4, re-checked every 30 s
 //   state_dir = "~/.local/state/herdr-draw"  # boards/ and logs/ live here    env AGENT_BOARDS_STATE_DIR
-//   boards_dir = "<state_dir>/boards"                                         env HERDR_DRAW_BOARDS
+//   boards_dir = "<state_dir>/boards"   # v1 board files, read-only fallback  env HERDR_DRAW_BOARDS
 //   logs_dir = "<state_dir>/logs"                                             env HERDR_DRAW_LOGS
 //   public_origin = "http://omarchy:3077"  # how other machines reach this one env AGENT_BOARDS_PUBLIC_ORIGIN
 //   gateway_port = 9443                  # legacy share gateway               env AGENT_BOARDS_GATEWAY_PORT

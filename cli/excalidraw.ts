@@ -179,11 +179,14 @@ async function main() {
     const config = loadConfig();
     if (cmd === "backup") {
       const m = backup(argv[1], config);
-      console.log(`Backed up ${m.boards.length} board files${m.linksDb ? " and links.sqlite" : ""} to ${argv[1]}`);
+      const store = m.store ? `the store (${m.store.length - 1} image blobs), ` : "";
+      console.log(
+        `Backed up ${store}${m.boards.length} legacy board files${m.linksDb ? " and links.sqlite" : ""} to ${argv[1]}`,
+      );
     } else {
       const r = restore(argv[1], config);
       console.log(
-        `Restored ${r.manifest.boards.length} board files${r.manifest.linksDb ? " and links.sqlite" : ""} from ${argv[1]} (made ${r.manifest.createdAt})`,
+        `Restored ${r.manifest.store ? "the store, " : ""}${r.manifest.boards.length} legacy board files${r.manifest.linksDb ? " and links.sqlite" : ""} from ${argv[1]} (made ${r.manifest.createdAt})`,
       );
       for (const p of Object.values(r.previous)) console.log(`Previous state kept at ${p}`);
     }

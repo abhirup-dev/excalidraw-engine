@@ -23,6 +23,7 @@ function engine(state: string, port: number) {
       ...process.env,
       CANVAS_SIDECAR_PORT: String(port),
       HERDR_DRAW_BOARDS: join(state, "boards"),
+      AGENT_BOARDS_STORE_DIR: join(state, "store"),
       HERDR_DRAW_LOGS: join(state, "logs"),
       HERDR_APP_HOME: join(state, "home"),
     },

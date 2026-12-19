@@ -71,6 +71,8 @@ export interface Store {
   /** Runs `fn` so that either all of its writes persist or none do (a throw rolls everything back). */
   atomic<T>(fn: () => T): T;
   board(id: string): BoardRow | null;
+  /** Every board with its live (non-deleted) element count, by id. */
+  boardList(): { id: string; elements: number }[];
   createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow;
   setRev(board: string, rev: number, now: number): void;
   element(board: string, id: string): StoredElement | null;
@@ -158,12 +160,27 @@ export class SqliteStore implements Store {
     return r ? boardRow(r) : null;
   }
 
+  boardList(): { id: string; elements: number }[] {
+    return this.db
+      .query(
+        "SELECT b.id AS id, (SELECT count(*) FROM elements e WHERE e.board = b.id AND e.deleted = 0) AS elements FROM boards b ORDER BY b.id",
+      )
+      .all() as { id: string; elements: number }[];
+  }
+
   createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow {
     this.db
       .query(
         "INSERT INTO boards (id, epoch, rev, title, created_at, updated_at, gc_horizon_ms) VALUES (?, ?, 0, ?, ?, ?, ?)",
       )
-      .run(id, init.epoch ?? crypto.randomUUID(), init.title ?? "", init.now, init.now, init.gcHorizonMs ?? GC_HORIZON_MS);
+      .run(
+        id,
+        init.epoch ?? crypto.randomUUID(),
+        init.title ?? "",
+        init.now,
+        init.now,
+        init.gcHorizonMs ?? GC_HORIZON_MS,
+      );
     return this.board(id) as BoardRow;
   }
 
@@ -254,9 +271,7 @@ export class SqliteStore implements Store {
 
   purgeTombstones(board: string, deletedBefore: number): { ids: string[]; maxRev: number } {
     const rows = this.db
-      .query(
-        "DELETE FROM elements WHERE board = ? AND deleted = 1 AND deleted_at < ? RETURNING id, changed_rev",
-      )
+      .query("DELETE FROM elements WHERE board = ? AND deleted = 1 AND deleted_at < ? RETURNING id, changed_rev")
       .all(board, deletedBefore) as { id: string; changed_rev: number }[];
     return { ids: rows.map((r) => r.id).sort(), maxRev: Math.max(0, ...rows.map((r) => r.changed_rev)) };
   }
