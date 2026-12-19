@@ -6,6 +6,7 @@ import { parseBoardPath } from "../src/sharing/links.ts";
 import { boardOrigin, tailnet } from "../src/sidecar/tailnet.ts";
 import { parseViewerMessage, stripPaints } from "../src/sidecar/viewer.ts";
 import { FIXTURE_BOARD, SCENE_PATH } from "./fixtures/base.ts";
+import { healthy, spawnEngine } from "./support/engine-process.ts";
 
 const root = join(import.meta.dir, "..");
 const scratch = mkdtempSync(join(tmpdir(), "viewer-endpoint-"));
@@ -65,29 +66,16 @@ async function engine(state: string) {
   mkdirSync(viewerDir, { recursive: true });
   writeFileSync(join(viewerDir, "index.html"), "<!doctype html><title>viewer</title>");
   writeFileSync(join(viewerDir, "viewer.js"), "console.log(1)");
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = probe.port as number;
-  probe.stop(true);
-  const proc = Bun.spawn([process.execPath, "src/sidecar/main.ts"], {
-    cwd: root,
+  // Port 0 and its own state, loopback only (test/support/engine-process.ts).
+  const { proc, base, port } = await spawnEngine(state, {
     env: {
-      ...process.env,
-      CANVAS_SIDECAR_PORT: String(port),
-      AGENT_BOARDS_LISTEN: "127.0.0.1",
       AGENT_BOARDS_STATE_DIR: state,
-      AGENT_BOARDS_STORE_DIR: join(state, "store"),
       AGENT_BOARDS_VIEWER_DIR: viewerDir,
-      AGENT_BOARDS_LINKS_DB: join(state, "links.sqlite"),
-      HERDR_APP_HOME: join(state, "home"),
+      HERDR_DRAW_BOARDS: join(state, "boards"),
+      HERDR_DRAW_LOGS: join(state, "logs"),
     },
-    stdout: "ignore",
-    stderr: "inherit",
   });
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    if ((await fetch(`${base}/health`).catch(() => null))?.ok) break;
-    await Bun.sleep(50);
-  }
+  await healthy(port);
   return { proc, base, port };
 }
 

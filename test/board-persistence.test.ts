@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { frame, parseServerFrame, type ServerMessage } from "../src/canvas/protocol.ts";
+import { spawnEngine } from "./support/engine-process.ts";
 
 async function until<T>(read: () => T | undefined, description: string): Promise<T> {
   const deadline = performance.now() + 4000;
@@ -15,42 +16,9 @@ async function until<T>(read: () => T | undefined, description: string): Promise
 }
 
 async function start(root: string) {
-  const bin = path.join(root, "bin");
-  const logs = fs.mkdtempSync(path.join(root, "logs-"));
-  fs.mkdirSync(bin, { recursive: true });
-  // The test process cannot connect to the user's running Herdr or other machines.
-  fs.writeFileSync(path.join(bin, "hc"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  const proc = Bun.spawn([process.execPath, new URL("../src/sidecar/main.ts", import.meta.url).pathname], {
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      CANVAS_SIDECAR_PORT: "0",
-      HERDR_APP_HOME: path.join(root, "herdr"),
-      HERDR_DRAW_ALLOWED_ORIGINS: "",
-      HERDR_DRAW_BOARDS: path.join(root, "boards"),
-      AGENT_BOARDS_STORE_DIR: path.join(root, "store"),
-      AGENT_BOARDS_EXPORT_DIR: path.join(root, "export"),
-      HERDR_DRAW_LOGS: logs,
-    },
-    stdout: "ignore",
-    stderr: "inherit",
-  });
-  const stop = async () => {
-    proc.kill("SIGTERM");
-    return proc.exited;
-  };
-
-  try {
-    const port = await until(() => {
-      const log = path.join(logs, "sidecar.log");
-      if (!fs.existsSync(log)) return;
-      return /on http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(log, "utf8"))?.[1];
-    }, "sidecar startup");
-    return { stop, url: `http://127.0.0.1:${port}`, socket: `ws://127.0.0.1:${port}/` };
-  } catch (error) {
-    await stop();
-    throw error;
-  }
+  // Its own state under root, loopback only, no user config, a stub hc (test/support/engine-process.ts).
+  const engine = await spawnEngine(root, { env: { AGENT_BOARDS_EXPORT_DIR: path.join(root, "export") } });
+  return { stop: engine.stop, url: engine.base, socket: engine.socket };
 }
 
 async function connect(url: string) {
