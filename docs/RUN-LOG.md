@@ -274,3 +274,7 @@ or console errors. Two Chromium processes plus the CLI passed drag, text, reorde
 offline and concurrent edits and reconnect. The Capacitor socket test passed five consecutive runs.
 No owner decisions are pending. Real-device measurement (5.6) remains deferred to the Android phase.
 The independent exit audit (5.8) belongs to the Mac orchestrator.
+
+## 2026-12-19 · Phase 4 acceptance withheld
+
+5.8 Mac review and two independent Sol medium priority audits at 1cd7306 (90ffa22 evidence only) withheld acceptance despite green CI and conformance. Reproduced unsafe retries and recovery (.14–15), image and backup failures (.16–18,.20–21), stale HTTP guards (.19), browser startup/order divergence (.22–23), and portable import size mismatch (.24). Follow-ups cover undo lifetime, activation, interrupted restore, and edited warm measurements (.25–28). Shared engine commands remain the integration point. Legacy CLI HTTP compatibility and discussion sockets still use separate transports. Existing warm evidence covers unchanged boards only.

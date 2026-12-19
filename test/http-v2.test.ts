@@ -184,3 +184,17 @@ test("public HTTP guide examples execute on a fresh board and reject stale histo
   expect(await call("guide/tx", { ...examples[1], ifEpoch: epoch })).toMatchObject({ rev: 2, touched: ["card"] });
   expect(await call("guide/get?id=card")).toMatchObject({ element: { x: 90 } });
 });
+
+test("an empty clear has a durable receipt but its preview leaves no receipt", async () => {
+  await call("empty-clear", {});
+  const clear = { id: "clear-once", force: true };
+  const preview = { id: "preview", force: true };
+  expect(await call("empty-clear/clear", { ...preview, dryRun: true })).toMatchObject({ rev: 0, dryRun: true });
+  expect(await call("empty-clear/clear", clear)).toMatchObject({ rev: 0 });
+  expect(
+    await call("empty-clear/add", { id: "later", element: { id: "safe", type: "rectangle", x: 0, y: 0 } }),
+  ).toMatchObject({ rev: 1 });
+  expect(await call("empty-clear/clear", clear)).toMatchObject({ rev: 0, duplicate: true });
+  expect(await call("empty-clear/get?id=safe")).toMatchObject({ rev: 1, element: { id: "safe" } });
+  expect(await call("empty-clear/clear", preview)).toMatchObject({ rev: 2, touched: ["safe"] });
+});
