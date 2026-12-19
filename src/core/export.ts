@@ -3,13 +3,21 @@
 import type { Database } from "bun:sqlite";
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { SceneFile } from "../board/scene-file.ts";
-import type { DiagramBlock } from "../board/store.ts";
+import type { DiagramBlock } from "../protocol/index.ts";
 import type { BlobStore } from "./blobs.ts";
 import { filesOf } from "./media.ts";
 import { SqliteStore, type Store } from "./store.ts";
 
-export type { SceneFile };
+/** A board as a .excalidraw file, as excalidraw.com opens it; `herdrDraw.blocks` carries Mermaid blocks. */
+export interface SceneFile {
+  readonly type: "excalidraw";
+  readonly version: 2;
+  readonly source: string;
+  readonly elements: readonly object[];
+  readonly files?: object;
+  readonly appState: object;
+  readonly herdrDraw?: { readonly blocks: readonly DiagramBlock[] };
+}
 
 /** Thrown when the board is not in the store. */
 export class NoSuchBoard extends Error {

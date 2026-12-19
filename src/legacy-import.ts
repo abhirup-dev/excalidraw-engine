@@ -7,7 +7,7 @@ import { prepareElements } from "./board/editor-scene.ts";
 import type { Config } from "./config.ts";
 import { BlobStore } from "./core/blobs.ts";
 import type { PrepareFn } from "./core/ingest.ts";
-import { type CountCheck, importSavedBoard, type LegacyImport, verifyImport } from "./core/legacy.ts";
+import { type CountCheck, importSavedBoard, type LegacyImport, verifyImport } from "./legacy/convert.ts";
 import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
 import { isBoardId } from "./protocol/index.ts";

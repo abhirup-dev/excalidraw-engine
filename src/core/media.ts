@@ -1,10 +1,34 @@
 // Images in the canonical store: elements carry only `fileId`; bytes live in the blob store (core/blobs.ts).
 // detachMedia moves today's inline form (customData.agentFile, or a portable file's top-level `files` entry) into
 // blobs. fileEntry / attachMedia rebuild the inline form for the v1 wire and for .excalidraw export.
-import { type Attachment, attachment } from "../board/media.ts";
 import { BLOB_MIMES, BlobError, type BlobStore, type FileRef } from "./blobs.ts";
 
 type Media = { readonly type?: unknown; readonly fileId?: unknown; readonly customData?: Record<string, unknown> };
+
+/** An image's file carried inline on its element (`customData.agentFile`), as the v1 wire and saved boards hold it. */
+export interface Attachment {
+  id: string;
+  dataURL: string;
+  mimeType: string;
+  created: number;
+}
+export function attachment(element: Media): Attachment | undefined {
+  const file = element.customData?.agentFile as Attachment | undefined;
+  if (
+    element.type !== "image" ||
+    !file ||
+    !element.fileId ||
+    file.id !== element.fileId ||
+    typeof file.dataURL !== "string"
+  )
+    return;
+  if (
+    !/^image\/(png|jpeg|webp|gif)$/.test(file.mimeType) ||
+    !file.dataURL.startsWith("data:" + file.mimeType + ";base64,")
+  )
+    return;
+  return file;
+}
 
 const DATA_URL = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]*)$/;
 

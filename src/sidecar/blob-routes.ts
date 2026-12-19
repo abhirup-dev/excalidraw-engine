@@ -5,8 +5,8 @@
 //   POST /b/<board>/files[?fileId=]  raw image body (Content-Type image/*) or JSON {dataURL[, fileId]}
 // The handler answers null for any other path.
 import { isBoardId } from "../protocol/index.ts";
-import { BlobError, type BlobStore, isFileId } from "./blobs.ts";
-import { decodeDataURL } from "./media.ts";
+import { BlobError, type BlobStore, isFileId } from "../core/blobs.ts";
+import { decodeDataURL } from "../core/media.ts";
 
 const FILE = /^\/b\/([^/]+)\/files\/([^/]+)$/;
 const FILES = /^\/b\/([^/]+)\/files\/?$/;

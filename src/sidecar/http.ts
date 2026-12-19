@@ -16,7 +16,7 @@ export interface FetchOptions {
   readonly hosts?: () => Iterable<string>;
   /** The built web viewer; without it, browsers get no viewer pages. */
   readonly viewerDir?: string;
-  /** Board file routes (core/blob-routes.ts); without it, /b/<board>/files is not served. */
+  /** Board file routes (sidecar/blob-routes.ts); without it, /b/<board>/files is not served. */
   readonly blobs?: (req: Request) => Promise<Response | null>;
 }
 

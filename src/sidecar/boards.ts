@@ -33,7 +33,7 @@ import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { resumable } from "../core/gc.ts";
-import { convertRawElements } from "../core/legacy.ts";
+import { convertRawElements } from "../legacy/convert.ts";
 import { attachMedia, detachMedia } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";

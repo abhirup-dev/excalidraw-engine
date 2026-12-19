@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blobRoutes } from "../src/core/blob-routes.ts";
+import { blobRoutes } from "../src/sidecar/blob-routes.ts";
 import { BlobError, BlobStore, isBlobHash } from "../src/core/blobs.ts";
 import { attachMedia, decodeDataURL, detachMedia, fileEntry, filesOf } from "../src/core/media.ts";
 import { openDatabase } from "../src/core/schema.ts";

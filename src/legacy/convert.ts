@@ -11,11 +11,11 @@ import {
   isBoardId,
   SHORTHAND_FIELDS,
 } from "../protocol/index.ts";
-import type { BlobStore } from "./blobs.ts";
-import { ingest, type PrepareFn, type Raw } from "./ingest.ts";
-import { detachMedia } from "./media.ts";
-import type { Store } from "./store.ts";
-import { type Actor, applyTx, MAX_OPS, type Op } from "./tx.ts";
+import type { BlobStore } from "../core/blobs.ts";
+import { ingest, type PrepareFn, type Raw } from "../core/ingest.ts";
+import { detachMedia } from "../core/media.ts";
+import type { Store } from "../core/store.ts";
+import { type Actor, applyTx, MAX_OPS, type Op } from "../core/tx.ts";
 
 /** A board as the v1 engine saved it (`SavedBoard` from src/sidecar/save.ts, without depending on the sidecar). */
 export interface LegacyBoard extends BoardState {
@@ -109,9 +109,11 @@ export async function convertRawElements(
 /** Problems that would make an imported element unfit for the store (empty when fine). */
 export function storedProblems(e: CanonicalElement): string[] {
   const problems = [...elementProblems(e)];
-  for (const k of SHORTHAND_FIELDS) if (k in e && !problems.some((p) => p.startsWith(`${k}:`))) problems.push(`${k}: shorthand`);
+  for (const k of SHORTHAND_FIELDS)
+    if (k in e && !problems.some((p) => p.startsWith(`${k}:`))) problems.push(`${k}: shorthand`);
   const custom = (e as Media).customData;
-  if (custom && typeof custom === "object" && "agentFile" in custom) problems.push("customData.agentFile: inline image");
+  if (custom && typeof custom === "object" && "agentFile" in custom)
+    problems.push("customData.agentFile: inline image");
   return problems;
 }
 
