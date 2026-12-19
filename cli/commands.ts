@@ -1,3 +1,4 @@
+import { graphSummary } from "./graph.ts";
 import { opsProblem } from "../src/protocol/ops.ts";
 import { encode } from "@toon-format/toon";
 import { homedir } from "node:os";
@@ -380,6 +381,10 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         ...pos.map((p) => "'" + p.replaceAll("'", "'\\''") + "'"),
         ...(o.since ? ["--since", o.since] : []),
       ].join(" ") + scope;
+    if (cmd === "describe" && !o.json && !o.full) {
+      print(graphSummary(data as Parameters<typeof graphSummary>[0], rerun));
+      return 0;
+    }
     print(o.full || !commands[cmd]!.flags.includes("full") ? data : preview(data, rerun));
     return 0;
   } catch (e) {
