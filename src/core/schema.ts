@@ -129,6 +129,9 @@ export const MIGRATIONS: readonly string[] = [
   // 2: resume horizon. The highest changed_rev of any tombstone garbage collection removed; a client resuming from
   // an older revision may have missed that delete and needs a full snapshot.
   `ALTER TABLE boards ADD COLUMN gc_rev INTEGER NOT NULL DEFAULT 0;`,
+  // 3: field clocks. Per element, the clock and client of the last change to each field a set named, so a set with
+  // a stale base can tell which fields another writer changed in the meantime (conflict flag, section 2.3).
+  `ALTER TABLE elements ADD COLUMN fields TEXT NOT NULL DEFAULT '{}';`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
