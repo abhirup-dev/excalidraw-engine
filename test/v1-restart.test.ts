@@ -29,6 +29,17 @@ function engine(dir: string) {
   };
   return {
     call,
+    async edit(board: string, id: string, containerId?: string | null) {
+      const sub = { client: { id: "editor", kind: "web" as const }, actor: { kind: "human" as const }, send: () => {} };
+      await boards.v2Subscribe(sub, board);
+      const result = await boards.v2Transact(sub, {
+        type: "tx",
+        board,
+        id: crypto.randomUUID(),
+        ops: [containerId === undefined ? { op: "delete", ids: [id] } : { op: "set", id, fields: { containerId } }],
+      });
+      expect(result).toMatchObject({ type: "ack" });
+    },
     texts: (board: string) =>
       store
         .elements(board)
@@ -145,3 +156,34 @@ test("relabelling grows a box to fit, never shrinks it, the same before and afte
   await relabel("fixed", long);
   expect((e.element("g", "fixed") as { width: number }).width).toBe(80);
 });
+
+for (const mermaid of [false, true])
+  for (const action of ["delete", "unbind", "rebind"])
+    test(`v2 ${action} of ${mermaid ? "Mermaid" : "shape"} label survives v1 edits and restart`, async () => {
+      const e = await seeded("mixed");
+      if (mermaid)
+        expect(
+          (await e.call("PUT", "/b/r/api/blocks/flow", { source: "flowchart LR\n  A[Start] --> B[End]" })).status,
+        ).toBe(200);
+      const box = mermaid ? "flow:anchor:flowchart:A" : "a";
+      const text = box + (mermaid ? ":label" : "-label");
+      const path = "/b/r/api/elements/" + box;
+      const check = async (bound: boolean) => {
+        const shape = (await e.call("GET", path)).json.element;
+        if (bound) expect(shape).toMatchObject({ label: { text: mermaid ? "Start" : "Alpha" } });
+        else expect(shape).not.toHaveProperty("label");
+        expect((await e.call("GET", "/b/r/api/elements/" + text)).status).toBe(
+          !bound && action !== "delete" ? 200 : 404,
+        );
+      };
+      await e.edit("r", text, action === "delete" ? undefined : null);
+      await check(false);
+      if (action === "rebind") {
+        await e.edit("r", text, box);
+        await check(true);
+      }
+      expect((await e.call("PUT", path, { x: 123 })).status).toBe(200);
+      await check(action === "rebind");
+      e.restart();
+      await check(action === "rebind");
+    });

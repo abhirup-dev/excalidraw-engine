@@ -11,7 +11,8 @@ type Get = (id: string) => BoardElement | undefined;
 /** What a `label` shorthand carries over from its bound text. */
 const LABEL_FIELDS = ["fontSize", "fontFamily", "strokeColor", "textAlign", "verticalAlign"] as const;
 
-const labelIds = (container: string) => [`${container}-label`, `${container}:label`];
+const labelSuffixes = ["-label", ":label"];
+const labelIds = (container: string) => labelSuffixes.map((suffix) => container + suffix);
 
 /** The text `container`'s `label` shorthand generated, when it has one. */
 export function generatedLabel(container: BoardElement, get: Get): BoardElement | undefined {
@@ -46,7 +47,11 @@ export function rawView(e: BoardElement, get: Get): BoardElement | null {
 export function viewDependents(id: string, get: Get): string[] {
   const e = get(id);
   const container = e?.type === "text" && typeof e.containerId === "string" ? [e.containerId] : [];
-  return [...container, ...labelIds(id)];
+  // A folded label has no raw entry. After a deletion or reparenting the old
+  // container is still identifiable by the two generated-id conventions.
+  const suffix = labelSuffixes.find((suffix) => id.endsWith(suffix));
+  const previous = suffix && id.slice(0, -suffix.length);
+  return [...container, ...(previous ? [previous] : []), ...labelIds(id)];
 }
 
 /** An element as REST reads return it: an arrow shows `start`/`end` for the shapes its bindings name. */
