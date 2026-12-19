@@ -208,3 +208,38 @@ test("a failure adopting a v2 commit still acks it and the raw model shows the s
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("throwing subscribers cannot suppress other deliveries or export", async () => {
+  const store = new SqliteStore(openDatabase(":memory:"));
+  const mirrored: number[] = [];
+  const mirror = {
+    changed(id: string) {
+      mirrored.push(store.board(id)!.rev);
+    },
+  };
+  const boards = new Registry(convert, () => {}, undefined, undefined, undefined, { store, mirror });
+  await boards.write("delivery", (b) => b.create({ id: "box", ...rect }), me);
+  let fail = false;
+  let disconnected = 0;
+  const broken = {
+    close() {
+      disconnected++;
+    },
+    send() {
+      if (fail) throw Error("disconnected");
+    },
+  };
+  const frames: string[] = [];
+  await boards.subscribe(broken, "delivery");
+  await boards.subscribe({ paints: false, send: (data) => frames.push(data) }, "delivery");
+  await boards.v2Subscribe({ ...sub("bad"), ...broken }, "delivery");
+  const good = sub("good");
+  await boards.v2Subscribe(good, "delivery");
+  fail = true;
+  await boards.write("delivery", (b) => b.update("box", { x: 42 }), me);
+  expect(good.got.at(-1)).toMatchObject({ type: "delta", rev: 2, elements: [{ id: "box", x: 42 }] });
+  expect(JSON.parse(frames.at(-1)!)).toMatchObject({ msg: { type: "patch", rev: 2 } });
+  expect(mirrored).toEqual([1, 2]);
+  expect(disconnected).toBeGreaterThanOrEqual(2);
+  expect(store.element("delivery", "box")?.element.x).toBe(42);
+});
