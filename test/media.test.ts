@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { prepareEditorScene } from "../src/board/editor-scene.ts";
 import { attachFiles } from "../src/board/media.ts";
 import { sceneFile } from "../src/board/scene-file.ts";
 import { flowPoint } from "../src/canvas/motion.ts";
+import { paintedScene } from "./support/scene.ts";
 
 test("raster data survives native scene preparation and portable export", async () => {
   const file = { id: "example", mimeType: "image/png", dataURL: "data:image/png;base64,eA==", created: 1 };
@@ -19,7 +19,7 @@ test("raster data survives native scene preparation and portable export", async 
     customData: { note: "keep" },
   };
   const linked = attachFiles([el], { example: file }, true);
-  expect((await prepareEditorScene(linked))[0]).toMatchObject({ customData: { agentFile: file, note: "keep" } });
+  expect((await paintedScene(linked))[0]).toMatchObject({ customData: { agentFile: file, note: "keep" } });
   const exported = sceneFile(linked);
   expect(exported.files).toEqual({ example: file });
   expect(exported.elements[0]).toMatchObject({ customData: { note: "keep" } });
@@ -27,7 +27,7 @@ test("raster data survives native scene preparation and portable export", async 
   expect(() => attachFiles([el], {}, true)).toThrow("attachment");
 });
 test("flow follows distance along arrow segments without mutating the scene", async () => {
-  const [line] = await prepareEditorScene([
+  const [line] = await paintedScene([
     {
       id: "a",
       type: "line",

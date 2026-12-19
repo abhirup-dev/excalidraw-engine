@@ -4,7 +4,7 @@
 
 import type { BoardChange } from "../board/store.ts";
 import type { ElementFields, Op } from "../canvas/protocol.ts";
-import type { RawElement } from "./diff.ts";
+import type { RawElement } from "./seeds.ts";
 
 /** The board's element API. create/update resolve to the stored element. */
 export interface Rest {

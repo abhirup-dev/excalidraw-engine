@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import type { CanvasElement } from "../src/canvas/types.ts";
 import { Registry } from "../src/sidecar/boards.ts";
-import { diff, stableSeed, withSeeds } from "../src/sidecar/diff.ts";
+import { stableSeed, withSeeds } from "../src/sidecar/seeds.ts";
 import { sidecarFetch } from "../src/sidecar/http.ts";
 
 describe("sidecar access", () => {
@@ -80,13 +80,7 @@ describe("sidecar access", () => {
   });
 });
 
-describe("sidecar diff", () => {
-  test("diff ignores fields the SDK regenerates on every conversion", () => {
-    const prev = new Map([["a", { id: "a", x: 1, updated: 1, versionNonce: 5 }]]);
-    expect(diff(prev, [{ id: "a", x: 1, updated: 2, versionNonce: 9 }]).upsert).toEqual([]);
-    expect(diff(prev, [{ id: "a", x: 2, updated: 2, versionNonce: 9 }]).upsert).toHaveLength(1);
-  });
-
+describe("seeds", () => {
   test("missing seeds are filled from the id, existing seeds kept", () => {
     expect(stableSeed("probe")).toBe(stableSeed("probe"));
     expect(stableSeed("probe")).not.toBe(stableSeed("probe2"));

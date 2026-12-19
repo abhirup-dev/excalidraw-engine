@@ -1,6 +1,4 @@
-import { isCanvasElement } from "../canvas/types.ts";
 import { layerOrder } from "./order.ts";
-import { withPaints } from "./paints.ts";
 import { prepare } from "./render.ts";
 import { fnv1a } from "./upstream/core/expand-elements.js";
 
@@ -65,10 +63,4 @@ export async function prepareElements(raw: readonly RawElement[]): Promise<Eleme
     const source = originals.get(element.id);
     return source ? editorFields(source, element, active) : { ...element, index: null };
   });
-}
-
-/** Keep editor-authored fields where possible while expanding shorthand and rendering Herdr's paths. */
-export async function prepareEditorScene(raw: readonly RawElement[]) {
-  const prepared: { type: string; isDeleted?: boolean }[] = layerOrder(await prepareElements(raw));
-  return withPaints(prepared.filter(isCanvasElement));
 }

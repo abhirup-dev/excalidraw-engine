@@ -18,7 +18,7 @@ import { SqliteStore } from "../core/store.ts";
 import { applyTx, type Op } from "../core/tx.ts";
 import { logger } from "../log/log.mjs";
 import type { CanonicalElement } from "../protocol/index.ts";
-import type { RawElement } from "./diff.ts";
+import type { RawElement } from "./seeds.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
 import { Writer } from "./writer.ts";
 
