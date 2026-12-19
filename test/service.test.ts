@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { control, install, installed, launchdPlist, systemdUnit, unitPath } from "../src/daemon/service.ts";
+import { engineEnv } from "./support/engine-process.ts";
 
 const spec = { bun: "/opt/bun/1.5.0/bin/bun", root: "/srv/agent-boards", env: { CANVAS_SIDECAR_PORT: "3999" } };
 
@@ -57,4 +58,21 @@ test("the CLI never spawns a detached engine", () => {
   const cli = readFileSync(join(import.meta.dir, "../cli/excalidraw.ts"), "utf8");
   expect(cli).not.toContain("detached: true,\n        stdio: [");
   expect(cli).not.toMatch(/sidecar\/main\.ts"\)\], \{\s*detached/);
+});
+
+test("first-run CLI exits with copyable install and start commands and creates no unit", () => {
+  const home = mkdtempSync(join(tmpdir(), "daemon-first-run-"));
+  try {
+    const run = Bun.spawnSync([process.execPath, "cli/excalidraw.ts", "list"], {
+      env: engineEnv(home, { HOME: home, PATH: home }),
+    });
+    expect(run.exitCode).toBe(1);
+    expect(run.stdout.toString()).toBe("");
+    const lines = run.stderr.toString().trim().split("\n");
+    expect(lines.at(-3)).toContain(process.platform === "darwin" ? "launchd" : "systemd");
+    expect(lines.slice(-2)).toEqual(["excalidraw daemon install", "excalidraw daemon start"]);
+    expect(installed({ home })).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
