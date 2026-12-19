@@ -100,3 +100,29 @@ Other issues filed:
 - Decision eng-2xt.19.16 (needs-owner): should server undo of a create delete an element another client has since edited?
 
 Open blockers: none.
+
+## 2026-12-19 18:20 IST progress: Phase 2 audit findings
+
+Landed on `abhirup/base-platform` since the last entry:
+
+| Item | What | Merge |
+|---|---|---|
+| eng-2xt.3.19, 3.20 | v1 writes commit to the store in a per-board queue, all or nothing, with real authors | c183773 |
+| eng-2xt.3.28 | `set` takes `unset` (field-removal marker) | 871ff4d |
+| eng-2xt.3.31 | A failure after a commit rebuilds the raw model from the store; it never restores | 9e967da |
+| eng-2xt.19.16 | Decision taken on the orchestrator's default: undo of a create always deletes; ids another client changed come back in `history.conflict` | 7fba925 |
+| eng-2xt.3.30 | The v1 raw model is a projection of the store: agent shorthand works the same after a restart | baaa7b6 |
+
+`bun run ci` was green at each merge (410, 414, 416, 416 and 420 pass). After 3.31 and 3.30 the service was restarted
+and the strict browser smoke passed over the tailnet address.
+
+CI on the branch: the run for c183773 failed on a race in the offline outbox test (it reopened the file outbox before
+its saves landed). Later runs are green. The test is fixed in eng-2xt.3.40; the durability window behind it is
+eng-2xt.3.36.
+
+Filed: eng-2xt.3.39 (relabelling a container created without a size no longer grows it, a side effect of 3.30).
+
+Next, in the orchestrator's order: 3.32-3.34 (before 3.8), then 3.26, 3.21, 3.22, 3.23, 3.27, 3.24, 3.25, 3.29 and the
+rest of the findings.
+
+Open blockers: none.
