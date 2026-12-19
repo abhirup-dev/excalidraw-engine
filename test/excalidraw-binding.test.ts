@@ -596,3 +596,33 @@ test("file-only deltas replace cached images and discard superseded downloads", 
   expect(hashes).toEqual(["first", "second", "third"]);
   binding.stop();
 });
+
+for (const resume of ["snapshot", "delta"])
+  test("duplicate ack only clears the overlay after " + resume + " resume", () => {
+    const { editor, session, binding } = local();
+    const box = rect("box");
+    binding.handlers.onSnapshot?.({ ...snapshot([box]), rev: 3 }, { epochChanged: false });
+    editor.edit("box", { x: 10 });
+    const committed = bumped(box, { x: 10 });
+    const peer = bumped(committed, { x: 20 });
+    if (resume === "snapshot") binding.handlers.onSnapshot?.({ ...snapshot([peer]), rev: 5 }, { epochChanged: false });
+    else binding.handlers.onDelta?.({ ...delta(5, [peer]), from: 3, tx: null });
+    session.ack("t1");
+    binding.handlers.onAck?.({
+      type: "ack",
+      board: "b",
+      id: "t1",
+      rev: 4,
+      duplicate: true,
+      results: [],
+      elements: [committed],
+      blocks: [],
+    });
+    expect(session.pending).toHaveLength(0);
+    expect(editor.get("box")?.x).toBe(20);
+    editor.edit("box", { y: 50 });
+    expect(session.sent.at(-1)).toMatchObject([
+      { op: "set", fields: { y: 50 }, base: { version: peer.version, nonce: peer.versionNonce } },
+    ]);
+    expect(editor.get("box")?.x).toBe(20);
+  });
