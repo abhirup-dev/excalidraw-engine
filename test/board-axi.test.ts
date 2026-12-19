@@ -201,3 +201,32 @@ test("board canvas cannot bypass explicit creation via a legacy read or write", 
     }
   }
 });
+
+test("bare and canvas aliases accept legacy stdin patches and arrange flags, board retains v2 syntax", async () => {
+  for (const prefix of [[], ["canvas"]]) {
+    const board = prefix.length ? "prefixed" : "bare";
+    const legacy = (args: string[], input = "") => run([...prefix, ...args, "--board", board], input, "excalidraw");
+    const result = await legacy(
+      ["apply", "-"],
+      JSON.stringify({
+        create: [
+          { id: "a", type: "rectangle", x: 20, y: 0 },
+          { id: "b", type: "rectangle", x: 40, y: 0 },
+        ],
+      }),
+    );
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(result.text)).toMatchObject({ created: 2 });
+    const aligned = await legacy(["arrange", "align", "--ids", "a,b", "--to", "left"]);
+    expect(JSON.parse(aligned.text)).toMatchObject({ aligned: true, successCount: 2 });
+    expect(engine.boards.get(board).store.get("b").x).toBe(20);
+    expect((await legacy(["apply", "-"], "{}")).code).toBe(2);
+    const v2 = await run(
+      ["board", "arrange", "-", "--board", board, "--json"],
+      '[{"id":"a","x":19,"y":40}]',
+      "excalidraw",
+    );
+    expect(v2.code).toBe(0);
+    expect(engine.boards.get(board).store.get("a").x).toBe(19);
+  }
+}, 15000);

@@ -248,8 +248,8 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
   if (
     (compatibility && args[0] === "canvas") ||
     (compatibility &&
-      !args.some((a) => ["--target", "--if-rev", "--tx-id"].includes(a)) &&
-      !["create", "archive", "unarchive", "changes", "wait", "apply", "arrange", "log"].includes(args[0] ?? ""))
+      !args.some((a) => ["--target", "--if-rev", "--if-epoch", "--tx-id"].includes(a.split("=")[0]!)) &&
+      !["create", "archive", "unarchive", "changes", "wait", "log"].includes(args[0] ?? ""))
   ) {
     return compatibility(args);
   }
