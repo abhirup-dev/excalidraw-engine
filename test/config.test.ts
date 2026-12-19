@@ -17,6 +17,7 @@ test("defaults with no file and no env", () => {
     boardsDir: "/home/someone/.local/state/herdr-draw/boards",
     logsDir: "/home/someone/.local/state/herdr-draw/logs",
     publicOrigin: null,
+    storeDir: "/home/someone/.local/state/agent-boards",
     gatewayPort: 9443,
     gatewayOrigin: DEFAULT_GATEWAY_ORIGIN,
     file: null,

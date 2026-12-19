@@ -119,6 +119,7 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `boards_dir` | `HERDR_DRAW_BOARDS` | `<state_dir>/boards` |
 | `logs_dir` | `HERDR_DRAW_LOGS` | `<state_dir>/logs` |
 | `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`excalidraw link` then uses the MagicDNS name) |
+| `store_dir` | `AGENT_BOARDS_STORE_DIR` | `$XDG_STATE_HOME/agent-boards` (the SQLite store `boards.db` and `blobs/`) |
 | `viewer_dir` | `AGENT_BOARDS_VIEWER_DIR` | `<repo>/mobile/dist` |
 | `gateway_port` (legacy) | `AGENT_BOARDS_GATEWAY_PORT` | `9443` |
 | `gateway_origin` (legacy) | `AGENT_BOARDS_ORIGIN` | the old Mac tailnet origin |

@@ -1,0 +1,86 @@
+import { afterAll, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { instanceId, MIGRATIONS, openDatabase, SCHEMA_VERSION, SchemaTooNew, userVersion } from "../src/core/schema.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "schema-test-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const tables = (db: Database) =>
+  (db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map(
+    (t) => t.name,
+  );
+
+test("a fresh database gets every table, the latest schema, WAL and an instance id", () => {
+  const path = join(dir, "fresh.db");
+  const db = openDatabase(path);
+  expect(userVersion(db)).toBe(SCHEMA_VERSION);
+  expect(tables(db)).toEqual(
+    [
+      "blobs",
+      "blocks",
+      "boards",
+      "clients",
+      "elements",
+      "files",
+      "grants",
+      "messages",
+      "meta",
+      "snapshots",
+      "threads",
+      "tx",
+    ].sort(),
+  );
+  expect((db.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode).toBe("wal");
+  expect((db.query("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys).toBe(1);
+  const id = instanceId(db);
+  db.close();
+  const again = openDatabase(path);
+  expect(instanceId(again)).toBe(id);
+  again.close();
+});
+
+test("an older database is upgraded by the pending migrations only, keeping its data", () => {
+  const path = join(dir, "upgrade.db");
+  const v1 = openDatabase(path, MIGRATIONS.slice(0, 1));
+  v1.query("INSERT INTO boards (id, epoch, created_at, updated_at, gc_horizon_ms) VALUES ('b', 'e1', 1, 1, 9)").run();
+  v1.close();
+  const next = [...MIGRATIONS.slice(0, 1), "ALTER TABLE boards ADD COLUMN color TEXT NOT NULL DEFAULT 'blue';"];
+  const db = openDatabase(path, next);
+  expect(userVersion(db)).toBe(2);
+  expect(db.query("SELECT id, epoch, color FROM boards").get()).toEqual({ id: "b", epoch: "e1", color: "blue" });
+  db.close();
+});
+
+test("a failing migration rolls back and leaves the schema number unchanged", () => {
+  const path = join(dir, "broken.db");
+  openDatabase(path, MIGRATIONS.slice(0, 1)).close();
+  expect(() =>
+    openDatabase(path, [...MIGRATIONS.slice(0, 1), "CREATE TABLE ok (x); SELECT * FROM missing_table;"]),
+  ).toThrow();
+  const db = new Database(path);
+  expect(userVersion(db)).toBe(1);
+  expect(tables(db)).not.toContain("ok");
+  db.close();
+});
+
+test("a database from a newer engine is refused with a clear error and not modified", () => {
+  const path = join(dir, "newer.db");
+  const raw = new Database(path, { create: true });
+  raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 3}`);
+  raw.close();
+  let error: unknown;
+  try {
+    openDatabase(path);
+  } catch (e) {
+    error = e;
+  }
+  expect(error).toBeInstanceOf(SchemaTooNew);
+  expect(String(error)).toContain(`schema ${SCHEMA_VERSION + 3}`);
+  expect(String(error)).toContain(`up to ${SCHEMA_VERSION}`);
+  const check = new Database(path);
+  expect(userVersion(check)).toBe(SCHEMA_VERSION + 3);
+  expect(tables(check)).toEqual([]);
+  check.close();
+});
