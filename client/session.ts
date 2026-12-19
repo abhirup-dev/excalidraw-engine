@@ -13,6 +13,7 @@ import {
   PING_INTERVAL_MS,
   PROTOCOL_VERSION,
   type Role,
+  SERVER_MESSAGE_TYPES,
   type ServerMessage,
   serverMessageProblems,
 } from "../src/protocol/index.ts";
@@ -100,6 +101,10 @@ export interface SessionOptions {
   readonly timers?: Timers;
   readonly backoff?: Partial<Backoff>;
   readonly random?: () => number;
+  /** Clock for the resync window (default Date.now). */
+  readonly now?: () => number;
+  /** Something worth a log line that changes nothing (default console.warn): e.g. a message type this app does not know. */
+  onWarning?(message: string): void;
   /** A whole new state replaces the client's copy (first sync, or resume was not possible). */
   onSnapshot?(state: BoardState, info: { readonly epochChanged: boolean }): void;
   /** Changes by others: live deltas and resume deltas (tx null). Apply outside local undo. */
@@ -114,6 +119,13 @@ export interface SessionOptions {
 }
 
 const DEFAULT_BACKOFF: Backoff = { initialMs: 500, maxMs: 15_000, factor: 2, jitter: 0.2 };
+/**
+ * Resyncs closer together than RESYNC_WINDOW_MS count as one run. The first resync of a run is immediate, later ones
+ * wait the backoff delay, and a run longer than MAX_RESYNCS means the engine keeps sending what this app cannot
+ * apply (version skew): the session goes incompatible instead of looping on full snapshots.
+ */
+export const MAX_RESYNCS = 5;
+export const RESYNC_WINDOW_MS = 60_000;
 const realTimers: Timers = {
   set: (fn, ms) => setTimeout(fn, ms),
   clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -130,6 +142,12 @@ export class Session {
   private attempt = 0;
   private retryTimer: unknown = null;
   private idleTimer: unknown = null;
+  private resyncTimer: unknown = null;
+  /** Resyncs in the current run (see MAX_RESYNCS) and when the last one was. */
+  private resyncs = 0;
+  private lastResync = Number.NEGATIVE_INFINITY;
+  /** Unknown message types already logged. */
+  private readonly unknownTypes = new Set<string>();
   private epoch: string | null;
   private rev: number | null;
   private role: Role | null = null;
@@ -174,6 +192,7 @@ export class Session {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
+    this.resyncs = 0;
     this.connect();
   }
 
@@ -181,6 +200,7 @@ export class Session {
     this.stopped = true;
     this.timers.clear(this.retryTimer);
     this.timers.clear(this.idleTimer);
+    this.timers.clear(this.resyncTimer);
     const ws = this.ws;
     this.ws = null;
     if (ws) {
@@ -261,18 +281,24 @@ export class Session {
   /** The connection is gone: offline, and (unless stopped or incompatible) a retry after the backoff delay. */
   private lost(detail: string): void {
     this.timers.clear(this.idleTimer);
+    this.timers.clear(this.resyncTimer);
     this.role = null;
     this.syncing = false;
     this.inFlight.clear();
     if (this.stopped || this.state === "incompatible") return;
-    const b = this.backoff;
-    const base = Math.min(b.maxMs, b.initialMs * b.factor ** this.attempt);
-    const jitter = 1 + (((this.opts.random ?? Math.random)() * 2 - 1) * b.jitter);
-    const delay = Math.round(base * jitter);
+    const delay = this.delay(this.attempt);
     this.attempt++;
     this.retryInMs = delay;
     this.setState("offline", detail);
     this.retryTimer = this.timers.set(() => this.connect(), delay);
+  }
+
+  /** The backoff delay before retry number `attempt` (0-based), jitter included. */
+  private delay(attempt: number): number {
+    const b = this.backoff;
+    const base = Math.min(b.maxMs, b.initialMs * b.factor ** attempt);
+    const jitter = 1 + ((this.opts.random ?? Math.random)() * 2 - 1) * b.jitter;
+    return Math.round(base * jitter);
   }
 
   /** No message for two ping intervals: the connection is dead even if the socket has not noticed. */
@@ -324,11 +350,33 @@ export class Session {
     );
   }
 
-  /** A gap or an invalid message: resubscribe from the last applied revision. */
+  /**
+   * A gap or an invalid message: resubscribe from the last applied revision. Live deltas are dropped until the
+   * answer. Repeated resyncs back off, and too many in a row make the session incompatible (MAX_RESYNCS).
+   */
   private resync(why: string): void {
+    const now = (this.opts.now ?? Date.now)();
+    if (now - this.lastResync > RESYNC_WINDOW_MS) this.resyncs = 0;
+    this.lastResync = now;
+    this.resyncs++;
     this.detail = why;
     this.inFlight.clear();
-    this.subscribe();
+    this.syncing = true;
+    this.timers.clear(this.resyncTimer);
+    if (this.resyncs > MAX_RESYNCS) {
+      this.setState(
+        "incompatible",
+        `The engine keeps sending what this app cannot apply (${why}). Update this app or the engine.`,
+      );
+      this.ws?.close(4000, "incompatible");
+      return;
+    }
+    if (this.resyncs === 1) return this.subscribe();
+    this.setState("syncing", why);
+    this.resyncTimer = this.timers.set(() => {
+      this.resyncTimer = null;
+      if (this.ws) this.subscribe();
+    }, this.delay(this.resyncs - 2));
   }
 
   private receive(data: unknown): void {
@@ -338,6 +386,15 @@ export class Session {
       msg = JSON.parse(String(data)) as ServerMessage;
     } catch {
       return this.resync("unreadable message from the engine");
+    }
+    const type = (msg as { type?: unknown } | null)?.type;
+    if (typeof type === "string" && !SERVER_MESSAGE_TYPES.includes(type)) {
+      // A newer engine's message: nothing this app needs to act on. Logged once per type.
+      if (!this.unknownTypes.has(type)) {
+        this.unknownTypes.add(type);
+        (this.opts.onWarning ?? console.warn)(`Ignoring message type ${JSON.stringify(type)} from the engine`);
+      }
+      return;
     }
     if (serverMessageProblems(msg).length) {
       if (this.role !== null) this.resync("invalid message from the engine");

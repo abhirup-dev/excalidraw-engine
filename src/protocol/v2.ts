@@ -384,7 +384,25 @@ function resultsProblems(v: unknown): string[] {
   return [];
 }
 
-/** Problems with a server-to-client message (empty when valid). Clients drop invalid messages and resubscribe. */
+/** Every server-to-client message type this protocol version defines. A client ignores types it does not know. */
+export const SERVER_MESSAGE_TYPES: readonly string[] = [
+  "welcome",
+  "error",
+  "snapshot",
+  "delta",
+  "ack",
+  "nack",
+  "presence",
+  "camera",
+  "history",
+  "ping",
+  "pong",
+];
+
+/**
+ * Problems with a server-to-client message (empty when valid). Clients ignore unknown types (SERVER_MESSAGE_TYPES)
+ * and resubscribe, with backoff, after an invalid message of a known type.
+ */
 export function serverMessageProblems(value: unknown): string[] {
   if (!isRec(value)) return ["expected a JSON object"];
   const m = value;
