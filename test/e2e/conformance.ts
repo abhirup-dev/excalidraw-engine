@@ -218,6 +218,43 @@ export async function conformance(host = "127.0.0.1") {
       const res = await fetch(url + "/api/elements/" + shape);
       const { element } = (await res.json()) as { element: Shape };
       for (const [k, v] of Object.entries(reference)) assert.equal(Reflect.get(element, k), v, k);
+      const ids = ["order-box", "order-a", "order-b", "order-label"];
+      for (const [i, id] of ids.entries()) {
+        board(
+          "add",
+          JSON.stringify({
+            id,
+            type: i === 3 ? "text" : "rectangle",
+            ...(i === 3 ? { text: "Label" } : {}),
+            x: 1500 + 100 * i,
+            y: 400,
+            width: 90,
+            height: 60,
+            index: ["aV", "aW", "aX", "aY"][i],
+          }),
+        );
+      }
+      await wait(a, "order fixture", (es) => ids.every((id) => es.some((e) => e.id === id)));
+      const sequence = async (p: Page) => (await scene(p)).map((e) => e.id).filter((id) => ids.includes(id));
+      assert.deepEqual(await sequence(a), ids);
+      board(
+        "apply",
+        JSON.stringify({
+          id: "bind-order",
+          ops: [
+            { op: "set", id: "order-box", fields: { boundElements: [{ id: "order-label", type: "text" }] } },
+            { op: "set", id: "order-label", fields: { containerId: "order-box" } },
+          ],
+        }),
+      );
+      await wait(a, "label binding", (es) =>
+        es.some((e) => e.id === "order-label" && Reflect.get(e, "containerId") === "order-box"),
+      );
+      const incremental = await sequence(a);
+      await a.reload();
+      await a.locator('[data-live="true"]').first().waitFor({ timeout: 10000 });
+      assert.deepEqual(await sequence(a), ["order-box", "order-label", "order-a", "order-b"]);
+      assert.deepEqual(incremental, await sequence(a));
       const stale = await browser.newPage();
       await stale.route("**/v2/boards/*/snapshot", async (route) => {
         const response = await route.fetch();

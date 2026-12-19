@@ -545,8 +545,14 @@ export class ExcalidrawBinding {
           for (const target of (e.boundElements as { id: string }[] | null) ?? []) link(e.id, target.id);
         }
         for (const id of affected) for (const other of edges.get(id) ?? []) affected.add(other);
-        if (![...affected].some((id) => active.has(id))) {
-          const subset = orderedForRestore([...next.values()].filter((e) => affected.has(e.id)));
+        // A subset hides intervening shapes. Restore needs the full index range
+        // to move a bound label immediately after its container.
+        const ordered = orderedForRestore([...next.values()]);
+        const movesLabel = ordered.some((e, i) =>
+          affected.has(e.id) && !e.isDeleted && e.type === "text" && e.containerId && ordered[i - 1]?.id !== e.containerId
+        );
+        if (!movesLabel && ![...affected].some((id) => active.has(id))) {
+          const subset = ordered.filter((e) => affected.has(e.id));
           for (const el of this.restoreScene(subset)) next.set(el.id, el);
           repair = false;
         }
