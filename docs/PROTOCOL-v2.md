@@ -109,7 +109,10 @@ Any transaction may carry `ifRev`: if the board is no longer at that revision th
 
 For clients with no local history (Herdr). A session that asks for `server-undo` in `hello` gets it in
 `welcome.caps`; the engine (`src/sidecar/undo.ts`) then keeps an undo and a redo stack for it, keyed by board and
-`client.id`, so a reconnecting install keeps its stacks. They live in memory while the engine runs.
+`client.id`, so a reconnecting install keeps its stacks while the board is loaded.
+Stacks expire on engine restart or when an unsubscribed, idle board is unloaded after 15 minutes.
+After each successful subscription, use the returned `history` message to reset both buttons,
+including after a resume with no changes. Expiry leaves the committed scene intact.
 
 - Each `tx` from such a session pushes one step: its inverse, computed from the stored state before it applies
   (create ↔ delete, delete ↔ restore, a set back to the previous values of only the fields it named, a block back to

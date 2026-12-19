@@ -1,6 +1,6 @@
 // Per-client server undo (docs/PROTOCOL-v2.md "Server undo", docs/PLATFORM-PROPOSAL.md section 2.3). Herdr keeps no
 // local history, so for v2 clients with the `server-undo` cap the engine keeps an undo and a redo stack per board and
-// client id, in memory, while the engine runs.
+// client id, in memory, while the board stays loaded.
 //
 // Each step is the inverse of one transaction (or of consecutive transactions with the same `undoGroup`), computed
 // from the stored state before the transaction applies. Undo applies a step's inverse as a new transaction from that

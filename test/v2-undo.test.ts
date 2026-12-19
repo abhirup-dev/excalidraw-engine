@@ -245,7 +245,7 @@ test("undo publishes a delta to everyone, the requester included, then history t
   expect(afterTx.map((m) => m.type)).toEqual(["ack", "history"]);
   expect(afterTx[1]).toMatchObject({ board: "pub", canUndo: true, canRedo: false });
   await b.next((m) => m.type === "delta" && m.rev === ack.rev, "b delta");
-  expect(b.inbox.some((m) => m.type === "history")).toBe(false);
+  expect(b.inbox.filter((m) => m.type === "history")).toHaveLength(1); // subscription only
 
   const marks = [a, b, v].map((c) => c.inbox.length);
   const r = await step(a, "pub", "undo");
@@ -346,4 +346,25 @@ test("undo of a field removal puts the field back; redo removes it again", async
   expect(stored()?.customData).toEqual({ k: 1 });
   await reg.v2Undo(sub, "unset-undo", "redo");
   expect(stored()).not.toHaveProperty("customData");
+});
+
+test("same client receives authoritative empty history after idle eviction", async () => {
+  const id = "idle-history";
+  const a = await session(id);
+  await subscribe(a, id);
+  await tx(a, id, [create("keep")]);
+  a.ws.close();
+  await until(() => !boards.get(id).busy, "socket released");
+  expect(boards.unloadIdle(Date.now() + 16 * 60000)).toContain(id);
+  const b = await session(id);
+  try {
+    const snapshot = await subscribe(b, id);
+    expect(snapshot.elements.some((e) => e.id === "keep")).toBe(true);
+    await until(() => b.inbox.some((m) => m.type === "history"), "history after subscribe", 1000);
+    expect(b.inbox.find((m) => m.type === "history")).toMatchObject({ canUndo: false, canRedo: false });
+    expect((await step(b, id, "undo")).after.some((m) => m.type === "delta")).toBe(false);
+    expect(stored(id, "keep")?.isDeleted).toBe(false);
+  } finally {
+    b.ws.close();
+  }
 });
