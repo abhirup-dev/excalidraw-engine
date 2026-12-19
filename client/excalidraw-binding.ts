@@ -525,7 +525,33 @@ export class ExcalidrawBinding {
     }
     if (changed) {
       if (isolated.length !== 1) repair = true;
-      if (!repair && this.opts.restore) {
+      // Repair the union of old and new binding components. Include reverse links
+      // so a detached label or a deleted target still repairs its former peers.
+      if (repair && !full && isolated.length > 1 && this.opts.restore) {
+        const affected = new Set(isolated.map((e) => e.id));
+        const edges = new Map<string, Set<string>>();
+        function link(a: string, b: unknown) {
+          if (typeof b !== "string") return;
+          if (!edges.has(a)) edges.set(a, new Set());
+          if (!edges.has(b)) edges.set(b, new Set());
+          edges.get(a)!.add(b);
+          edges.get(b)!.add(a);
+        }
+        for (const e of [...current.values(), ...isolated]) {
+          link(e.id, e.containerId);
+          link(e.id, e.frameId);
+          link(e.id, (e.startBinding as { elementId?: string } | null)?.elementId);
+          link(e.id, (e.endBinding as { elementId?: string } | null)?.elementId);
+          for (const target of (e.boundElements as { id: string }[] | null) ?? []) link(e.id, target.id);
+        }
+        for (const id of affected) for (const other of edges.get(id) ?? []) affected.add(other);
+        if (![...affected].some((id) => active.has(id))) {
+          const subset = orderedForRestore([...next.values()].filter((e) => affected.has(e.id)));
+          for (const el of this.restoreScene(subset)) next.set(el.id, el);
+          repair = false;
+        }
+      }
+      if (!repair && isolated.length === 1 && this.opts.restore) {
         for (const el of this.opts.restore(isolated)) next.set(el.id, el);
       }
       const elements = orderedForRestore([...next.values()]);
