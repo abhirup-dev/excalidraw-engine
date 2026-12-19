@@ -7,7 +7,7 @@ import { randomId } from "../client/id";
 import { type Outbox, outboxKey } from "../client/outbox";
 import { IndexedDbStorage } from "../client/outbox-idb";
 import { MAX_PRESENCE_IDS } from "../src/protocol/v2";
-import { Session } from "../client/session";
+import { Session, type BoardState } from "../client/session";
 import { frameShot, interpolateCamera, type Shot } from "../src/canvas/camera";
 
 function identity(storage: Storage, key: string) {
@@ -101,7 +101,10 @@ export function connectBoard(
   const off = api.onChange(publish);
   async function start() {
     const id = identity(localStorage, "agentboards:install");
-    box = await storage.claim(outboxKey(url, board));
+    const endpoint=new URL("/v2/boards/"+encodeURIComponent(board)+"/snapshot",url);
+    endpoint.protocol=endpoint.protocol==="wss:"?"https:":"http:";
+    const [claimed,initial]=await Promise.all([storage.claim(outboxKey(url,board)),fetch(endpoint,{signal:AbortSignal.timeout(5000),cache:"no-store"}).then(async r=>r.ok?await r.json() as BoardState:undefined).catch(()=>undefined)]);
+    box=claimed;
     if (stopped) {
       await box.close();
       storage.close();
@@ -161,7 +164,7 @@ export function connectBoard(
       },
     });
     binding.attach(session);
-    session.start();
+    session.start(initial);
     stopRecovery=watchAbandoned({url,board,client:{id,kind:"web"},onWarning:notice,onRecovery:r=>notice("Board restored. Earlier edits saved at "+r.location)});
     discussion();
   }

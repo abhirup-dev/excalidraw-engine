@@ -194,8 +194,14 @@ export class Session {
     };
   }
 
-  start(): void {
+  start(initial?:BoardState): void {
     if (!this.stopped) return;
+    if(initial){
+      this.epoch=initial.epoch;
+      this.rev=initial.rev;
+      this.settle();
+      this.opts.onSnapshot?.(initial,{epochChanged:false});
+    }
     this.stopped = false;
     this.resyncs = 0;
     this.connect();

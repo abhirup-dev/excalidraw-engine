@@ -110,6 +110,33 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
             role: "owner",
             sessions: [...live.v2].map((s) => s.client),
           });
+        case "snapshot": {
+          const etag = 'W/"' + row.epoch + ":" + row.rev + '"';
+          const headers = new Headers({
+            "content-type": "application/json",
+            "cache-control": "private, no-cache",
+            vary: "Accept-Encoding",
+            etag,
+          });
+          if (
+            req.headers
+              .get("if-none-match")
+              ?.split(",")
+              .some((value) => value.trim() === etag || value.trim() === "*")
+          )
+            return new Response(null, { status: 304, headers });
+          const payload = JSON.stringify({ ...meta, ...live.agentState() });
+          if (
+            req.headers
+              .get("accept-encoding")
+              ?.split(",")
+              .some((token) => /^gzip(?:\s*;\s*q=(?:1(?:\.0*)?|0?\.\d*[1-9]\d*))?$/i.test(token.trim()))
+          ) {
+            headers.set("content-encoding", "gzip");
+            return new Response(Bun.gzipSync(payload), { headers });
+          }
+          return new Response(payload, { headers });
+        }
         case "export":
           return Response.json({ ...meta, ...live.agentState(undefined, q.get("portable") === "1") });
         case "get":
