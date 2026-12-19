@@ -203,3 +203,9 @@ strict restart mode (`test/e2e/smoke.test.ts`).
   step until releases are pinned.
 - CI: the GitHub workflow waits in `ci/` for a token with the `workflow` scope (see `ci/README.md`); run
   `bun run ci` locally meanwhile.
+
+Run `bun run test:chaos` for 1,000 seeded two-client scenarios, or `bun run test:chaos 20` for the push CI sample.
+Each scenario uses a separate board. One client queues edits offline while the other writes. The test checks both
+copies, kills the disposable daemon with SIGKILL every 20 boards and verifies every acknowledged create from a
+fresh connection. A final backup and restore exercises epoch recovery. The full CI job runs nightly once this
+workflow is on the default branch.

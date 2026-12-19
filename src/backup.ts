@@ -192,6 +192,8 @@ export async function restore(file: string, paths: Paths, now = new Date()): Pro
       renameSync(paths.boardsDir, previous.boardsDir);
     }
     mkdirSync(dirname(paths.boardsDir), { recursive: true });
+    // Store-only archives omit the empty legacy directory.
+    if (!manifest.boards.length) mkdirSync(join(dir, "boards"), { recursive: true });
     cpSync(join(dir, "boards"), paths.boardsDir, { recursive: true });
     if (manifest.linksDb) {
       if (existsSync(paths.linksDb)) {
