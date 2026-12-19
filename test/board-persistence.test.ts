@@ -200,8 +200,10 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
           .find(({ id, version }) => id === route.id && version === 15),
       "batched route edit",
     );
-    const { updated: _timestamp, ...movedFields } = moved;
+    // The clock rule (docs/PLATFORM-PROPOSAL.md 2.2): every change bumps version and picks a new nonce.
+    const { updated: _timestamp, versionNonce: _nonce, ...movedFields } = moved;
     expect(updated).toMatchObject(movedFields);
+    expect(updated.versionNonce).not.toBe(route.versionNonce);
     expect((await request(service.url, "/b/session/api/snapshots", "POST", { name: "before restart" })).status).toBe(
       200,
     );

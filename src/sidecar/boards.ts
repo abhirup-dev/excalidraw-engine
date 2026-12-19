@@ -1,14 +1,24 @@
-// Every board this sidecar owns: its elements (the board store), the converted scene the mods see, its undo
-// history, and the mod sockets subscribed to it. REST or a WebSocket can load a board on first use.
-// The SDK conversion is injected, so this is unit-tested without it.
+// Every board this sidecar owns: its raw elements (the v1 board model agents and mods edit), the canonical elements
+// derived from them (what the mods see), its undo history, and the mod sockets subscribed to it. REST or a WebSocket
+// can load a board on first use. The SDK step is injected, so this is unit-tested without it.
+//
+// Derivation is incremental: after a raw change only the changed elements and their dependents go through ingest
+// (src/core/ingest.ts), and the resulting ops commit as one transaction on the canonical store. There is no
+// whole-scene conversion and no scene diff; a patch is exactly what the transaction changed.
 
 import type { BoardInfo, Boards } from "../board/http.ts";
+import { withPaints } from "../board/paints.ts";
 import { cameraShot } from "../board/shot.ts";
 import { Board, type BoardChange, BoardError as CameraError } from "../board/store.ts";
 import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoard } from "../canvas/protocol.ts";
-import type { CanvasElement } from "../canvas/types.ts";
+import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
+import { ingest, type PrepareFn } from "../core/ingest.ts";
+import { openDatabase } from "../core/schema.ts";
+import { SqliteStore } from "../core/store.ts";
+import { applyTx, type Op } from "../core/tx.ts";
 import { logger } from "../log/log.mjs";
-import { diff, type RawElement } from "./diff.ts";
+import type { CanonicalElement } from "../protocol/index.ts";
+import type { RawElement } from "./diff.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
 import { Writer } from "./writer.ts";
 
@@ -26,17 +36,28 @@ export interface Viewer {
   send(data: string): void;
 }
 
-/** Raw board elements -> what the mod draws. */
-export type Convert = (raw: readonly RawElement[]) => Promise<CanvasElement[]>;
+/** The SDK step for a subset of raw elements: complete elements (generated labels included), any order. */
+export type Convert = PrepareFn;
+
+/** Adds presentation-only fields to an element on its way to a mod (e.g. Herdr's image cache key). */
+export type Decorate = (el: CanvasElement) => CanvasElement;
 
 type Log = (msg: string) => void;
+
+const byIndex = (a: CanonicalElement, b: CanonicalElement) =>
+  Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? ""));
 
 class Live {
   readonly store: Board;
   readonly viewers = new Set<Viewer>();
   readonly writer: Writer;
-  prepared = new Map<string, CanvasElement>();
+  /** The canonical elements (in memory until the persistent store is wired in). */
+  readonly canon = new SqliteStore(openDatabase(":memory:"));
+  /** Live canonical elements by id: what the mods see. */
+  readonly prepared = new Map<string, CanonicalElement>();
   rev = 0;
+  /** Raw elements as of the last successful derivation, by identity. */
+  private readonly seen = new Map<string, unknown>();
   private converting: Promise<void> | null = null;
   private dirty = false;
   private hasScene: boolean;
@@ -46,6 +67,7 @@ class Live {
     private readonly convert: Convert,
     private readonly log: Log,
     storage?: { saver: BoardSaver; state: SavedBoard | undefined },
+    private readonly decorate: Decorate = (el) => el,
   ) {
     const saver = storage?.saver;
     const extras = storage?.state?.extras ?? {};
@@ -80,7 +102,7 @@ class Live {
     );
   }
 
-  /** A restored board must finish its first conversion before a subscriber sees a scene. */
+  /** A restored board must finish its first derivation before a subscriber sees a scene. */
   ready(): Promise<boolean> | undefined {
     if (this.hasScene) return;
     return (this.converting ?? this.reconvert()).then(() => this.hasScene);
@@ -89,7 +111,7 @@ class Live {
   async camera(body: Record<string, unknown>) {
     if (!this.viewers.size) throw new CameraError("Open the board in a viewer first", 409);
     await this.converting;
-    const shot = cameraShot(body, this.prepared);
+    const shot = cameraShot(body, this.prepared as unknown as ReadonlyMap<string, CanvasElement>);
     this.broadcast(shot);
     return { success: true, subscribers: this.viewers.size, shot };
   }
@@ -99,18 +121,31 @@ class Live {
     for (const v of this.viewers) v.send(data);
   }
 
+  /** Canonical elements as a mod draws them: drawable types only, with paints (arrow strokes cut at labels). */
+  private forMods(elements: readonly CanonicalElement[]): CanvasElement[] {
+    const drawn = elements.filter(isCanvasElement) as unknown as CanvasElement[];
+    const labels = new Map<string, CanvasElement>();
+    for (const e of this.prepared.values())
+      if (e.type === "text" && typeof e.containerId === "string") labels.set(e.containerId, e as unknown as CanvasElement);
+    return drawn.map((e) => {
+      const label = (e.type === "arrow" || e.type === "line") && labels.get(e.id);
+      const [painted] = withPaints(label ? [e, label] : [e]);
+      return this.decorate(painted as CanvasElement);
+    });
+  }
+
   /** What a newly subscribed mod needs: status, the whole scene, the history buttons. */
   hello(v: Viewer): void {
     const send = (m: ServerMessage) => v.send(frame(this.id, m));
     send({ type: "status", upstream: "connected" });
-    send({ type: "scene", rev: this.rev, elements: [...this.prepared.values()] });
+    send({ type: "scene", rev: this.rev, elements: this.forMods([...this.prepared.values()].sort(byIndex)) });
     send({ type: "history", canUndo: this.writer.canUndo, canRedo: this.writer.canRedo });
   }
 
-  /** Converts raw -> prepared and broadcasts the difference. One conversion at a time; the latest state wins. */
+  /** Derives the raw changes and broadcasts what changed. One derivation at a time; the latest state wins. */
   reconvert(): Promise<void> {
     this.dirty = true;
-    // Finish the current turn's edit batch before taking the first conversion snapshot.
+    // Finish the current turn's edit batch before taking the first derivation snapshot.
     this.converting ??= new Promise<void>((resolve) => setImmediate(resolve))
       .then(() => this.loop())
       .finally(() => {
@@ -119,20 +154,63 @@ class Live {
     return this.converting;
   }
 
+  private commit(ops: Op[]): CanonicalElement[] {
+    const tx = (list: Op[]) =>
+      applyTx(this.canon, this.id, { id: crypto.randomUUID(), client: "v1", actor: { kind: "engine" }, ops: list }, {
+        create: true,
+      });
+    const all = tx(ops);
+    if (all.ok) {
+      this.rev = all.rev;
+      return [...all.elements];
+    }
+    // One bad element must not wedge the board: apply what is valid, log the rest.
+    this.log(`${this.id} derivation rejected (${all.message}); applying op by op`);
+    const changed = new Map<string, CanonicalElement>();
+    for (const op of ops) {
+      const one = tx([op]);
+      if (!one.ok) {
+        this.log(`${this.id} skipped ${op.op}: ${one.message}`);
+        continue;
+      }
+      this.rev = one.rev;
+      for (const e of one.elements) changed.set(e.id, e);
+    }
+    return [...changed.values()];
+  }
+
   private async loop(): Promise<void> {
     while (this.dirty) {
       this.dirty = false;
       const t0 = performance.now();
-      try {
-        const next = await this.convert([...this.store.elements.values()]);
+      const raw = new Map(this.store.elements);
+      const changed = [...raw].flatMap(([id, el]) => (this.seen.get(id) === el ? [] : [id]));
+      const removed = [...this.seen.keys()].filter((id) => !raw.has(id));
+      if (!changed.length && !removed.length) {
         this.hasScene = true;
-        const patch = diff(this.prepared, next);
-        this.prepared = new Map(next.map((e) => [e.id, e]));
-        if (!patch.upsert.length && !patch.remove.length) continue;
-        this.rev++;
-        this.broadcast({ type: "patch", rev: this.rev, upsert: patch.upsert, remove: patch.remove });
+        continue;
+      }
+      try {
+        const { ops, prepared } = await ingest(
+          { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: this.prepared },
+          this.convert,
+        );
+        const elements = ops.length ? this.commit(ops) : [];
+        for (const id of changed) this.seen.set(id, raw.get(id));
+        for (const id of removed) this.seen.delete(id);
+        this.hasScene = true;
+        for (const e of elements) {
+          if (e.isDeleted) this.prepared.delete(e.id);
+          else this.prepared.set(e.id, e);
+        }
+        if (!elements.length) continue;
+        const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
+        const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
+        this.broadcast({ type: "patch", rev: this.rev, upsert: this.forMods(live.sort(byIndex)), remove });
         const ms = (performance.now() - t0).toFixed(1);
-        this.log(`${this.id} rev ${this.rev}: ${patch.upsert.length} up, ${patch.remove.length} removed (${ms} ms)`);
+        this.log(
+          `${this.id} rev ${this.rev}: ${live.length} up, ${remove.length} removed, ${prepared} prepared (${ms} ms)`,
+        );
       } catch (e) {
         this.log(`${this.id} conversion failed: ${String(e)}`);
       }
@@ -149,6 +227,7 @@ export class Registry implements Boards {
     private readonly log: Log = () => {},
     private readonly relay?: Remote,
     private readonly saver?: BoardSaver,
+    private readonly decorate?: Decorate,
   ) {}
 
   get(id: string): Live {
@@ -156,7 +235,7 @@ export class Registry implements Boards {
     if (!b) {
       if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
       const state = this.saver?.load(id);
-      b = new Live(id, this.convert, this.log, this.saver ? { saver: this.saver, state } : undefined);
+      b = new Live(id, this.convert, this.log, this.saver ? { saver: this.saver, state } : undefined, this.decorate);
       this.live.set(id, b);
       this.log(`board ${id} ${state ? "restored" : "created"}`);
     }
