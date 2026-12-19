@@ -11,11 +11,11 @@ import {
   isBoardId,
   SHORTHAND_FIELDS,
 } from "../protocol/index.ts";
-import type { BlobStore } from "../core/blobs.ts";
+import { BlobError, type BlobStore } from "../core/blobs.ts";
 import { ingest, type PrepareFn, type Raw } from "../core/ingest.ts";
-import { detachMedia } from "../core/media.ts";
+import { detachMedia, withoutAgentFile } from "../core/media.ts";
 import type { Store } from "../core/store.ts";
-import { type Actor, applyTx, MAX_OPS, type Op } from "../core/tx.ts";
+import { type Actor, applyChunked, type Op } from "../core/tx.ts";
 
 /** A board as the v1 engine saved it (`SavedBoard` from src/sidecar/save.ts, without depending on the sidecar). */
 export interface LegacyBoard extends BoardState {
@@ -34,6 +34,8 @@ export interface LegacyImport {
   readonly snapshots: number;
   /** Image files the board references in the blob store. */
   readonly files: number;
+  /** Image files whose inline data the blob store refused (corrupt, too big): imported without their bytes. */
+  readonly dropped: readonly string[];
   readonly status: ImportStatus;
   /** Store revision after the import. */
   readonly rev: number;
@@ -122,21 +124,26 @@ const createdAtOf = (snap: Snapshot, fallback: number): number => {
   return Number.isFinite(t) ? t : fallback;
 };
 
-const fileCount = (blobs: BlobStore, board: string, elements: readonly CanonicalElement[]): number =>
-  new Set(
-    elements.flatMap((e) => {
-      const id = (e as Media).fileId;
-      return e.type === "image" && typeof id === "string" && blobs.file(board, id) ? [id] : [];
-    }),
-  ).size;
+const fileCount = (blobs: BlobStore | undefined, board: string, elements: readonly CanonicalElement[]): number =>
+  !blobs
+    ? 0
+    : new Set(
+        elements.flatMap((e) => {
+          const id = (e as Media).fileId;
+          return e.type === "image" && typeof id === "string" && blobs.file(board, id) ? [id] : [];
+        }),
+      ).size;
 
 /**
- * Imports one saved v1 board into the store. All element, block and snapshot writes for the board happen inside
- * ONE `store.atomic`, chunked into transactions of at most MAX_OPS ops (actor `{kind: "import"}`, client "import"),
- * so a failure leaves the store as it was. A board that already has live elements is `skipped` unless `replace`.
+ * Imports one saved v1 board into the store: the one way legacy data goes in (`excalidraw import` and the engine's
+ * first open of a board only the legacy folder has). All element, block and snapshot writes for the board happen
+ * inside ONE `store.atomic`, chunked into transactions of at most MAX_OPS ops (applyChunked; actor
+ * `{kind: "import"}`, client "import"), so a failure leaves the store as it was. A board that already has live
+ * elements is `skipped` unless `replace`. Images move into `blobs`; one whose data the blob store refuses is imported
+ * without it and listed in `dropped` (verifyImport then reports the missing file). Without `blobs` images stay inline.
  */
 export async function importSavedBoard(
-  target: { readonly store: Store; readonly blobs: BlobStore },
+  target: { readonly store: Store; readonly blobs?: BlobStore | undefined },
   board: string,
   saved: LegacyBoard,
   prepare: PrepareFn,
@@ -145,6 +152,17 @@ export async function importSavedBoard(
   if (!isBoardId(board)) throw new Error(`Invalid board id ${JSON.stringify(board)}`);
   const { store, blobs } = target;
   const now = opts.now ?? Date.now;
+  const dropped = new Set<string>();
+  const detach = (e: CanonicalElement, files: Record<string, unknown>): CanonicalElement => {
+    if (!blobs) return e;
+    try {
+      return detachMedia(e, blobs, board, { files });
+    } catch (error) {
+      if (!(error instanceof BlobError)) throw error;
+      dropped.add(String((e as Media).fileId));
+      return withoutAgentFile(e);
+    }
+  };
   const summary = (status: ImportStatus): LegacyImport => {
     const live = store.elements(board).map((s) => s.element);
     return {
@@ -154,6 +172,7 @@ export async function importSavedBoard(
       blocks: store.blocks(board).length,
       snapshots: store.snapshots(board).length,
       files: fileCount(blobs, board, live),
+      dropped: [...dropped],
       status,
       rev: store.board(board)?.rev ?? 0,
     };
@@ -180,17 +199,10 @@ export async function importSavedBoard(
     if (live.length && !opts.replace) throw new Error(`Board ${board} gained elements during the import`);
     const ops: Op[] = [];
     if (live.length) ops.push({ op: "delete", ids: live });
-    for (const e of elements) ops.push({ op: "create", element: detachMedia(e, blobs, board, { files }) });
+    for (const e of elements) ops.push({ op: "create", element: detach(e, files) });
     for (const block of saved.blocks) ops.push({ op: "block.put", block });
-    for (let i = 0, n = 0; i < ops.length; i += MAX_OPS, n++) {
-      const out = applyTx(
-        store,
-        board,
-        { id: `${random}-${n}`, client: CLIENT, actor: ACTOR, ops: ops.slice(i, i + MAX_OPS) },
-        { now },
-      );
-      if (!out.ok) throw new Error(`Import of ${board} refused (${out.code}): ${out.message}`);
-    }
+    const { nack } = applyChunked(store, board, { id: random, client: CLIENT, actor: ACTOR }, ops, { now });
+    if (nack) throw new Error(`Import of ${board} refused (${nack.code}): ${nack.message}`);
     const rev = store.board(board)?.rev ?? 0;
     for (const { snap, elements: content } of snapshots) {
       const snapFiles = filesOf(snap.elements, saved.extras?.files);
@@ -198,12 +210,38 @@ export async function importSavedBoard(
         name: snap.name,
         rev,
         createdAt: createdAtOf(snap, at),
-        elements: content.map((e) => detachMedia(e, blobs, board, { files: snapFiles })),
+        elements: content.map((e) => detach(e, snapFiles)),
         blocks: (snap.blocks ?? []) as DiagramBlock[],
       });
     }
   });
   return summary(existing.length ? "replaced" : "imported");
+}
+
+const GEOMETRY = ["x", "y", "width", "height"] as const;
+
+/**
+ * Where the stored elements differ from the expectation in content, not just count: ids missing or extra, another
+ * type, or geometry off by more than half a unit. At most 20 lines, then a count of the rest.
+ */
+function contentProblems(want: readonly Partial<CanonicalElement>[], live: readonly CanonicalElement[]): string[] {
+  const stored = new Map(live.map((e) => [e.id, e]));
+  const wanted = new Set(want.map((e) => e.id));
+  const out: string[] = [];
+  for (const w of want) {
+    const e = typeof w.id === "string" ? stored.get(w.id) : undefined;
+    if (!e) out.push(`${w.id}: missing from the store`);
+    else if (e.type !== w.type) out.push(`${w.id}: type ${e.type}, expected ${w.type}`);
+    else
+      for (const k of GEOMETRY) {
+        const a = e[k];
+        const b = w[k];
+        if (typeof b === "number" && (typeof a !== "number" || Math.abs(a - b) > 0.5))
+          out.push(`${w.id}: ${k} ${a}, expected ${b}`);
+      }
+  }
+  for (const e of live) if (!wanted.has(e.id)) out.push(`${e.id}: in the store but not expected`);
+  return out.length > 20 ? [...out.slice(0, 20), `…and ${out.length - 20} more content differences`] : out;
 }
 
 export interface CountCheck {
@@ -231,9 +269,10 @@ export async function verifyImport(
   blobs?: BlobStore,
 ): Promise<CountCheck> {
   const prepared = saved.elements.length
-    ? ((await prepare(saved.elements as readonly Raw[])) as readonly { isDeleted?: unknown }[])
+    ? ((await prepare(saved.elements as readonly Raw[])) as readonly Partial<CanonicalElement>[])
     : [];
-  const expected = prepared.filter((e) => e.isDeleted !== true).length;
+  const want = prepared.filter((e) => e.isDeleted !== true);
+  const expected = want.length;
   const live = store.elements(board).map((s) => s.element);
   const problems: string[] = [];
   const check = (where: string, e: CanonicalElement) => {
@@ -243,6 +282,7 @@ export async function verifyImport(
       problems.push(`${where}${e.id}: image file ${fileId} is not in the blob store`);
   };
   for (const e of live) check("", e);
+  problems.push(...contentProblems(want, live));
   for (const snap of store.snapshots(board)) for (const e of snap.elements) check(`snapshot ${snap.name}: `, e);
   if (live.length !== expected) problems.unshift(`expected ${expected} live elements, store has ${live.length}`);
   return { board, expected, imported: live.length, problems, ok: problems.length === 0 };

@@ -4,6 +4,11 @@
 SQLite store (`<store_dir>/boards.db`, images in `<store_dir>/blobs/`). Design: `docs/PLATFORM-PROPOSAL.md`
 section 2.4, "Migration from today". Code: `src/legacy/convert.ts` (per board), `src/legacy-import.ts` (the command).
 
+There is one import path. The running engine uses the same per-board import (`importSavedBoard`) when it first opens
+a board that only the legacy folder has, then loads that board from the store; the import commits atomically or
+not at all, and a failed one is logged and tried again on the next open (writes to the board are refused until
+then).
+
 ## Usage
 
 ```sh
@@ -22,12 +27,13 @@ What it does per board:
    becomes canonical elements (`label` → a bound `<id>-label` text, `start`/`end` → arrow bindings, `boundElements`
    recomputed, z-order kept).
 3. Moves inline images (`customData.agentFile` or the scene's `files`) into content-addressed blobs. No stored
-   element keeps `customData.agentFile`.
+   element keeps `customData.agentFile`. An image whose data the blob store refuses (corrupt, over 16 MiB) is
+   imported without its bytes and listed as `dropped`; verification then reports its missing file.
 4. Commits the elements and `block.put` ops in transactions of at most 2000 ops (actor `{kind: "import"}`, client
    `import`), and stores each snapshot (converted the same way, its original `createdAt` kept, `rev` = the board's
    revision after the import). All of a board's writes happen in ONE SQLite transaction: a failure leaves nothing.
-5. Verifies: the live element count must equal what a whole-scene SDK conversion of the raw elements gives (what
-   the v1 viewer showed), every stored element (live and in snapshots) must be canonical with no shorthand and no
+5. Verifies against a whole-scene SDK conversion of the raw elements (what the v1 viewer showed): the same live
+   element count, the same ids and types, and geometry (`x`, `y`, `width`, `height`) within half a unit; every stored element (live and in snapshots) must be canonical with no shorthand and no
    inline image, and every image's file must be in the blob store.
 
 Output: a table (`board raw expected imported blocks snapshots files status`) and a summary. `raw` is the number of

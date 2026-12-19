@@ -1,4 +1,4 @@
-// Loads a .excalidraw scene of canonical elements into the store as one transaction (docs/PLATFORM-PROPOSAL.md
+// Loads a .excalidraw scene of canonical elements into the store atomically (docs/PLATFORM-PROPOSAL.md
 // section 2.4: `board import` is the only way in). Canonical only: shorthand (`label`, `start`, `end`) and other
 // non-canonical elements are refused, not converted. The legacy importer (shorthand conversion, herdrDraw blocks,
 // snapshots) builds on this.
@@ -6,7 +6,7 @@ import { type CanonicalElement, elementProblems, isBoardId } from "../protocol/i
 import type { BlobStore } from "./blobs.ts";
 import { detachMedia } from "./media.ts";
 import type { Store } from "./store.ts";
-import { type Ack, applyTx, type Op, type TxOptions } from "./tx.ts";
+import { type Ack, applyChunked, type Op, type TxOptions } from "./tx.ts";
 
 /** Why an import was refused. Nothing was written. */
 export class ImportError extends Error {
@@ -53,8 +53,8 @@ function readScene(scene: unknown): { live: CanonicalElement[]; files: unknown }
 }
 
 /**
- * Writes `scene.elements` to `board` in ONE transaction of `create` ops (actor `{kind: "import"}`), creating the
- * board if needed. Images move into the blob store (inline `customData.agentFile` or the scene's `files`).
+ * Writes `scene.elements` to `board` as `create` ops (actor `{kind: "import"}`) in one store transaction, chunked
+ * into store transactions of at most MAX_OPS ops (applyChunked), creating the board if needed. Returns their acks. Images move into the blob store (inline `customData.agentFile` or the scene's `files`).
  * Elements with `isDeleted: true` are skipped. Everything is validated first; any problem throws ImportError and
  * leaves the store as it was (image bytes already copied into the blob dir are left for blob gc).
  * `herdrDraw.blocks` are not imported yet.
@@ -65,7 +65,7 @@ export function importScene(
   board: string,
   scene: unknown,
   opts: ImportOptions = {},
-): Ack {
+): Ack[] {
   if (!isBoardId(board)) throw new ImportError(`Invalid board id ${JSON.stringify(board)}`);
   const { live, files } = readScene(scene);
   const now = opts.now ?? Date.now;
@@ -82,13 +82,11 @@ export function importScene(
     if (existing.length) ops.unshift({ op: "delete", ids: existing });
     if (!ops.length) throw new ImportError("Nothing to import: the scene has no live elements");
     const id = `import-${crypto.randomUUID()}`;
-    const out = applyTx(
-      store,
-      board,
-      { id, client: "import", actor, ops },
-      { now, ...(opts.random ? { random: opts.random } : {}) },
-    );
-    if (!out.ok) throw new ImportError(`Import refused (${out.code}): ${out.message}`);
-    return out;
+    const { acks, nack } = applyChunked(store, board, { id, client: "import", actor }, ops, {
+      now,
+      ...(opts.random ? { random: opts.random } : {}),
+    });
+    if (nack) throw new ImportError(`Import refused (${nack.code}): ${nack.message}`);
+    return acks;
   });
 }

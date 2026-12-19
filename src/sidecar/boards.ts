@@ -14,8 +14,8 @@
 //
 // Persistence is the store: a board it holds loads from its canonical elements, blocks and snapshots (the raw model
 // starts as those complete elements; shorthand is gone once ingested), with its revision. A board only the legacy
-// boards folder has (src/sidecar/save.ts) loads from that file, which is never written; its first derivation commits
-// it to the store. Images live in the blob store: commits detach them, the v1 wire gets them inline again.
+// boards folder has (src/sidecar/save.ts; that file is never written) is imported on first open by importSavedBoard
+// (src/legacy/convert.ts, the same atomic import as `excalidraw import`) and then loads from the store. Images live in the blob store: commits detach them, the v1 wire gets them inline again.
 
 import type { BoardInfo, Boards } from "../board/http.ts";
 import { PaintCache } from "../board/paint-cache.ts";
@@ -33,11 +33,11 @@ import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { resumable } from "../core/gc.ts";
-import { convertRawElements } from "../legacy/convert.ts";
 import { attachMedia, detachMedia } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
-import { type Ack, applyTx, type Op } from "../core/tx.ts";
+import { type Ack, applyChunked, applyTx, type Op } from "../core/tx.ts";
+import { importSavedBoard } from "../legacy/convert.ts";
 import { logger } from "../log/log.mjs";
 import {
   type Author,
@@ -89,8 +89,6 @@ export interface V2Sub {
 
 const serverUndo = (sub: V2Sub) => sub.caps?.includes("server-undo") ?? false;
 
-/** A legacy board's first commit. */
-const IMPORT: Author = { client: "engine", actor: { kind: "import" } };
 const MOD: Author = { client: "v1-mod", actor: { kind: "human" } };
 
 /** The SDK step for a subset of raw elements: complete elements (generated labels included), any order. */
@@ -130,8 +128,6 @@ class Live {
   private readonly seen = new Map<string, unknown>();
   private readonly seenBlocks = new Map<string, unknown>();
   private readonly seenSnapshots = new Map<string, unknown>();
-  /** Snapshots from a legacy file, converted to canonical elements by the first derivation. */
-  private legacySnapshots: Snapshot[] = [];
   /** Every change of this board runs here, one at a time: v1 writes (change, derive, commit), v2 transactions. */
   private queue: Promise<unknown> = Promise.resolve();
   /** True while a v1 write's job runs: the only time the raw model may change. */
@@ -146,28 +142,26 @@ class Live {
     private readonly convert: Convert,
     private readonly log: Log,
     private readonly core: Core,
-    legacy: SavedBoard | undefined,
+    /** The legacy file of a board the store does not have yet, until importLegacy brings it in. */
+    private legacy: SavedBoard | undefined,
     private readonly decorate: Decorate = (el) => el,
   ) {
     this.canon = core.store;
     this.blobs = core.blobs;
     this.undo = new BoardUndo(this.canon, id);
     const row = this.canon.board(id);
-    let state: BoardState | undefined = legacy;
-    if (row) state = this.stored();
     this.store = new Board(
       () => {},
       () => {},
-      state,
+      row ? this.stored() : undefined,
       () => this.writing,
     );
     // What the store already holds needs no derivation.
-    if (row) this.markSeen();
-    else {
-      this.legacySnapshots = [...this.store.snapshots.values()];
-      for (const [name, snap] of this.store.snapshots) this.seenSnapshots.set(name, snap);
+    if (row) {
+      this.markSeen();
+      this.legacy = undefined;
     }
-    this.hasScene = !!row || this.store.elements.size === 0;
+    this.hasScene = !this.legacy;
     const s = this.store;
     this.writer = new Writer(
       {
@@ -309,6 +303,8 @@ class Live {
   write<T>(job: (b: Board) => T | Promise<T>, who: Author): Promise<T> {
     return this.run(async () => {
       if (!this.hasScene) await this.importLegacy();
+      if (!this.hasScene)
+        throw new BoardError(`Board ${this.id}: its saved file could not be imported (see the engine log)`, 409);
       const saved = this.store.save();
       this.writing = true;
       try {
@@ -325,16 +321,27 @@ class Live {
     });
   }
 
-  /** A board only the legacy folder has: its first derivation commits it (elements the store rejects are logged). */
+  /**
+   * A board only the legacy folder has: imported whole (elements, blocks, snapshots) by importSavedBoard, atomically,
+   * then loaded from the store like any stored board. A failed import commits nothing and is tried again on the
+   * next open or write.
+   */
   private async importLegacy(): Promise<void> {
-    if (this.hasScene) return;
+    const legacy = this.legacy;
+    if (this.hasScene || !legacy) return;
     try {
-      await this.derive(IMPORT, true);
-      this.hasScene = true;
-      await this.importSnapshots();
+      const out = await importSavedBoard({ store: this.canon, blobs: this.blobs }, this.id, legacy, this.convert);
+      const dropped = out.dropped.length ? `; images without data: ${out.dropped.join(", ")}` : "";
+      this.log(`${this.id} imported from the legacy boards folder: ${out.elements} elements, rev ${out.rev}${dropped}`);
     } catch (e) {
-      this.log(`${this.id} conversion failed: ${String(e)}`);
+      this.log(`${this.id} legacy import failed, nothing committed: ${String(e)}`);
+      return;
     }
+    this.legacy = undefined;
+    this.store.load(this.stored());
+    this.markSeen();
+    this.hasScene = true;
+    this.core.mirror?.changed(this.id);
   }
 
   async camera(body: Record<string, unknown>) {
@@ -410,42 +417,20 @@ class Live {
   }
 
   /**
-   * Commits derived ops as `who`, all or nothing: chunks of at most MAX_OPS in one SQLite transaction, and a rejected
-   * chunk throws (nothing commits). `lenient` (a legacy import, no caller to tell) applies what it can op by op and
-   * logs the rest. Each transaction is published once the SQLite transaction is done.
+   * Commits derived ops as `who`, all or nothing: chunks of at most MAX_OPS in one SQLite transaction (applyChunked),
+   * and a rejected chunk throws (nothing commits). Each transaction is published once the SQLite transaction is done.
    */
-  private commit(input: Op[], who: Author, lenient = false): Ack[] {
-    const tx = (ops: Op[]) =>
-      applyTx(
-        this.canon,
-        this.id,
-        { id: crypto.randomUUID(), client: who.client, actor: who.actor, ops },
-        { create: true },
-      );
+  private commit(input: Op[], who: Author): Ack[] {
     // Blob references need the board row, so it exists before images are detached (all in one SQLite transaction).
-    const acks = this.canon.atomic(() => {
+    return this.canon.atomic(() => {
       if (this.blobs && !this.canon.board(this.id)) this.canon.createBoard(this.id, { now: Date.now() });
       const ops = input.map((op) => this.detach(op));
-      const out: Ack[] = [];
-      for (let i = 0; i < ops.length; i += MAX_OPS) {
-        const chunk = ops.slice(i, i + MAX_OPS);
-        const all = tx(chunk);
-        if (all.ok) {
-          out.push(all);
-          continue;
-        }
-        if (!lenient)
-          throw new BoardError(`Change not committed: ${all.message}`, all.code === "precondition_failed" ? 409 : 400);
-        this.log(`${this.id} import rejected (${all.message}); applying op by op`);
-        for (const op of chunk) {
-          const one = tx([op]);
-          if (one.ok) out.push(one);
-          else this.log(`${this.id} skipped ${op.op}: ${one.message}`);
-        }
-      }
-      return out;
+      const tx = { id: crypto.randomUUID(), client: who.client, actor: who.actor };
+      const { acks, nack } = applyChunked(this.canon, this.id, tx, ops, { create: true });
+      if (nack)
+        throw new BoardError(`Change not committed: ${nack.message}`, nack.code === "precondition_failed" ? 409 : 400);
+      return acks;
     });
-    return acks;
   }
 
   /**
@@ -675,7 +660,7 @@ class Live {
    * `who`; then the raw model shows the store's state for everything touched. Throws (nothing committed, nothing
    * marked handled) when conversion or the commit fails.
    */
-  private async derive(who: Author, lenient = false): Promise<void> {
+  private async derive(who: Author): Promise<void> {
     const t0 = performance.now();
     const raw = new Map(this.store.elements);
     const changed = [...raw].flatMap(([id, el]) => (this.seen.get(id) === el ? [] : [id]));
@@ -700,7 +685,7 @@ class Live {
       ...dropBlocks.map((id): Op => ({ op: "block.delete", id })),
       ...saveSnapshots.map((name): Op => ({ op: "snapshot.save", name })),
     );
-    const acks = ops.length ? this.commit(ops, who, lenient) : [];
+    const acks = ops.length ? this.commit(ops, who) : [];
 
     // Each transaction is published even if another's publishing failed; a rebuilt raw model needs no marking.
     let rebuilt = false;
@@ -725,33 +710,6 @@ class Live {
     const ms = (performance.now() - t0).toFixed(1);
     const up = elements.filter((e) => !e.isDeleted).length;
     this.log(`${this.id} rev ${this.rev}: ${up} up, ${elements.length - up} removed, ${prepared} prepared (${ms} ms)`);
-  }
-
-  /** A legacy file's snapshots, once its scene is committed: their raw elements become canonical ones. */
-  private async importSnapshots(): Promise<void> {
-    const pending = this.legacySnapshots;
-    if (!pending.length) return;
-    this.legacySnapshots = [];
-    const now = Date.now();
-    for (const snap of pending) {
-      try {
-        if (!this.canon.board(this.id)) this.canon.createBoard(this.id, { now });
-        const elements = await convertRawElements(snap.elements, this.convert, {
-          ...(this.blobs ? { blobs: this.blobs, board: this.id } : {}),
-          now,
-        });
-        const createdAt = Date.parse(snap.createdAt);
-        this.canon.putSnapshot(this.id, {
-          name: snap.name,
-          rev: this.rev,
-          createdAt: Number.isFinite(createdAt) ? createdAt : now,
-          elements,
-          blocks: [...(snap.blocks ?? [])],
-        });
-      } catch (e) {
-        this.log(`${this.id} snapshot "${snap.name}" not imported: ${String(e)}`);
-      }
-    }
   }
 }
 
@@ -783,7 +741,7 @@ export class Registry implements Boards {
       const legacy = stored ? undefined : this.saver?.load(id);
       b = new Live(id, this.convert, this.log, this.core, legacy, this.decorate);
       this.live.set(id, b);
-      this.log(`board ${id} ${stored ? "restored" : legacy ? "imported from the legacy boards folder" : "created"}`);
+      this.log(`board ${id} ${stored ? "restored" : legacy ? "found in the legacy boards folder" : "created"}`);
     }
     return b;
   }
@@ -799,6 +757,11 @@ export class Registry implements Boards {
 
   board(id: string): Board {
     return this.get(id).store;
+  }
+
+  /** Resolves once the board is open: a board only the legacy folder has is imported first (see Live.ready). */
+  async open(id: string): Promise<boolean> {
+    return (await this.get(id).ready()) ?? true;
   }
 
   /** A v1 change of the board model, committed as `who` before it resolves (rejects with the commit's error). */

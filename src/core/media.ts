@@ -45,7 +45,7 @@ export const encodeDataURL = (bytes: Uint8Array, mime: string): string =>
   `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
 
 /** The element without `customData.agentFile` (customData dropped when nothing else was in it). */
-function withoutAgentFile<T extends object>(el: T): T {
+export function withoutAgentFile<T extends object>(el: T): T {
   const custom = (el as Media).customData;
   if (!custom || !Object.hasOwn(custom, "agentFile")) return el;
   const { agentFile: _file, ...rest } = custom;
