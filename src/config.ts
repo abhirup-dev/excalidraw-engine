@@ -13,6 +13,7 @@
 //   gateway_port = 9443                  # legacy share gateway               env AGENT_BOARDS_GATEWAY_PORT
 //   gateway_origin = "https://host:9443" # legacy share-link origin           env AGENT_BOARDS_ORIGIN
 //   store_dir = "~/.local/state/agent-boards"  # boards.db + blobs/ (the store)  env AGENT_BOARDS_STORE_DIR
+//   export_dir = "~/boards-mirror"     # optional one-way .excalidraw mirror   env AGENT_BOARDS_EXPORT_DIR
 //   viewer_dir = "<repo>/mobile/dist"    # built web viewer served at /b/<board>  env AGENT_BOARDS_VIEWER_DIR
 //   links_db = "~/.local/state/agent-boards-mobile/links.sqlite"  # legacy links + comments  env AGENT_BOARDS_LINKS_DB
 import { readFileSync } from "node:fs";
@@ -36,6 +37,8 @@ export interface Config {
   readonly linksDb: string;
   /** The canonical store: boards.db and blobs/. */
   readonly storeDir: string;
+  /** Where the export mirror writes <board>.excalidraw after commits; null (the default) turns it off. */
+  readonly exportDir: string | null;
   /** The built web viewer (mobile/dist). */
   readonly viewerDir: string;
   /** The config file that was read, or null when none exists. */
@@ -56,6 +59,7 @@ const KEYS = new Set([
   "links_db",
   "viewer_dir",
   "store_dir",
+  "export_dir",
 ]);
 
 export const configPath = (env: Env = process.env): string =>
@@ -136,6 +140,7 @@ export function loadConfig(env: Env = process.env): Config {
     storeDir:
       str("AGENT_BOARDS_STORE_DIR", "store_dir") ??
       join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "agent-boards"),
+    exportDir: str("AGENT_BOARDS_EXPORT_DIR", "export_dir") ?? null,
     viewerDir: str("AGENT_BOARDS_VIEWER_DIR", "viewer_dir") ?? join(import.meta.dir, "../mobile/dist"),
     file: raw ? path : null,
   };
