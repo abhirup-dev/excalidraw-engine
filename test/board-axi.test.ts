@@ -267,3 +267,27 @@ test("both CLI grammars edit the same elements through shared operations", async
   expect((await modern("delete", "r")).code).toBe(0);
   expect(engine.boards.get("mixed").store.list()).toHaveLength(0);
 }, 20000);
+
+test("the live skill leads a fresh CLI session from compact graph to one scoped detail", async () => {
+  const skill = await Bun.file("skills/excalidraw-live/SKILL.md").text();
+  const steps = skill.split("## Edit and verify")[1]!;
+  expect(steps.match(/\x60(board describe[^\x60]*)\x60/)?.[1]).toBe("board describe");
+  expect(steps).toContain("board get ID --full");
+  const scope = ["--board", "discovery", "--target", origin];
+  expect((await run(["create", ...scope])).code).toBe(0);
+  expect(
+    (
+      await run([
+        "add",
+        JSON.stringify({ id: "first", type: "rectangle", x: 1, y: 2, width: 80, height: 40 }),
+        ...scope,
+      ])
+    ).code,
+  ).toBe(0);
+  const graph = await run(["describe", ...scope]);
+  expect(graph.text).toContain("first");
+  expect(graph.text).not.toContain("versionNonce");
+  const detail = await run(["get", "first", "--full", ...scope]);
+  expect(detail.code).toBe(0);
+  expect(detail.text).toContain("versionNonce");
+});
