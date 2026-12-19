@@ -1,3 +1,4 @@
+import { settings } from "../../../../config.ts";
 import { prepareScene, renderSvgWithExcalidraw } from './excalidraw-node/index.js';
 import { svgToPng } from './png.js';
 import { collectFontEntriesFromSvg, fontFaceCss, fontFilesFor, needsSystemFonts, rewriteFontFamilies, substitutedFamilies } from './fonts.js';
@@ -12,7 +13,7 @@ export const MAX_SCALE = 4;
 export const DEFAULT_PADDING = 10;
 export const DEFAULT_MAX_DIMENSION = 8192;
 export function maxDimension() {
-    const raw = Number(process.env.EXCALIDRAW_RENDER_MAX_DIM);
+    const raw = settings.renderMaxDim;
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_DIMENSION;
 }
 export function validateRenderOptions(options) {

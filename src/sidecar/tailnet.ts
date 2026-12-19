@@ -5,9 +5,9 @@ import { spawnSync } from "node:child_process";
 export interface Tailnet {
   /** Tailscale IPv4, e.g. 100.66.99.67. */
   readonly ip: string;
-  /** MagicDNS name without the trailing dot, e.g. omarchy.tail5d69e.ts.net (null without MagicDNS). */
+  /** MagicDNS name without the trailing dot, e.g. host.example.ts.net (null without MagicDNS). */
   readonly dnsName: string | null;
-  /** Short machine name, e.g. omarchy. */
+  /** Short machine name, e.g. host. */
   readonly hostName: string | null;
 }
 

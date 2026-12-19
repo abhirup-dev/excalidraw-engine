@@ -2,7 +2,7 @@
 // the excalidraw skill uses, against one board's REST URL. Results are JSON on stdout (except `describe`, and raw
 // content without --out); diagnostics on stderr. Exit codes: 0 ok, 1 error, 2 usage, 3 board unreachable.
 //   await run(["add", "-"], { url: "http://127.0.0.1:3077/b/t72", ensure })   -> exit code
-import { loadConfig } from "../config.ts";
+import { runtimeConfig, settings } from "../config.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -590,6 +590,6 @@ export async function run(argv: string[], opts: CliOptions): Promise<number> {
 
 if (import.meta.main) {
   // Same convention as the upstream CLI: the board URL comes from EXPRESS_SERVER_URL.
-  const url = process.env.EXPRESS_SERVER_URL ?? `http://127.0.0.1:${loadConfig().port}/b/default`;
+  const url = settings.legacyUrl ?? `http://127.0.0.1:${runtimeConfig().port}/b/default`;
   process.exitCode = await run(process.argv.slice(2), { url });
 }

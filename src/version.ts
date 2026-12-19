@@ -1,5 +1,6 @@
 // Build identity of this engine: package version, git commit and process start time. Reported by /health and
 // `excalidraw canvas status` so every client can tell which engine build it talks to.
+import { settings } from "./config.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -14,8 +15,8 @@ function packageVersion(): string {
 }
 
 /** Short commit sha of the checkout the engine runs from; `AGENT_BOARDS_GIT` overrides (release installs). */
-function gitSha(env = process.env): string {
-  if (env.AGENT_BOARDS_GIT) return env.AGENT_BOARDS_GIT;
+function gitSha(): string {
+  if (settings.git) return settings.git;
   try {
     return readFileSync(join(root, "REVISION"), "utf8").trim();
   } catch {

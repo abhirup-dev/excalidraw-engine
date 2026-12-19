@@ -109,3 +109,41 @@ test("hostnames and ports are not hard-coded outside the defaults", () => {
   }
   expect(offenders).toEqual([]);
 });
+
+test("only config reads the engine environment, including rendering code", () => {
+  const root = join(import.meta.dir, "..");
+  const offenders = [];
+  for (const file of new Bun.Glob("{src,cli}/**/*.{ts,tsx,mjs,js}").scanSync({ cwd: root })) {
+    if (file !== "src/config.ts" && /\bprocess\.env\b/.test(readFileSync(join(root, file), "utf8")))
+      offenders.push(file);
+  }
+  expect(offenders).toEqual([]);
+});
+test("canonical names override aliases, and config is stable until restart", () => {
+  const env = {
+    ...base,
+    AGENT_BOARDS_CONFIG: join(dir, "other.toml"),
+    AGENT_BOARDS_PORT: "1234",
+    CANVAS_SIDECAR_PORT: "4321",
+    AGENT_BOARDS_LOGS_DIR: "/new",
+    HERDR_DRAW_LOGS: "/old",
+  };
+  expect(loadConfig(env)).toMatchObject({ port: 1234, logsDir: "/new" });
+  const r = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      'import {runtimeConfig} from "./src/config.ts"; const c=runtimeConfig(); process.env.AGENT_BOARDS_PORT="9999";console.log(c===runtimeConfig(),runtimeConfig().port)',
+    ],
+    { env: { ...process.env, ...env } },
+  );
+  expect(r.stdout.toString().trim()).toBe("true 1234");
+});
+test("invalid daemon settings cannot break logging", () => {
+  const r = Bun.spawnSync(
+    [process.execPath, "-e", 'import {logger} from "./src/log/log.mjs";logger("test")("recoverable");'],
+    { env: { ...process.env, HOME: dir, AGENT_BOARDS_PORT: "invalid" } },
+  );
+  expect(r.exitCode).toBe(0);
+  expect(readFileSync(join(dir, ".local/state/herdr-draw/logs/test.log"), "utf8")).toContain("recoverable");
+});

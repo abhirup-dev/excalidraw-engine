@@ -62,7 +62,7 @@ For a throwaway engine (tests, experiments) run it in the foreground on another 
 touches the service's state:
 
 ```sh
-CANVAS_SIDECAR_PORT=4077 AGENT_BOARDS_STATE_DIR=/tmp/boards-try excalidraw daemon run
+AGENT_BOARDS_PORT=4077 AGENT_BOARDS_STATE_DIR=/tmp/boards-try excalidraw daemon run
 ```
 
 One engine runs per state dir: a second start exits with code 3 and names the running pid and version; a lock
@@ -155,11 +155,11 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 
 | Key | Env | Default |
 |---|---|---|
-| `port` | `CANVAS_SIDECAR_PORT` | `3077` |
+| `port` | `AGENT_BOARDS_PORT` | `3077` |
 | `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1", "tailscale"]` (`tailscale` = this machine's Tailscale IPv4, re-checked every 30 s off the event loop; the Tailscale IPv6 is never bound; why there is no tailnet listener, e.g. tailscale not installed, is logged once) |
 | `state_dir` | `AGENT_BOARDS_STATE_DIR` | `$XDG_STATE_HOME/herdr-draw` (`~/.local/state/herdr-draw`) |
-| `boards_dir` | `HERDR_DRAW_BOARDS` | `<state_dir>/boards` (v1 board files: read for boards not yet in the store, never written) |
-| `logs_dir` | `HERDR_DRAW_LOGS` | `<state_dir>/logs` |
+| `boards_dir` | `AGENT_BOARDS_BOARDS_DIR` | `<state_dir>/boards` (v1 board files: read for boards not yet in the store, never written) |
+| `logs_dir` | `AGENT_BOARDS_LOGS_DIR` | `<state_dir>/logs` |
 | `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`excalidraw link` then uses the MagicDNS name) |
 | `store_dir` | `AGENT_BOARDS_STORE_DIR` | `$XDG_STATE_HOME/agent-boards` (the SQLite store `boards.db` and `blobs/`; the single-instance lock `.engine.lock`, which import, restore and doctor also read) |
 | `export_dir` | `AGENT_BOARDS_EXPORT_DIR` | none (mirror off). When set, the store-backed engine also writes each board one way to `<export_dir>/<board>.excalidraw` about a second after a commit (atomic writes). The folder is never read back. |
@@ -203,3 +203,5 @@ Each scenario uses a separate board. One client queues edits offline while the o
 copies, kills the disposable daemon with SIGKILL every 20 boards and verifies every acknowledged create from a
 fresh connection. A final backup and restore exercises epoch recovery. The full CI job runs nightly once this
 workflow is on the default branch.
+
+Engine settings use the `AGENT_BOARDS_` prefix. The new names take precedence over compatibility aliases. `AGENT_BOARDS_PORT`, `AGENT_BOARDS_BOARDS_DIR`, `AGENT_BOARDS_LOGS_DIR`, `AGENT_BOARDS_ALLOWED_ORIGINS` and `AGENT_BOARDS_DEBUG` also accept `CANVAS_SIDECAR_PORT`, `HERDR_DRAW_BOARDS`, `HERDR_DRAW_LOGS`, `HERDR_DRAW_ALLOWED_ORIGINS` and `HERDR_DRAW_DEBUG`, respectively. Restart the daemon after changing configuration. For the CLI, use BOARD and BOARD_URL or explicit `--board` and `--target`.

@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION } from "../protocol/v2.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadConfig } from "../config.ts";
+import { runtimeConfig } from "../config.ts";
 import { lockPath, readLock } from "../sidecar/lock.ts";
 import { BUILD } from "../version.ts";
 import { SERVICE, unitPath } from "./service.ts";
@@ -217,8 +217,7 @@ export function inspectStorage(dir: string): NonNullable<DoctorInputs["storage"]
   return storage;
 }
 
-export async function gather(): Promise<DoctorInputs> {
-  const config = loadConfig();
+export async function gather(config = runtimeConfig()): Promise<DoctorInputs> {
   const platform = process.platform;
   const unitInstalled = existsSync(unitPath(platform));
   let service: DoctorInputs["service"] = null;
