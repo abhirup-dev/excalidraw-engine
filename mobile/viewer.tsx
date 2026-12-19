@@ -15,7 +15,7 @@ import "./tokens.css";
 import "./app.css";
 import { PhoneDock } from "./PhoneDock";
 import "../client/annotations/comments";
-import { boardConnection, parseNativeLink, parseLink } from "../src/sharing/links";
+import { boardConnection, parseBoardPath, parseNativeLink, parseLink } from "../src/sharing/links";
 const themeQuery = matchMedia("(prefers-color-scheme: dark)");
 function useBoardTheme() {
   return React.useSyncExternalStore(subscribeTheme, () =>
@@ -27,7 +27,9 @@ function subscribeTheme(change: () => void) {
   return () => themeQuery.removeEventListener("change", change);
 }
 const native = Capacitor.isNativePlatform();
-const readLink = native ? parseNativeLink : (raw: string) => parseLink(raw, location.origin);
+const readLink = native
+  ? parseNativeLink
+  : (raw: string) => parseLink(raw, location.origin) ?? parseBoardPath(raw, location.origin);
 const root = createRoot(document.getElementById("app")!);
 const globals = window as any;
 globals.agentBoardCamera = { frameShot, interpolateCamera };
@@ -138,7 +140,7 @@ function launch(raw: string) {
       authenticate(ws: WebSocket) {
         socket = ws;
         version = -1;
-        ws.send(JSON.stringify({ token }));
+        if (token) ws.send(JSON.stringify({ token })); // engine-served /b/<board> pages need none
       },
       onControl({ review }: any) {
         if (!review) return;

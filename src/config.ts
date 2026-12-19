@@ -4,13 +4,15 @@
 //
 //   # ~/.config/agent-boards/config.toml (every key optional)
 //   port = 3077                          # engine HTTP/WebSocket port          env CANVAS_SIDECAR_PORT
-//   listen = ["127.0.0.1"]               # addresses to bind, never 0.0.0.0   env AGENT_BOARDS_LISTEN (comma list)
+//   listen = ["127.0.0.1", "tailscale"]  # addresses to bind, never 0.0.0.0   env AGENT_BOARDS_LISTEN (comma list)
+//                                        # "tailscale" = this machine's Tailscale IPv4, re-checked every 30 s
 //   state_dir = "~/.local/state/herdr-draw"  # boards/ and logs/ live here    env AGENT_BOARDS_STATE_DIR
 //   boards_dir = "<state_dir>/boards"                                         env HERDR_DRAW_BOARDS
 //   logs_dir = "<state_dir>/logs"                                             env HERDR_DRAW_LOGS
 //   public_origin = "http://omarchy:3077"  # how other machines reach this one env AGENT_BOARDS_PUBLIC_ORIGIN
 //   gateway_port = 9443                  # legacy share gateway               env AGENT_BOARDS_GATEWAY_PORT
 //   gateway_origin = "https://host:9443" # legacy share-link origin           env AGENT_BOARDS_ORIGIN
+//   viewer_dir = "<repo>/mobile/dist"    # built web viewer served at /b/<board>  env AGENT_BOARDS_VIEWER_DIR
 //   links_db = "~/.local/state/agent-boards-mobile/links.sqlite"  # legacy links + comments  env AGENT_BOARDS_LINKS_DB
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -31,6 +33,8 @@ export interface Config {
   readonly gatewayOrigin: string;
   /** Legacy share links and comment threads (SQLite). */
   readonly linksDb: string;
+  /** The built web viewer (mobile/dist). */
+  readonly viewerDir: string;
   /** The config file that was read, or null when none exists. */
   readonly file: string | null;
 }
@@ -47,6 +51,7 @@ const KEYS = new Set([
   "gateway_port",
   "gateway_origin",
   "links_db",
+  "viewer_dir",
 ]);
 
 export const configPath = (env: Env = process.env): string =>
@@ -114,7 +119,7 @@ export function loadConfig(env: Env = process.env): Config {
   const go = pick("AGENT_BOARDS_ORIGIN", "gateway_origin");
   return {
     port: p === undefined ? DEFAULT_PORT : port(p, where("CANVAS_SIDECAR_PORT", "port")),
-    listen: l === undefined ? ["127.0.0.1"] : listen(l, where("AGENT_BOARDS_LISTEN", "listen")),
+    listen: l === undefined ? ["127.0.0.1", "tailscale"] : listen(l, where("AGENT_BOARDS_LISTEN", "listen")),
     stateDir,
     boardsDir: str("HERDR_DRAW_BOARDS", "boards_dir") ?? join(stateDir, "boards"),
     logsDir: str("HERDR_DRAW_LOGS", "logs_dir") ?? join(stateDir, "logs"),
@@ -124,6 +129,7 @@ export function loadConfig(env: Env = process.env): Config {
     linksDb:
       str("AGENT_BOARDS_LINKS_DB", "links_db") ??
       join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "agent-boards-mobile", "links.sqlite"),
+    viewerDir: str("AGENT_BOARDS_VIEWER_DIR", "viewer_dir") ?? join(import.meta.dir, "../mobile/dist"),
     file: raw ? path : null,
   };
 }
