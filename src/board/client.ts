@@ -1,3 +1,4 @@
+import type { Patch } from "./operations.ts";
 // A board's REST API from the outside (the CLI). `url` is the board's base, e.g. http://127.0.0.1:3077/b/t72.
 import type { BoardElement, DiagramBlock, Snapshot } from "./store.ts";
 
@@ -56,6 +57,8 @@ export class BoardClient {
     return data;
   }
 
+  patch = (patch: Patch) =>
+    this.call<{ created: BoardElement[]; updated: BoardElement[] }>("POST", "/api/elements/patch", patch);
   health = () => this.call<Record<string, unknown>>("GET", "/health");
   elements = async () => (await this.call("GET", "/api/elements")).elements ?? [];
   scene = async () => {

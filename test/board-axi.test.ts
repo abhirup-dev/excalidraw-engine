@@ -230,3 +230,40 @@ test("bare and canvas aliases accept legacy stdin patches and arrange flags, boa
     expect(engine.boards.get(board).store.get("a").x).toBe(19);
   }
 }, 15000);
+
+test("legacy apply is atomic across create, update and delete on a v2 board", async () => {
+  const scope = ["--board", "atomic"];
+  await run(["create", ...scope]);
+  const apply = (patch: object) => run(["canvas", "apply", "-", ...scope], JSON.stringify(patch), "excalidraw");
+  const create = [
+    { id: "a", type: "rectangle", x: 10, y: 10 },
+    { id: "b", type: "rectangle", x: 20, y: 20 },
+  ];
+  expect((await apply({ create, update: [{ id: "missing", x: 20 }] })).code).not.toBe(0);
+  expect(engine.boards.revision("atomic")?.rev).toBe(0);
+  expect(engine.boards.get("atomic").store.list()).toHaveLength(0);
+  const result = await apply({ create, update: [{ id: "a", set: { x: 30 } }], delete: ["b"] });
+  expect(result.code, result.err).toBe(0);
+  expect(engine.boards.revision("atomic")?.rev).toBe(1);
+  expect(engine.boards.get("atomic").store.list()).toMatchObject([{ id: "a", x: 30 }]);
+}, 15000);
+
+test("both CLI grammars edit the same elements through shared operations", async () => {
+  const scope = ["--board", "mixed"];
+  const modern = (...args: string[]) => run([...args, ...scope, "--json"]);
+  const old = (args: string[], input = "") => run(["canvas", ...args, ...scope], input, "excalidraw");
+  await modern("create");
+  const rect = { id: "r", type: "rectangle", x: 1, y: 2, width: 80, height: 60 };
+  expect((await old(["add", "-"], JSON.stringify(rect))).code).toBe(0);
+  expect((await modern("update", "r", '{"x":8}')).code).toBe(0);
+  expect(JSON.parse((await old(["get", "r"])).text).x).toBe(8);
+  expect((await old(["update", "r", "--set", '{"x":10}'])).code).toBe(0);
+  expect(JSON.parse((await modern("get", "r")).text).element.x).toBe(10);
+  expect((await old(["arrange", "lock", "--ids", "r,missing"])).code).not.toBe(0);
+  expect(engine.boards.get("mixed").store.get("r").locked).toBeFalsy();
+  expect((await old(["delete", "r"])).code).toBe(0);
+  expect((await modern("get", "r")).code).toBe(1);
+  expect((await old(["import", "-", "--replace"], JSON.stringify({ elements: [rect] }))).code).toBe(0);
+  expect((await modern("delete", "r")).code).toBe(0);
+  expect(engine.boards.get("mixed").store.list()).toHaveLength(0);
+}, 20000);

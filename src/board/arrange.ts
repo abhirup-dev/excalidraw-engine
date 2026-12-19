@@ -10,8 +10,7 @@ const n = (v: unknown) => (typeof v === "number" ? v : 0);
 const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
 async function fetchAll(c: BoardClient, ids: string[]): Promise<BoardElement[]> {
-  const found = await Promise.all(ids.map((id) => c.get(id).catch(() => null)));
-  return found.filter((e): e is BoardElement => e !== null);
+  return Promise.all(ids.map((id) => c.get(id)));
 }
 
 const ALIGN: Record<Alignment, (els: BoardElement[]) => (e: BoardElement) => Record<string, number>> = {
@@ -45,7 +44,7 @@ export async function align(c: BoardClient, ids: string[], to: Alignment) {
   const els = await fetchAll(c, ids);
   if (els.length < 2) throw new Error("Need at least 2 elements to align");
   const at = ALIGN[to](els);
-  await Promise.all(els.map((e) => c.update(e.id, at(e))));
+  await c.patch({ update: els.map((e) => ({ id: e.id, set: at(e) })) });
   return { aligned: true, elementIds: ids, alignment: to, successCount: els.length };
 }
 
@@ -59,15 +58,17 @@ export async function distribute(c: BoardClient, ids: string[], dir: Direction) 
   const span = n(last[pos]) + n(last[size]) - n(first[pos]);
   const gap = (span - els.reduce((s, e) => s + n(e[size]), 0)) / (els.length - 1);
   let at = n(first[pos]);
+  const update = [];
   for (const e of els) {
-    await c.update(e.id, { [pos]: at });
+    update.push({ id: e.id, [pos]: at });
     at += n(e[size]) + gap;
   }
+  await c.patch({ update });
   return { distributed: true, elementIds: ids, direction: dir, count: els.length };
 }
 
 export async function setLocked(c: BoardClient, ids: string[], locked: boolean) {
-  await Promise.all(ids.map((id) => c.update(id, { locked })));
+  await c.patch({ update: ids.map((id) => ({ id, locked })) });
   return { elementIds: ids, successCount: ids.length };
 }
 
@@ -76,14 +77,14 @@ const groupIds = (e: BoardElement) => (Array.isArray(e.groupIds) ? (e.groupIds a
 export async function group(c: BoardClient, ids: string[]) {
   const groupId = generateId();
   const els = await fetchAll(c, ids);
-  await Promise.all(els.map((e) => c.update(e.id, { groupIds: [...groupIds(e), groupId] })));
+  await c.patch({ update: els.map((e) => ({ id: e.id, groupIds: [...groupIds(e), groupId] })) });
   return { groupId, elementIds: ids, successCount: els.length };
 }
 
 export async function ungroup(c: BoardClient, groupId: string) {
   const members = (await c.elements()).filter((e) => groupIds(e).includes(groupId));
   if (!members.length) throw new Error(`Group ${groupId} not found`);
-  await Promise.all(members.map((e) => c.update(e.id, { groupIds: groupIds(e).filter((g) => g !== groupId) })));
+  await c.patch({ update: members.map((e) => ({ id: e.id, groupIds: groupIds(e).filter((g) => g !== groupId) })) });
   const elementIds = members.map((e) => e.id);
   return { groupId, ungrouped: true, elementIds, successCount: members.length };
 }
