@@ -1,39 +1,42 @@
-// The Excalidraw SDK, headless: scene preparation (shorthand -> full elements) and screenshots. Both run the
-// vendored upstream renderer (jsdom globals + the bundled SDK, loaded once per process and shared by every
-// board). Calls are serialised: they share one jsdom document and its global state.
+// The Excalidraw SDK, headless: scene preparation (shorthand -> full elements), screenshots and Mermaid
+// conversion. All of it runs in the render worker (render-worker.ts), loaded once per process and shared by
+// every board, behind a FIFO queue with a per-job timeout (render-pool.ts). Inputs and results are plain JSON.
 
 import { isCanvasElement } from "../canvas/types.ts";
 import { labelWarnings } from "./layout.ts";
-import { getDomWindow } from "./upstream/core/render/excalidraw-node/dom.js";
-import { prepareScene } from "./upstream/core/render/excalidraw-node/index.js";
-import { type RenderOptions, type RenderResult, renderScene } from "./upstream/core/render/index.js";
+import type { MermaidOptions, Skeleton } from "./mermaid-convert.ts";
+import { RenderPool } from "./render-pool.ts";
+import type { RenderOptions, RenderResult } from "./upstream/core/render/index.js";
 
-let queue: Promise<unknown> = Promise.resolve();
-function serial<T>(job: () => Promise<T>): Promise<T> {
-  const run = queue.then(job, job);
-  queue = run.catch(() => {});
-  return run;
+let pool: RenderPool | undefined;
+
+/** The process-wide render worker pool. `EXCALIDRAW_RENDER_TIMEOUT_MS` overrides the 30 s job timeout. */
+export function renderPool(): RenderPool {
+  const timeoutMs = Number(process.env.EXCALIDRAW_RENDER_TIMEOUT_MS);
+  pool ??= new RenderPool(timeoutMs > 0 ? { timeoutMs } : {});
+  return pool;
 }
 
-/** Run a diagram converter in the same DOM and queue as Excalidraw's scene preparation. */
-export function withRenderDom<T>(job: () => Promise<T>): Promise<T> {
-  return serial(() => {
-    getDomWindow();
-    return job();
-  });
+/** Swap the process-wide pool (tests); the old one is closed. */
+export function setRenderPool(next: RenderPool): void {
+  pool?.close();
+  pool = next;
 }
 
 /** Elements as the canvas shows them: shorthand expanded, labels bound, arrows bound, restored. */
 export const prepare = (elements: readonly object[]): Promise<Record<string, unknown>[]> =>
-  serial(() => prepareScene(elements as Record<string, never>[]));
+  renderPool().run("prepare", elements);
 
 /** A PNG (base64) or SVG of the elements. */
 export const render = (
   elements: readonly object[],
   options: RenderOptions,
   files: Record<string, unknown> = {},
-): Promise<RenderResult> =>
-  serial(() => renderScene({ elements: elements as Record<string, never>[], files }, options));
+): Promise<RenderResult> => renderPool().run("render", elements, options, files);
+
+/** Mermaid source of a detected diagram type, as Excalidraw skeletons with the converter's own ids. */
+export const convertMermaid = (source: string, type: string, options: MermaidOptions = {}): Promise<Skeleton[]> =>
+  renderPool().run("mermaid", source, type, options);
 
 /** Additive CLI diagnostics, omitted when no arrow label needs more room. */
 export async function renderingWarnings(elements: readonly object[]): Promise<{ warnings?: string[] }> {
