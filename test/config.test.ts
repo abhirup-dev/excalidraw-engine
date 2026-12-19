@@ -18,6 +18,7 @@ test("defaults with no file and no env", () => {
     logsDir: "/home/someone/.local/state/herdr-draw/logs",
     publicOrigin: null,
     storeDir: "/home/someone/.local/state/agent-boards",
+    exportDir: null,
     gatewayPort: 9443,
     gatewayOrigin: DEFAULT_GATEWAY_ORIGIN,
     file: null,
@@ -35,6 +36,7 @@ state_dir = "~/boards-state"
 public_origin = "http://box.example.ts.net:4000"
 gateway_port = 9500
 gateway_origin = "https://box.example.ts.net:9500"
+export_dir = "~/mirror"
 `,
   );
   const fromFile = loadConfig(base);
@@ -46,6 +48,7 @@ gateway_origin = "https://box.example.ts.net:9500"
     publicOrigin: "http://box.example.ts.net:4000",
     gatewayPort: 9500,
     gatewayOrigin: "https://box.example.ts.net:9500",
+    exportDir: "/home/someone/mirror",
     file,
   });
   const fromEnv = loadConfig({
@@ -57,6 +60,7 @@ gateway_origin = "https://box.example.ts.net:9500"
     AGENT_BOARDS_PUBLIC_ORIGIN: "http://other:5000",
     AGENT_BOARDS_GATEWAY_PORT: "9600",
     AGENT_BOARDS_ORIGIN: "https://other:9600",
+    AGENT_BOARDS_EXPORT_DIR: "/srv/mirror",
   });
   expect(fromEnv).toMatchObject({
     port: 5000,
@@ -67,6 +71,7 @@ gateway_origin = "https://box.example.ts.net:9500"
     publicOrigin: "http://other:5000",
     gatewayPort: 9600,
     gatewayOrigin: "https://other:9600",
+    exportDir: "/srv/mirror",
   });
 });
 

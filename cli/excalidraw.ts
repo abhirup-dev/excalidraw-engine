@@ -14,6 +14,8 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   share       Create a 7-day mobile edit link, or revoke all links with --revoke
   status      Show board and viewer counts, engine version
   backup F    Write boards, snapshots, images and comments to F (.tar.gz); safe while the engine runs
+  export B [F]  Write board B from the SQLite store (store_dir) as a .excalidraw file to F, or stdout with no F
+              (--board B export [--out F] still exports the live engine's board)
   restore F   Replace this machine's board state with backup F (engine stopped; old state kept aside)
   daemon run  Run the board engine in the foreground (one per state dir; a second start exits)
   daemon install|start|stop|restart|status   Manage the supervised engine (systemd user service / launchd)
@@ -89,6 +91,36 @@ async function ensure(port: number) {
   }
   throw Error("Board engine did not start");
 }
+const EXPORT_USAGE = "Usage: excalidraw export <board> [file.excalidraw]";
+/** `export <board> [file]`: the board as stored in the canonical store, not as the running engine holds it. */
+async function exportFromStore(board: string, file: string | undefined): Promise<number> {
+  const { existsSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const { isBoardId } = await import("../src/protocol/index.ts");
+  if (!isBoardId(board)) throw Error(`Invalid board name ${JSON.stringify(board)}. ${EXPORT_USAGE}`);
+  const { storeDir } = loadConfig();
+  const path = join(storeDir, "boards.db");
+  if (!existsSync(path)) throw Error(`No board store at ${path}, so no board ${board}`);
+  const { openDatabase } = await import("../src/core/schema.ts");
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const { BlobStore } = await import("../src/core/blobs.ts");
+  const { exportBoard, sceneText, writeExport } = await import("../src/core/export.ts");
+  const db = openDatabase(path);
+  try {
+    const scene = exportBoard(new SqliteStore(db), new BlobStore(db, join(storeDir, "blobs")), board);
+    if (!file) {
+      process.stdout.write(sceneText(scene));
+      return 0;
+    }
+    const out = resolve(file);
+    writeExport(out, scene);
+    console.log(JSON.stringify({ success: true, board, file: out, elements: scene.elements.length }));
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 const DAEMON_USAGE = "Usage: excalidraw daemon run|install|start|stop|restart|status";
 async function daemon(args: string[], port: number): Promise<number> {
   const [action, ...rest] = args;
@@ -154,6 +186,12 @@ async function main() {
       for (const p of Object.values(r.previous)) console.log(`Previous state kept at ${p}`);
     }
     return 0;
+  }
+  // `export <board> [file]` reads the store; `--board B export [--out f]` (flags only) asks the running engine.
+  if (cmd === "export" && argv[1] !== undefined && !argv[1].startsWith("-")) {
+    const flagged = process.argv.slice(2).some((a) => a === "--board" || a.startsWith("--board="));
+    if (flagged || argv.length > 3 || argv[2]?.startsWith("-")) throw Error(EXPORT_USAGE);
+    return exportFromStore(argv[1], argv[2]);
   }
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
   if (cmd === "share" && board) {
