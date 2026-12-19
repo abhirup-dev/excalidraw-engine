@@ -58,8 +58,10 @@ class Live {
   /** Live canonical elements by id: what the mods see. */
   readonly prepared = new Map<string, CanonicalElement>();
   rev = 0;
-  /** Raw elements as of the last successful derivation, by identity. */
+  /** Raw elements, blocks and snapshots as of the last successful derivation, by identity. */
   private readonly seen = new Map<string, unknown>();
+  private readonly seenBlocks = new Map<string, unknown>();
+  private readonly seenSnapshots = new Map<string, unknown>();
   private converting: Promise<void> | null = null;
   private dirty = false;
   private hasScene: boolean;
@@ -85,10 +87,15 @@ class Live {
         persist();
         void this.reconvert();
       },
-      persist,
+      () => {
+        persist();
+        void this.reconvert();
+      },
       storage?.state,
     );
     this.hasScene = this.store.elements.size === 0;
+    // Snapshots restored from the saved board keep their own content; only new ones are taken from the store.
+    for (const [name, snap] of this.store.snapshots) this.seenSnapshots.set(name, snap);
     const s = this.store;
     this.writer = new Writer(
       {
@@ -206,18 +213,35 @@ class Live {
       const raw = new Map(this.store.elements);
       const changed = [...raw].flatMap(([id, el]) => (this.seen.get(id) === el ? [] : [id]));
       const removed = [...this.seen.keys()].filter((id) => !raw.has(id));
-      if (!changed.length && !removed.length) {
+      const blocks = new Map(this.store.blocks);
+      const putBlocks = [...blocks.values()].filter((b) => this.seenBlocks.get(b.id) !== b);
+      const dropBlocks = [...this.seenBlocks.keys()].filter((id) => !blocks.has(id));
+      const snapshots = new Map(this.store.snapshots);
+      const saveSnapshots = [...snapshots].flatMap(([name, snap]) => (this.seenSnapshots.get(name) === snap ? [] : [name]));
+      if (!changed.length && !removed.length && !putBlocks.length && !dropBlocks.length && !saveSnapshots.length) {
         this.hasScene = true;
         continue;
       }
       try {
-        const { ops, prepared } = await ingest(
-          { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: this.prepared },
-          this.convert,
+        const { ops, prepared } =
+          changed.length || removed.length
+            ? await ingest(
+                { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: this.prepared },
+                this.convert,
+              )
+            : { ops: [] as Op[], prepared: 0 };
+        // A block's source and geometry commit together; snapshots see the state after this derivation.
+        ops.push(
+          ...putBlocks.map((block): Op => ({ op: "block.put", block })),
+          ...dropBlocks.map((id): Op => ({ op: "block.delete", id })),
+          ...saveSnapshots.map((name): Op => ({ op: "snapshot.save", name })),
         );
         const elements = ops.length ? this.commit(ops) : [];
         for (const id of changed) this.seen.set(id, raw.get(id));
         for (const id of removed) this.seen.delete(id);
+        for (const b of putBlocks) this.seenBlocks.set(b.id, b);
+        for (const id of dropBlocks) this.seenBlocks.delete(id);
+        for (const name of saveSnapshots) this.seenSnapshots.set(name, snapshots.get(name));
         this.hasScene = true;
         for (const e of elements) {
           if (e.isDeleted) this.prepared.delete(e.id);
