@@ -26,3 +26,38 @@ Decisions taken on defaults (needs-owner):
   `ci/github-actions.yml`; `bun run ci` is the CI gate until the owner runs `gh auth refresh -s workflow` and moves it.
 
 Open blockers: none.
+
+## 2026-12-19 — Phase 1 gate (eng-2xt.2.15) passed
+
+Base: `abhirup/base-platform` at d46fe72.
+
+Closed: eng-2xt.2.1 (protocol package), 2.2 (schema + migrations), 2.3 (transaction engine), 2.4 (clocks and
+tombstones), 2.5 (field merge), 2.6 (ingest), 2.7 (derivation without full reconvert), 2.8 (blob store), 2.9 (lazy
+paints), 2.10 (blocks and snapshots), 2.11 (v1 adapter on the persistent store), 2.12 (importer), 2.13 (export
+mirror), 2.14 (render worker).
+
+Evidence:
+- Store holds only complete elements: every row of the live store (`~/.local/state/agent-boards/boards.db`) and of a
+  store imported from a copy of the Mac snapshot (1814 elements, 27 boards, 4 snapshots) passes `storedProblems`
+  (element validators, no `label`/`start`/`end`, no inline image): 0 problems.
+- `rev` survives a restart: fixture-base at rev 5 before `systemctl --user restart agent-boards`, scene rev 5 after.
+- Deletes are tombstones: the smoke's deleted elements are stored rows with `isDeleted: true` and a bumped clock
+  (test/tx.test.ts, test/clock.test.ts cover the rules).
+- `bun run ci`: 302 pass, 0 fail, through the v1 adapter; spike checks in test/v1-adapter.test.ts (editor arrow route
+  kept across unrelated edits, restart and a fresh subscriber; z-order kept for a fresh subscriber before and after a
+  restart).
+- Migration: `excalidraw import --from <copy of Mac boards>` imported 27/27 boards with matching counts, a re-run
+  skipped all 27, sources byte-identical. Rollback drill: store moved aside, the engine served the 27 untouched
+  legacy files. docs/IMPORT.md.
+- Browser smoke `--strict` against `http://omarchy.tail5d69e.ts.net:3077/b/fixture-base`: all passed, 0 console errors.
+
+Notes:
+- The engine now persists only to `<store_dir>` (default `~/.local/state/agent-boards`); `<boards_dir>` is read for
+  boards not yet in the store and never written. The owner's boards in `~/.local/state/herdr-draw/boards` were left
+  as they were. `excalidraw backup` includes the store (manifest v2).
+- Test runs had created a stray `~/.local/state/agent-boards/boards.db` (test data only) before the store dir was
+  isolated; it was removed before the service first used the store, and a test preload now prevents it.
+
+Decisions taken on defaults (needs-owner): none new.
+
+Open blockers: none.
