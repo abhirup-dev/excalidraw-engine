@@ -24,8 +24,10 @@ function allowedOrigin(req: Request, extraOrigins: ReadonlySet<string>): boolean
   const origin = req.headers.get("origin");
   if (origin === null || LOOPBACK_ORIGIN.test(origin)) return true;
   if (!/^https?:\/\//.test(origin)) return false;
-  // Same origin: a page this engine served (the Host was already checked against our own names).
-  if (origin === `http://${req.headers.get("host")?.toLowerCase()}`) return true;
+  // Same origin, over http or https (behind a TLS proxy): a page this engine served (the Host was already checked
+  // against our own names).
+  const host = req.headers.get("host")?.toLowerCase();
+  if (host && origin.replace(/^https?:\/\//, "").toLowerCase() === host) return true;
   return extraOrigins.has(origin);
 }
 

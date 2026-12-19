@@ -3,7 +3,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseBoardPath } from "../src/sharing/links.ts";
-import { boardOrigin, tailnet } from "../src/sidecar/tailnet.ts";
+import { sidecarFetch } from "../src/sidecar/http.ts";
+import { boardOrigin, probeTailnet, probeTailnetSync, TailscaleMissing, tailnet } from "../src/sidecar/tailnet.ts";
 import { parseViewerMessage, stripPaints } from "../src/sidecar/viewer.ts";
 import { FIXTURE_BOARD, SCENE_PATH } from "./fixtures/base.ts";
 import { healthy, spawnEngine } from "./support/engine-process.ts";
@@ -27,6 +28,48 @@ test("tailnet identity comes from tailscale status, null unless Running", () => 
   expect(boardOrigin(3077, null, { ...net, dnsName: null })).toBe("http://100.64.1.2:3077");
   expect(boardOrigin(3077, null, null)).toBe("http://localhost:3077");
   expect(boardOrigin(3077, "http://boards.example:80", net)).toBe("http://boards.example:80");
+});
+
+test("a tailnet probe says why there is no listener; the engine's re-check runs off the event loop", async () => {
+  const missing = () => {
+    throw new TailscaleMissing();
+  };
+  expect(probeTailnetSync(missing)).toEqual({
+    net: null,
+    reason: "tailscale is not installed (no `tailscale` on PATH)",
+  });
+  expect(probeTailnetSync(() => JSON.stringify({ BackendState: "NeedsLogin" })).reason).toBe("tailscale is NeedsLogin");
+  // IPv6 only: the engine binds the Tailscale IPv4 and never the IPv6.
+  const v6 = JSON.stringify({ BackendState: "Running", Self: { TailscaleIPs: ["fd7a:115c:a1e0::1"] } });
+  expect(probeTailnetSync(() => v6)).toEqual({ net: null, reason: "this machine has no Tailscale IPv4 address" });
+  expect(probeTailnetSync(() => null).reason).toContain("tailscale status failed");
+  const running = JSON.stringify({
+    BackendState: "Running",
+    Self: { TailscaleIPs: ["100.64.1.2"], DNSName: "box.ts.net." },
+  });
+  expect(await probeTailnet(async () => running)).toEqual({
+    net: { ip: "100.64.1.2", dnsName: "box.ts.net", hostName: "box" },
+    reason: null,
+  });
+  expect((await probeTailnet(async () => missing())).reason).toContain("not installed");
+});
+
+test("the same-origin check accepts the page's own host over http and https, nothing else", async () => {
+  const fetch = sidecarFetch({} as never, "", () => {}, { hosts: () => ["box.tailnet.ts.net"] });
+  const server = { port: 3077, upgrade: () => false } as never;
+  const write = (origin: string) =>
+    fetch(
+      new Request("http://box.tailnet.ts.net:3077/b/x/api/snapshots", {
+        method: "POST",
+        headers: { host: "box.tailnet.ts.net:3077", origin, "content-type": "application/json" },
+        body: "{}",
+      }),
+      server,
+    ) as Promise<Response>;
+  for (const ok of ["http://box.tailnet.ts.net:3077", "https://box.tailnet.ts.net:3077"])
+    expect((await write(ok)).status).not.toBe(403);
+  for (const bad of ["https://box.tailnet.ts.net:4000", "https://evil.example", "ftp://box.tailnet.ts.net:3077"])
+    expect((await write(bad)).status).toBe(403);
 });
 
 test("board paths are stateless same-origin addresses with no token", () => {

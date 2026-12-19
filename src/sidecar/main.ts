@@ -28,7 +28,7 @@ import { type SocketData, sidecarFetch } from "./http.ts";
 import { acquireLock, LockHeld, lockPath, setLockPort } from "./lock.ts";
 import { BoardSaver } from "./save.ts";
 import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
-import { type Tailnet, tailnet } from "./tailnet.ts";
+import { probeTailnet, probeTailnetSync, type Tailnet } from "./tailnet.ts";
 import { V2Server } from "./v2.ts";
 import { parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
 
@@ -194,10 +194,14 @@ export function startEngine(host: Host = {}) {
   }
 
   // Listeners: every literal address in `listen` (127.0.0.1 by default) plus, for "tailscale", this machine's
-  // Tailscale IPv4, re-checked every 30 s so the engine binds when tailscaled comes up later or the IP changes.
+  // Tailscale IPv4 (never its IPv6), re-checked every 30 s off the event loop so the engine binds when tailscaled
+  // comes up later or the IP changes. Why there is no tailnet listener is logged once per reason.
   const literal = config.listen.filter((a) => a !== "tailscale");
   const wantTailnet = config.listen.includes("tailscale");
-  let net: Tailnet | null = wantTailnet ? tailnet() : null;
+  const first = wantTailnet ? probeTailnetSync() : { net: null, reason: null };
+  let net: Tailnet | null = first.net;
+  let reason = first.reason;
+  if (reason) log(`no tailnet listener: ${reason}`);
   const servers = new Map<string, ReturnType<typeof Bun.serve>>();
   const extraHosts = () => {
     const names = [...servers.keys()].filter((a) => a !== "127.0.0.1");
@@ -225,8 +229,18 @@ export function startEngine(host: Host = {}) {
     throw e;
   }
   if (wantTailnet) {
-    const recheck = setInterval(() => {
-      const next = tailnet();
+    let probing = false;
+    const recheck = setInterval(async () => {
+      if (probing) return;
+      probing = true;
+      const probe = await probeTailnet().finally(() => {
+        probing = false;
+      });
+      if (probe.reason !== reason) {
+        reason = probe.reason;
+        if (reason) log(`no tailnet listener: ${reason}`);
+      }
+      const next = probe.net;
       if (next?.ip === net?.ip) {
         net = next;
         return;
