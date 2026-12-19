@@ -9,3 +9,11 @@ The sole conformance workflow is `.github/workflows/phase2.yml`. Its browser job
 two separate headless Chromium processes, an isolated daemon with the shared fixture, and both the v2 board CLI and legacy canvas CLI.
 Failures include the timed-out step and editor state. Use `CONFORMANCE_HOST` to repeat against a tailnet hostname
 on a machine with Tailscale. The chaos job runs 20 scenarios per push and 1,000 nightly.
+
+## Release and rollback
+
+The release workflow packages a pinned Bun engine and built web viewer. Changes to the workflow or release scripts on the integration branch exercise the dry-run tag without publishing. Only a pushed version tag such as `v1.2.3` publishes a GitHub Release. Manual runs also skip publication.
+
+Download the matching archive, SHA256SUMS and installer from the private release into the same directory. Verify the checksums with `shasum -a 256 -c SHA256SUMS`. With the pinned Bun on PATH, run `bash install-release.sh install v1.2.3`. The installer stages dependencies in a separate directory, switches the current symlink atomically and restarts the service. The CLI is under `~/.local/share/agent-boards/current/cli/board.ts`.
+
+To switch back to an installed build, run `bash install-release.sh rollback v1.2.2` with the desired previous tag and its pinned Bun. This changes executables only. Back up the database before upgrading across schema changes. Test locally with `scripts/release.sh v0.0.0-dry-run /tmp/board-dist` followed by `scripts/release-smoke.sh v0.0.0-dry-run /tmp/board-dist`.
