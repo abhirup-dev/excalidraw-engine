@@ -42,6 +42,7 @@ export interface LegacyImport {
 }
 
 export interface LegacyOptions {
+  readonly report?: (dropped: { fileId: string; reason: string; file: unknown }[]) => void;
   /** Re-import a board that already has live elements: they are tombstoned in the same atomic import. */
   readonly replace?: boolean;
   readonly now?: () => number;
@@ -153,13 +154,16 @@ export async function importSavedBoard(
   const { store, blobs } = target;
   const now = opts.now ?? Date.now;
   const dropped = new Set<string>();
+  const failures: { fileId: string; reason: string; file: unknown }[] = [];
   const detach = (e: CanonicalElement, files: Record<string, unknown>): CanonicalElement => {
     if (!blobs) return e;
     try {
       return detachMedia(e, blobs, board, { files });
     } catch (error) {
       if (!(error instanceof BlobError)) throw error;
-      dropped.add(String((e as Media).fileId));
+      const fileId = String((e as Media).fileId);
+      dropped.add(fileId);
+      failures.push({ fileId, reason: error.message, file: files[fileId] });
       return withoutAgentFile(e);
     }
   };
@@ -214,6 +218,7 @@ export async function importSavedBoard(
         blocks: (snap.blocks ?? []) as DiagramBlock[],
       });
     }
+    opts.report?.(failures);
   });
   return summary(existing.length ? "replaced" : "imported");
 }

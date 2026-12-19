@@ -88,3 +88,32 @@ test("the engine's first open of a legacy-only board imports all 2,400 elements 
   expect(store.board("big")?.rev).toBe(3);
   expect(store.element("big", "r0")?.element.x).toBe(999);
 });
+
+test("repair isolates a malformed element and leaves the legacy file untouched", async () => {
+  const { root, db } = target();
+  db.close();
+  const from = join(root, "old");
+  mkdirSync(from);
+  const bad = { ...elements[1], x: "broken" };
+  const file = join(from, "demo.excalidraw");
+  const original = JSON.stringify({ type: "excalidraw", version: 2, elements: [elements[0], bad] });
+  writeFileSync(file, original);
+  const { parseImportArgs } = await import("../src/legacy-import.ts");
+  const config = { boardsDir: from, storeDir: root };
+  const report = await runImport(parseImportArgs(["--repair", "demo"]), config);
+  expect(report.boards[0]).toMatchObject({ ok: true, rejected: 1, elements: 1 });
+  expect(await Bun.file(file).text()).toBe(original);
+  expect(await Bun.file(join(root, "rejected", "demo.json")).json()).toMatchObject({
+    rejected: [{ element: bad, reason: expect.stringContaining("position") }],
+  });
+  const reopened = openDatabase(join(root, "boards.db"));
+  try {
+    const store = new SqliteStore(reopened);
+    expect(ids(store, "demo")).toEqual(["r0"]);
+    const reg = new Registry(prepare, undefined, undefined, undefined, undefined, { store });
+    await reg.write("demo", (b) => b.update("r0", { x: 777 }), { client: "test", actor: { kind: "agent" } });
+    expect(store.element("demo", "r0")?.element.x).toBe(777);
+  } finally {
+    reopened.close();
+  }
+});

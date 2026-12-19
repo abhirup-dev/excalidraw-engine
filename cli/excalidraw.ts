@@ -16,6 +16,7 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   backup F    Write boards, snapshots, images and comments to F (.tar.gz); safe while the engine runs
   export B [F]  Write board B from the SQLite store (store_dir) as a .excalidraw file to F, or stdout with no F
               (--board B export [--out F] still exports the live engine's board)
+  import --repair BOARD [--from DIR] [--dry-run] [--store DIR] [--json]
   import --from DIR [--board B] [--replace] [--dry-run] [--store DIR] [--json]
               Import v1 .excalidraw boards from DIR into the SQLite store (DIR is only read; see docs/IMPORT.md)
   restore F   Replace this machine's board state with backup F (engine stopped; old state kept aside)
