@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { type Alignment, align, type Direction, distribute, duplicate, group, setLocked, ungroup } from "./arrange.ts";
 import { BoardClient, BoardHttpError, UnreachableError } from "./client.ts";
-import { attachFiles, collectFiles } from "./media.ts";
+import { attachFiles, collectFiles } from "../core/media.ts";
 import { labelOverflowWarnings } from "./overflow.ts";
 import { describeScene, prepareElement, prepareUpdate } from "./prepare.ts";
 import { renderingWarnings } from "./render.ts";

@@ -4,7 +4,7 @@
 import { BUILD } from "../version.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
 import type { Author } from "../protocol/index.ts";
-import { collectFiles } from "./media.ts";
+import { collectFiles } from "../core/media.ts";
 import { compileMermaidBlock } from "./mermaid-block.ts";
 import { render } from "./render.ts";
 import { readView } from "./shorthand.ts";

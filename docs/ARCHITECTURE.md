@@ -128,3 +128,14 @@ The engine page at `/b/<board>` uses `mobile/web-board.ts` to attach the Excalid
 `/v2`. Each tab claims an IndexedDB outbox slot. Image bytes travel over the file routes. The discussion socket
 uses `?reviews` and carries no scene subscription or drawing operations. Existing token links still connect through
 `mobile/gateway-board.ts` to the legacy gateway.
+
+### Compatibility paths and retirement
+
+| Remaining path | Current consumers | Removal issue |
+| --- | --- | --- |
+| v1 socket and shared `client/sync.js` instead of v2 Session | ExcalidrawZ, token gateway, experimental embeds | eng-2xt.18.1 |
+| v1 Writer history alongside per-session v2 undo | Legacy mod clients | eng-2xt.18.1 |
+| Shorthand REST projection and inline image frames alongside canonical elements and blobs | CLI and v1 subscribers, using the shared helpers in `src/core/media.ts` | eng-2xt.18.1 |
+| Token gateway alongside direct daemon pages | Legacy links | eng-2xt.4.3 |
+| Discussion socket alongside drawing sessions | Web comments | eng-2xt.4.5 |
+| Legacy board files alongside SQLite | First-open import and offline repair | eng-2xt.18.2 |

@@ -1,7 +1,7 @@
 // Autosaved boards are readable Excalidraw scenes. A separate field preserves the original editable board.
 import fs from "node:fs";
 import path from "node:path";
-import { attachFiles, collectFiles } from "../board/media.ts";
+import { attachFiles, collectFiles } from "../core/media.ts";
 import { sceneFile } from "../board/scene-file.ts";
 import {
   type BoardElement,
