@@ -333,3 +333,29 @@ respectively. These exploratory runs used harness time and sometimes exceeded
 1 s warm or 150 ms queued. The live series adds browser readiness and the
 value series requires the edited coordinate in that frame. Margins remain
 small. Treat the checks as machine-specific results.
+
+## 2026-12-19 · Desktop base sign-off (eng-2xt.5.8)
+
+The Mac review and two independent Codex Sol reviews found 15 issues at the
+initial exit. All 15 (eng-2xt.5.14–28) were addressed by the commits above
+through `3079ea0b5f82d6705eb8415bb50c83d460b7e890`. The desktop gate passed.
+The engine owns the shared CLI and board API. Client integrations can proceed
+against that boundary. Real-device performance remains deferred to Android.
+
+Omarchy validated the pre-activation archive at
+`/home/abhirup/scratch/agent-boards/pre-3079ea0-R4Qror/before.tar.gz`
+(SHA-256 `dd2792c597c76ecb6e89509fba20a5cfb164f31b6812a6e8898e306788b2d596`).
+The clean clone passed 507 tests. GitHub Actions passed [CI](https://github.com/abhirup-dev/excalidraw-engine/actions/runs/50519261953)
+and [board conformance](https://github.com/abhirup-dev/excalidraw-engine/actions/runs/50519262029).
+
+Omarchy activated that exact revision. The operator compared all tables in
+both directions across restart and verified schema 7, database integrity,
+foreign keys and referenced image hashes. Doctor passed 14/14. Chromium opened
+fixture-base without errors, changing only client registration. The strict
+tailnet smoke test passed on a disposable board.
+
+Independent Mac checks over plain Tailscale confirmed healthy build 3079ea0,
+PID 2499510 and no import failures. The engine CLI and HTTP snapshot agreed
+on fixture-base revision 69. The snapshot had 16 elements including four
+bound labels, consistent with 12 objects in the CLI. No release or tag was
+published. This log-only commit leaves the installed checkout at 3079ea0.
