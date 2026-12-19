@@ -124,6 +124,17 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     return a;
   };
 
+  function refused(ws: Socket, board: string, operation: string, error: unknown) {
+    log(`${board} ${operation} failed: ${String(error)}`);
+    if (ws.readyState !== 1) return;
+    // Older clients ignore unfamiliar frames. A reconnect also replaces their optimistic scene.
+    try {
+      ws.send(frame<ServerMessage>(board, { type: "refused", operation, resync: true }));
+    } finally {
+      ws.close(4409, "Operation refused. Resubscribe for current scene");
+    }
+  }
+
   function onMessage(ws: Socket, data: string): void {
     const f = parseClientFrame(data);
     if (!f) {
@@ -139,7 +150,7 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     if (m.type !== "preview") {
       boards
         .onClient(ws, board, m, authorOf(ws, "mod", ws.data?.tailscale))
-        .catch((err: unknown) => log(`${board} ${m.type} failed: ${String(err)}`));
+        .catch((err: unknown) => refused(ws, board, m.type, err));
       return;
     }
     // Rough paths for a draft element: no board state involved.
@@ -174,9 +185,7 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     peers.add(ws);
     ws.send(JSON.stringify({ review: reviewFrame(board) }));
     if (ws.data?.reviewsOnly) return;
-    boards
-      .onClient(proxy, board, { type: "subscribe" })
-      .catch((err: unknown) => log(`${board} viewer subscribe failed: ${String(err)}`));
+    boards.onClient(proxy, board, { type: "subscribe" }).catch((err: unknown) => refused(ws, board, "subscribe", err));
   }
   function viewerMessage(ws: Socket, board: string, data: string) {
     const proxy = viewerProxies.get(ws);
@@ -192,7 +201,7 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     if (m.kind === "ops" && !ws.data?.reviewsOnly)
       boards
         .onClient(proxy, board, m.msg, authorOf(proxy, "viewer", ws.data?.tailscale))
-        .catch((err: unknown) => log(`${board} viewer ops failed: ${String(err)}`));
+        .catch((err: unknown) => refused(ws, board, "ops", err));
     else if (m.kind === "review") {
       void boards
         .get(board)
