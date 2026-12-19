@@ -290,3 +290,8 @@ Rejected or unsendable edits never stay on screen as if saved: when the engine n
 an image upload fails, or the session cannot queue the transaction (a full outbox, a read-only board), the elements
 it touched go back to the engine's state, with any other pending edits still laid over them; an element only that
 edit created is removed. Upload and queue failures are also reported through `onError`.
+
+Viewers request the `presence` capability. The engine forwards cursor, editing and selection state only to other
+subscribers on the same board with that capability. It supplies the session identity and emits `left` on unsubscribe
+or disconnect. The browser limits updates to 20 per second. Camera commands from the board REST endpoint reach
+both v1 and v2 subscribers. Neither presence nor camera changes advance the board revision.

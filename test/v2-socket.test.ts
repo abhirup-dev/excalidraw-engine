@@ -268,3 +268,39 @@ test("a field removal (set with unset) travels over the socket: the ack and the 
   a.ws.close();
   b.ws.close();
 });
+
+test("presence goes only to opted-in peers and leaves no revision or stale cursor", async () => {
+  const a = await connect(),
+    b = await connect(),
+    quiet = await session("quiet");
+  try {
+    for (const c of [a, b])
+      c.send({ type: "hello", protocol: 2, client: { id: "same-install", kind: "web" }, caps: ["presence"] });
+    const first = await subscribe(a, "team");
+    await subscribe(b, "team");
+    await subscribe(quiet, "team");
+    a.send({
+      type: "presence",
+      board: "team",
+      cursor: { x: 3, y: 4 },
+      selection: ["box"],
+      session: "spoof",
+      left: true,
+    });
+    const event = await b.next((m) => m.type === "presence", "cursor");
+    expect(event).toMatchObject({ cursor: { x: 3, y: 4 }, selection: ["box"], left: false });
+    expect(event.session).not.toBe("spoof");
+    a.ws.close();
+    expect(await b.next((m) => m.type === "presence" && !!m.left, "left")).toMatchObject({ session: event.session });
+    expect(quiet.inbox.some((m) => m.type === "presence")).toBe(false);
+    expect(a.inbox.some((m) => m.type === "presence")).toBe(false);
+    const late = await session("late");
+    try {
+      expect((await subscribe(late, "team")).rev).toBe(first.rev);
+    } finally {
+      late.ws.close();
+    }
+  } finally {
+    for (const c of [a, b, quiet]) c.ws.close();
+  }
+});
