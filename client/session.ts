@@ -200,11 +200,13 @@ export class Session {
       this.epoch = initial.epoch;
       this.rev = initial.rev;
       this.settle();
-      this.opts.onSnapshot?.(initial, { epochChanged: false });
     }
     this.stopped = false;
     this.resyncs = 0;
+    // Start the socket handshake while the editor paints the cached scene.
+    // Socket events run after this synchronous snapshot callback returns.
     this.connect();
+    if (initial) this.opts.onSnapshot?.(initial, { epochChanged: false });
   }
 
   stop(): void {

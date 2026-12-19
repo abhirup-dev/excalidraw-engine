@@ -5,7 +5,7 @@ import "./boot";
 import { Contents } from "./Contents";
 import React from "react";
 import { Header, Launch } from "./Shell";
-import { connectBoard } from "./web-board";
+import { connectBoard, loadSnapshot } from "./web-board";
 import { frameShot, interpolateCamera } from "../src/canvas/camera";
 import { flowPoint } from "../src/canvas/motion";
 import { createRoot } from "react-dom/client";
@@ -79,6 +79,7 @@ function launch(raw: string) {
   let api: ExcalidrawImperativeAPI;
   let socket: WebSocket | undefined;
   const { socket: socketUrl, reviewScope } = boardConnection(link);
+  const loading = loadSnapshot(board, socketUrl);
   const reviewKey = "agentboards:review:v1:" + reviewScope;
   const pendingKey = reviewKey + ":pending";
   let version = -1, epoch="";
@@ -156,7 +157,7 @@ function launch(raw: string) {
       else localStorage.removeItem(reviewKey);
       window.dispatchEvent(new StorageEvent("storage", { key: reviewKey }));
     }
-    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, authenticate, onControl, reviewStatus);
+    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, authenticate, onControl, reviewStatus, loading);
   }
   function comment(id?: string) {
     if (!api || globals.agentBoardSync?.status.phase === "blocked") return;

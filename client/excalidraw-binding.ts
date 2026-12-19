@@ -475,7 +475,8 @@ export class ExcalidrawBinding {
   private remote(elements: readonly CanonicalElement[], files: Readonly<Record<string, FileInfo>>): void {
     for (const e of elements) this.shadow.set(e.id, e);
     this.noteFiles(files);
-    this.apply(elements.map((e) => e.id));
+    if (!elements.length && !this.held.size && !this.session?.pending.length) this.fetchFiles();
+    else this.apply(elements.map((e) => e.id));
   }
 
   private noteFiles(files: Readonly<Record<string, FileInfo>>): void {
@@ -544,14 +545,21 @@ export class ExcalidrawBinding {
           link(e.id, (e.endBinding as { elementId?: string } | null)?.elementId);
           for (const target of (e.boundElements as { id: string }[] | null) ?? []) link(e.id, target.id);
         }
-        for (const id of affected) for (const other of edges.get(id) ?? []) affected.add(other);
-        // A subset hides intervening shapes. Restore needs the full index range
-        // to move a bound label immediately after its container.
+        // Include the next index after each container so label repair
+        // cannot move the label across an omitted neighbour. Include that
+        // neighbour's bindings as well, so restore never sees a dangling edge.
         const ordered = orderedForRestore([...next.values()]);
-        const movesLabel = ordered.some((e, i) =>
-          affected.has(e.id) && !e.isDeleted && e.type === "text" && e.containerId && ordered[i - 1]?.id !== e.containerId
-        );
-        if (!movesLabel && ![...affected].some((id) => active.has(id))) {
+        const positions = new Map(ordered.map((e, i) => [e.id, i]));
+        for (const id of affected) {
+          for (const other of edges.get(id) ?? []) affected.add(other);
+          const e = next.get(id);
+          if (!e || e.isDeleted || e.type !== "text" || typeof e.containerId !== "string") continue;
+          const position = positions.get(e.containerId);
+          if (position === undefined) continue;
+          const neighbour = ordered[position + 1];
+          if (neighbour) affected.add(neighbour.id);
+        }
+        if (![...affected].some((id) => active.has(id))) {
           const subset = ordered.filter((e) => affected.has(e.id));
           for (const el of this.restoreScene(subset)) next.set(el.id, el);
           repair = false;

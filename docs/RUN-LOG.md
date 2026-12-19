@@ -278,3 +278,58 @@ The independent exit audit (5.8) belongs to the Mac orchestrator.
 ## 2026-12-19 · Phase 4 acceptance withheld
 
 5.8 Mac review and two independent Sol medium priority audits at 1cd7306 (90ffa22 evidence only) withheld acceptance despite green CI and conformance. Reproduced unsafe retries and recovery (.14–15), image and backup failures (.16–18,.20–21), stale HTTP guards (.19), browser startup/order divergence (.22–23), and portable import size mismatch (.24). Follow-ups cover undo lifetime, activation, interrupted restore, and edited warm measurements (.25–28). Shared engine commands remain the integration point. Legacy CLI HTTP compatibility and discussion sockets still use separate transports. Existing warm evidence covers unchanged boards only.
+
+## 2026-12-19 · Exit audit remediation and desktop checks
+
+The additional checks below supersede the initial Phase 4 timing evidence. The
+original measurements remain in the history at 90ffa22. The live service stays
+on that version pending independent review. No publication or tag was made.
+
+- 1da2b87, 799283c and 7f1065e protect empty transaction receipts, epoch
+  guards and abandoned edits. The delayed-send case also exercises the server
+  revision guard when a newer edit wins after the recovered send starts.
+- b83dc17, 567b03c, 086ef97, 1c34428 and 12c01af cover backup versus collection,
+  file-only edits, named image mappings, expired uploads and overlapping paths.
+  2454c3b adds restart refusal after a killed restore. Recovery remains manual
+  and is documented in IMPORT.md.
+- acee62f and d12ee3f cover a cached scene rejected on subscribe and nonadjacent
+  label binding. Both failed before their fixes in tailnet Chromium. The final
+  optimized repair includes the next element after the container and its
+  binding component. The combined conformance sequence passed after optimization.
+- 95e6b1f round-trips a 4,690,248-byte raster. The portable JSON cap is 32 MiB.
+  dc53d33 reports history on subscription after idle eviction. e0a0970 restores
+  a compatible selection on activation failure. Release dry run 50518380379
+  exercised both compatibility outcomes without publishing.
+
+Run `CONFORMANCE_HOST=omarchy.tail5d69e.ts.net bun test/e2e/benchmark.ts --check`
+after building the mobile viewer. Each invocation starts a disposable engine
+and browser. The opt-in check exits nonzero for cold readiness over 4 s,
+either warm readiness over 1 s or either peer p95 over 150 ms.
+
+Readiness is the first browser animation frame with Live status and at least
+2,400 scene elements, measured from navigation start. After an offline edit,
+the frame must also contain `while-away` at x=137. This measures readiness,
+not physical display latency. The original Playwright duration (`harnessMs`)
+includes selector polling and reading transfer data. The peer test still
+uses the marker pixel plus one animation frame, with 20 ordinary and 20
+trace-confirmed queued samples per run.
+
+| Run | Cold / warm / edited readiness (ms) | Cold / warm / edited harness (ms) | Ordinary / queued p95 (ms) |
+| --- | --- | --- | --- |
+| 1 | 1905 / 910 / 833 | 1969 / 957 / 921 | 67 / 126 |
+| 2 | 1929 / 890 / 930 | 1999 / 995 / 970 | 75 / 146 |
+| 3 | 1856 / 905 / 949 | 2002 / 997 / 988 | 72 / 130 |
+
+All three final checks passed. Unchanged opens received HTTP 304 with zero
+body bytes. Edited opens downloaded a fresh compressed snapshot (68,626 to
+68,629 bytes, HTTP 200) and resumed on the socket. Incoming socket payload
+was 392 bytes at each open. The edited case still transfers a full snapshot.
+
+`benchmark.json` preserves final run 2. `benchmark-runs.csv` retains all series
+and misses. The full-scene label repair reached 664 ms queued p95. Stages
+edit, resume, static, fit and handshake introduce bounded repair, earlier
+snapshot validation, asset revalidation, viewport and socket startup changes
+respectively. These exploratory runs used harness time and sometimes exceeded
+1 s warm or 150 ms queued. The live series adds browser readiness and the
+value series requires the edited coordinate in that frame. Margins remain
+small. Treat the checks as machine-specific results.
