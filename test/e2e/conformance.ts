@@ -75,7 +75,9 @@ export async function conformance(host = "127.0.0.1") {
   });
   try {
     const executablePath = chromiumExecutable();
-    const browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
+    const launch = () => chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
+    const browser = await launch();
+    let peer: typeof browser | undefined;
     try {
       const url = "http://" + host + ":" + engine.port + "/b/" + FIXTURE_BOARD;
       function agent(...args: string[]) {
@@ -84,8 +86,9 @@ export async function conformance(host = "127.0.0.1") {
         });
         assert.equal(r.exitCode, 0, r.stderr.toString() + r.stdout.toString());
       }
+      peer = await launch();
       const a = await browser.newPage(),
-        b = await browser.newPage();
+        b = await peer.newPage();
       let disconnected = false,
         wire: WebSocketRoute | undefined;
       await a.routeWebSocket("**/v2", (route) => {
@@ -190,7 +193,7 @@ export async function conformance(host = "127.0.0.1") {
         "two browsers + CLI: create, drag, text, reorder, delete, undo, offline edit, concurrent agent edit, reconnect",
       );
     } finally {
-      await browser.close();
+      await Promise.all([browser.close(), peer?.close()]);
     }
   } finally {
     await engine.stop();
