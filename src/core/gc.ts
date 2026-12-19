@@ -37,6 +37,16 @@ export function collectGarbage(store: Store, board: string, options: GcOptions =
   });
 }
 
+/** One collection pass over every board in the store; boards with nothing to do are left out of the result. */
+export function collectAll(store: Store, options: GcOptions = {}): GcReport[] {
+  const out: GcReport[] = [];
+  for (const { id } of store.boardList()) {
+    const r = collectGarbage(store, id, options);
+    if (r && (r.purged.length || r.trimmedTx)) out.push(r);
+  }
+  return out;
+}
+
 /**
  * Whether a client that last saw `since` can catch up with a delta of everything changed after `since.rev`
  * (tombstones included). False means it needs a full snapshot: other epoch, a revision from the future, or one

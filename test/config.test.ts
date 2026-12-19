@@ -19,6 +19,7 @@ test("defaults with no file and no env", () => {
     publicOrigin: null,
     storeDir: "/home/someone/.local/state/agent-boards",
     exportDir: null,
+    txRetentionMs: 7 * 24 * 3600 * 1000,
     gatewayPort: 9443,
     gatewayOrigin: DEFAULT_GATEWAY_ORIGIN,
     file: null,
@@ -37,6 +38,7 @@ public_origin = "http://box.example.ts.net:4000"
 gateway_port = 9500
 gateway_origin = "https://box.example.ts.net:9500"
 export_dir = "~/mirror"
+tx_retention_days = 2
 `,
   );
   const fromFile = loadConfig(base);
@@ -49,6 +51,7 @@ export_dir = "~/mirror"
     gatewayPort: 9500,
     gatewayOrigin: "https://box.example.ts.net:9500",
     exportDir: "/home/someone/mirror",
+    txRetentionMs: 2 * 24 * 3600 * 1000,
     file,
   });
   const fromEnv = loadConfig({
@@ -61,6 +64,7 @@ export_dir = "~/mirror"
     AGENT_BOARDS_GATEWAY_PORT: "9600",
     AGENT_BOARDS_ORIGIN: "https://other:9600",
     AGENT_BOARDS_EXPORT_DIR: "/srv/mirror",
+    AGENT_BOARDS_TX_RETENTION_DAYS: "0.5",
   });
   expect(fromEnv).toMatchObject({
     port: 5000,
@@ -72,6 +76,7 @@ export_dir = "~/mirror"
     gatewayPort: 9600,
     gatewayOrigin: "https://other:9600",
     exportDir: "/srv/mirror",
+    txRetentionMs: 12 * 3600 * 1000,
   });
 });
 
@@ -86,6 +91,8 @@ test("rejects bad values, unknown keys and all-interface binds", () => {
   expect(bad('listen = ["0.0.0.0"]')).toThrow(/all interfaces/);
   expect(bad("", { AGENT_BOARDS_LISTEN: "127.0.0.1,::" })).toThrow(/all interfaces/);
   expect(bad('public_origin = "http://x/path"')).toThrow(/origin/);
+  expect(bad("tx_retention_days = 0")).toThrow(/tx_retention_days/);
+  expect(bad("", { AGENT_BOARDS_TX_RETENTION_DAYS: "soon" })).toThrow(/AGENT_BOARDS_TX_RETENTION_DAYS/);
 });
 
 function files(root: string): string[] {
