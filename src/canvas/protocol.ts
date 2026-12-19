@@ -6,7 +6,8 @@
 // wire to a machine ids are local to it.
 import type { CanvasElement, Paint } from "./types.ts";
 
-export const SIDECAR_PORT = 3077;
+/** Default engine port for clients without a config file (the Herdr mod). Servers and the CLI use src/config.ts. */
+export { DEFAULT_PORT as SIDECAR_PORT } from "../defaults.ts";
 export const DEFAULT_BOARD = "default";
 
 /** A board id split into machine (null = this one) and the board's local id. */

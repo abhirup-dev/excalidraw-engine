@@ -3,7 +3,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isLocalBoardId, SIDECAR_PORT } from "../src/canvas/protocol.ts";
+import { isLocalBoardId } from "../src/canvas/protocol.ts";
+import { loadConfig } from "../src/config.ts";
 import { logDir } from "../src/log/log.mjs";
 
 const usage = `excalidraw canvas <command> --board <name> [options]
@@ -31,8 +32,7 @@ export function target(args: string[], env = process.env) {
     throw Error(
       "Invalid board name. Use 1–64 letters, numbers, dots, hyphens or underscores, starting with a letter or number.",
     );
-  const port = Number(env.CANVAS_SIDECAR_PORT ?? SIDECAR_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error("Invalid CANVAS_SIDECAR_PORT");
+  const { port } = loadConfig(env);
   return { argv, board, port };
 }
 
@@ -126,7 +126,7 @@ async function main() {
   if (cmd === "daemon") return daemon(argv.slice(1), port);
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
   if (cmd === "share" && board) {
-    if (port !== SIDECAR_PORT || argv.length > 2 || (argv[1] && argv[1] !== "--revoke"))
+    if (port !== loadConfig().port || argv.length > 2 || (argv[1] && argv[1] !== "--revoke"))
       throw Error("Use canvas share --board NAME [--revoke] on the default engine");
     const { shareBoard } = await import("../src/sharing/share.ts");
     console.log(await shareBoard(board, argv[1] === "--revoke"));

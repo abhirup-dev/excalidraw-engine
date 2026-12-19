@@ -1,0 +1,122 @@
+// Engine configuration: ~/.config/agent-boards/config.toml, overridden by environment, over built-in defaults.
+// Precedence: env > file > default. No hostnames or ports are hard-coded anywhere else; constants elsewhere are
+// only the defaults used here.
+//
+//   # ~/.config/agent-boards/config.toml (every key optional)
+//   port = 3077                          # engine HTTP/WebSocket port          env CANVAS_SIDECAR_PORT
+//   listen = ["127.0.0.1"]               # addresses to bind, never 0.0.0.0   env AGENT_BOARDS_LISTEN (comma list)
+//   state_dir = "~/.local/state/herdr-draw"  # boards/ and logs/ live here    env AGENT_BOARDS_STATE_DIR
+//   boards_dir = "<state_dir>/boards"                                         env HERDR_DRAW_BOARDS
+//   logs_dir = "<state_dir>/logs"                                             env HERDR_DRAW_LOGS
+//   public_origin = "http://omarchy:3077"  # how other machines reach this one env AGENT_BOARDS_PUBLIC_ORIGIN
+//   gateway_port = 9443                  # legacy share gateway               env AGENT_BOARDS_GATEWAY_PORT
+//   gateway_origin = "https://host:9443" # legacy share-link origin           env AGENT_BOARDS_ORIGIN
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { DEFAULT_GATEWAY_ORIGIN, DEFAULT_GATEWAY_PORT, DEFAULT_PORT } from "./defaults.ts";
+
+export { DEFAULT_GATEWAY_ORIGIN, DEFAULT_GATEWAY_PORT, DEFAULT_PORT };
+
+export interface Config {
+  readonly port: number;
+  readonly listen: readonly string[];
+  readonly stateDir: string;
+  readonly boardsDir: string;
+  readonly logsDir: string;
+  readonly publicOrigin: string | null;
+  readonly gatewayPort: number;
+  readonly gatewayOrigin: string;
+  /** The config file that was read, or null when none exists. */
+  readonly file: string | null;
+}
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+const KEYS = new Set([
+  "port",
+  "listen",
+  "state_dir",
+  "boards_dir",
+  "logs_dir",
+  "public_origin",
+  "gateway_port",
+  "gateway_origin",
+]);
+
+export const configPath = (env: Env = process.env): string =>
+  env.AGENT_BOARDS_CONFIG ??
+  join(env.XDG_CONFIG_HOME ?? join(env.HOME ?? homedir(), ".config"), "agent-boards", "config.toml");
+
+const expand = (p: string, env: Env) => (p === "~" || p.startsWith("~/") ? join(env.HOME ?? homedir(), p.slice(1)) : p);
+
+/** 0 asks the OS for a free port (tests). */
+function port(value: unknown, name: string): number {
+  const n = typeof value === "string" ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`Invalid ${name}: ${value}`);
+  return n;
+}
+
+function listen(value: unknown, name: string): string[] {
+  const list = typeof value === "string" ? value.split(",").map((s) => s.trim()) : value;
+  if (!Array.isArray(list) || !list.length || list.some((a) => typeof a !== "string" || !a))
+    throw new Error(`Invalid ${name}: ${JSON.stringify(value)}`);
+  for (const a of list as string[])
+    if (a === "0.0.0.0" || a === "::" || a === "[::]") throw new Error(`${name}: refusing to bind all interfaces (${a})`);
+  return list as string[];
+}
+
+function origin(value: unknown, name: string): string {
+  if (typeof value !== "string") throw new Error(`Invalid ${name}`);
+  const url = new URL(value);
+  if (!/^https?:$/.test(url.protocol) || url.href !== `${url.origin}/` || url.username || url.password)
+    throw new Error(`${name} must be an http(s) origin with no path: ${value}`);
+  return url.origin;
+}
+
+function readFile(path: string): Record<string, unknown> | null {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+  const data = Bun.TOML.parse(text) as Record<string, unknown>;
+  for (const k of Object.keys(data)) if (!KEYS.has(k)) throw new Error(`${path}: unknown key "${k}"`);
+  return data;
+}
+
+export function loadConfig(env: Env = process.env): Config {
+  const path = configPath(env);
+  const raw = readFile(path);
+  const file = raw ?? {};
+  const pick = (envName: string, key: string): unknown => env[envName] ?? file[key];
+  const where = (envName: string, key: string) => (env[envName] !== undefined ? envName : `${path} ${key}`);
+  const str = (envName: string, key: string): string | undefined => {
+    const v = pick(envName, key);
+    if (v === undefined) return undefined;
+    if (typeof v !== "string" || !v) throw new Error(`Invalid ${where(envName, key)}`);
+    return expand(v, env);
+  };
+  const stateDir =
+    str("AGENT_BOARDS_STATE_DIR", "state_dir") ??
+    join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "herdr-draw");
+  const p = pick("CANVAS_SIDECAR_PORT", "port");
+  const l = pick("AGENT_BOARDS_LISTEN", "listen");
+  const po = pick("AGENT_BOARDS_PUBLIC_ORIGIN", "public_origin");
+  const gp = pick("AGENT_BOARDS_GATEWAY_PORT", "gateway_port");
+  const go = pick("AGENT_BOARDS_ORIGIN", "gateway_origin");
+  return {
+    port: p === undefined ? DEFAULT_PORT : port(p, where("CANVAS_SIDECAR_PORT", "port")),
+    listen: l === undefined ? ["127.0.0.1"] : listen(l, where("AGENT_BOARDS_LISTEN", "listen")),
+    stateDir,
+    boardsDir: str("HERDR_DRAW_BOARDS", "boards_dir") ?? join(stateDir, "boards"),
+    logsDir: str("HERDR_DRAW_LOGS", "logs_dir") ?? join(stateDir, "logs"),
+    publicOrigin: po === undefined ? null : origin(po, where("AGENT_BOARDS_PUBLIC_ORIGIN", "public_origin")),
+    gatewayPort: gp === undefined ? DEFAULT_GATEWAY_PORT : port(gp, where("AGENT_BOARDS_GATEWAY_PORT", "gateway_port")),
+    gatewayOrigin: go === undefined ? DEFAULT_GATEWAY_ORIGIN : origin(go, where("AGENT_BOARDS_ORIGIN", "gateway_origin")),
+    file: raw ? path : null,
+  };
+}

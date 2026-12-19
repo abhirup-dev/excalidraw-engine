@@ -1,6 +1,5 @@
 // Autosaved boards are readable Excalidraw scenes. A separate field preserves the original editable board.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { attachFiles, collectFiles } from "../board/media.ts";
 import { sceneFile } from "../board/scene-file.ts";
@@ -12,14 +11,14 @@ import {
   type Snapshot,
 } from "../board/store.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
+import { loadConfig } from "../config.ts";
 import { logger } from "../log/log.mjs";
 
 const debug = logger("sidecar").debug;
 const suffix = ".excalidraw";
 
-export const boardsDir = (env = process.env): string =>
-  env.HERDR_DRAW_BOARDS ??
-  path.join(env.XDG_STATE_HOME ?? path.join(os.homedir(), ".local/state"), "herdr-draw", "boards");
+/** Where boards are saved: config boards_dir / env HERDR_DRAW_BOARDS, default <state_dir>/boards. */
+export const boardsDir = (env = process.env): string => loadConfig(env).boardsDir;
 
 type Log = (msg: string) => void;
 interface SceneExtras {

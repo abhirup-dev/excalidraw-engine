@@ -86,7 +86,16 @@ export function unitPath(platform = process.platform, home = homedir()): string 
 /** The spec for this checkout: the Bun running now and the repo this file lives in. */
 export function currentSpec(env = process.env): UnitSpec {
   const extra: Record<string, string> = {};
-  for (const k of ["CANVAS_SIDECAR_PORT", "HERDR_DRAW_BOARDS", "HERDR_DRAW_LOGS", "AGENT_BOARDS_CONFIG"])
+  // Settings belong in config.toml; explicit env at install time is carried into the unit.
+  for (const k of [
+    "AGENT_BOARDS_CONFIG",
+    "CANVAS_SIDECAR_PORT",
+    "AGENT_BOARDS_LISTEN",
+    "AGENT_BOARDS_STATE_DIR",
+    "HERDR_DRAW_BOARDS",
+    "HERDR_DRAW_LOGS",
+    "AGENT_BOARDS_PUBLIC_ORIGIN",
+  ])
     if (env[k]) extra[k] = env[k] as string;
   return { bun: resolve(process.execPath), root: resolve(import.meta.dir, "../.."), env: extra };
 }
