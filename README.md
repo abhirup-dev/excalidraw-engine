@@ -62,6 +62,21 @@ excalidraw canvas add --one '{"id":"hello","type":"rectangle","x":0,"y":0,"width
 excalidraw canvas screenshot --out /tmp/smoke.png
 ```
 
+## Opening boards (plain Tailscale addresses)
+
+The engine serves the web viewer itself. Links are stateless: no tokens, no `tailscale serve`, the tailnet is the
+access control. It binds 127.0.0.1 and the machine's Tailscale IPv4 (never `0.0.0.0`), plain HTTP.
+
+| Open | URL |
+|---|---|
+| Board list (browser) | `http://<machine>:3077/` e.g. `http://omarchy:3077/` or `http://omarchy.tail5d69e.ts.net:3077/` |
+| One board, live | `http://<machine>:3077/b/<board>` |
+| On the same machine | `http://localhost:3077/b/<board>` |
+
+`excalidraw link <board>` prints the address for other machines. Browsers (`Accept: text/html`) get the viewer at
+`/b/<board>`; API clients keep the REST routes under `/b/<board>/...`. The viewer bundle must be built
+(`cd mobile && bun run build`) in the checkout the service runs.
+
 ## Backup and restore
 
 ```sh
@@ -78,11 +93,12 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | Key | Env | Default |
 |---|---|---|
 | `port` | `CANVAS_SIDECAR_PORT` | `3077` |
-| `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1"]` |
+| `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1", "tailscale"]` (`tailscale` = this machine's Tailscale IPv4, re-checked every 30 s) |
 | `state_dir` | `AGENT_BOARDS_STATE_DIR` | `$XDG_STATE_HOME/herdr-draw` (`~/.local/state/herdr-draw`) |
 | `boards_dir` | `HERDR_DRAW_BOARDS` | `<state_dir>/boards` |
 | `logs_dir` | `HERDR_DRAW_LOGS` | `<state_dir>/logs` |
-| `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none |
+| `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`excalidraw link` then uses the MagicDNS name) |
+| `viewer_dir` | `AGENT_BOARDS_VIEWER_DIR` | `<repo>/mobile/dist` |
 | `gateway_port` (legacy) | `AGENT_BOARDS_GATEWAY_PORT` | `9443` |
 | `gateway_origin` (legacy) | `AGENT_BOARDS_ORIGIN` | the old Mac tailnet origin |
 

@@ -12,7 +12,7 @@ test("defaults with no file and no env", () => {
   const c = loadConfig({ HOME: "/home/someone", AGENT_BOARDS_CONFIG: join(dir, "missing.toml") });
   expect(c).toMatchObject({
     port: 3077,
-    listen: ["127.0.0.1"],
+    listen: ["127.0.0.1", "tailscale"],
     stateDir: "/home/someone/.local/state/herdr-draw",
     boardsDir: "/home/someone/.local/state/herdr-draw/boards",
     logsDir: "/home/someone/.local/state/herdr-draw/logs",

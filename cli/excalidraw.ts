@@ -9,6 +9,7 @@ import { logDir } from "../src/log/log.mjs";
 
 const usage = `excalidraw canvas <command> --board <name> [options]
   open        Open this board (Agent Boards app on macOS, the browser elsewhere)
+  link B      Print the board's address for other tailnet machines: http://<machine>:<port>/b/<board>
   share       Create a 7-day mobile edit link, or revoke all links with --revoke
   status      Show board and viewer counts, engine version
   backup F    Write boards, snapshots, images and comments to F (.tar.gz); safe while the engine runs
@@ -122,6 +123,14 @@ async function main() {
     return run(["help", ...argv.slice(1)], { url: "" });
   }
   if (cmd === "daemon") return daemon(argv.slice(1), port);
+  if (cmd === "link") {
+    const name = argv[1] ?? board;
+    if (!name || argv.length > 2 || !isLocalBoardId(name)) throw Error("Usage: excalidraw link <board>");
+    const { boardOrigin, tailnet } = await import("../src/sidecar/tailnet.ts");
+    const config = loadConfig();
+    console.log(`${boardOrigin(config.port, config.publicOrigin, tailnet())}/b/${name}`);
+    return 0;
+  }
   if (cmd === "backup" || cmd === "restore") {
     if (argv.length !== 2 || !argv[1]) throw Error(`Usage: excalidraw ${cmd} <file.tar.gz>`);
     const { backup, restore } = await import("../src/backup.ts");

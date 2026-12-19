@@ -15,11 +15,14 @@ import { brief, logger } from "../log/log.mjs";
 import type { Remote } from "./boards.ts";
 import { Registry } from "./boards.ts";
 import { type RawElement, stableSeed, withSeeds } from "./diff.ts";
-import { sidecarFetch } from "./http.ts";
+import { type SocketData, sidecarFetch } from "./http.ts";
+import { openStore } from "../sharing/store.ts";
+import { type Tailnet, tailnet } from "./tailnet.ts";
+import { parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
 import { acquireLock, LockHeld, lockPath } from "./lock.ts";
 import { BoardSaver } from "./save.ts";
 
-type Socket = ServerWebSocket<unknown>;
+type Socket = ServerWebSocket<SocketData>;
 export interface Host {
   relay?: Remote;
   cacheImage?(element: import("../canvas/types.ts").CanvasElement): string | undefined;
@@ -85,31 +88,132 @@ export function startEngine(host: Host = {}) {
     );
   }
 
-  // One listener per configured address (127.0.0.1 by default), all on the same port and handlers.
-  const servers: ReturnType<typeof Bun.serve>[] = [];
+  // Web viewers: one per socket on /b/<board>/socket, fed through the same registry as mods (paints stripped).
+  const viewerProxies = new WeakMap<Socket, { send(data: string): void }>();
+  const reviewers = new Map<string, Set<Socket>>();
+  let reviews: ReturnType<typeof openStore> | undefined;
+  const reviewStore = () => {
+    reviews ??= openStore();
+    return reviews;
+  };
+  function viewerOpen(ws: Socket, board: string) {
+    const proxy = {
+      send(data: string) {
+        if (ws.send(stripPaints(data)) === 0) ws.close(4010, "Backpressure");
+      },
+    };
+    viewerProxies.set(ws, proxy);
+    const peers = reviewers.get(board) ?? new Set<Socket>();
+    reviewers.set(board, peers);
+    peers.add(ws);
+    ws.send(JSON.stringify({ review: reviewStore().read(board) }));
+    boards
+      .onClient(proxy, board, { type: "subscribe" })
+      .catch((err: unknown) => log(`${board} viewer subscribe failed: ${String(err)}`));
+  }
+  function viewerMessage(ws: Socket, board: string, data: string) {
+    const proxy = viewerProxies.get(ws);
+    if (!proxy) return;
+    let m: ViewerMessage;
+    try {
+      m = parseViewerMessage(board, data);
+    } catch (e) {
+      log.debug(`viewer ${socketId(ws)} ${board} sent an invalid message: ${String(e)}`);
+      ws.close(4000, "Invalid board message");
+      return;
+    }
+    if (m.kind === "ops")
+      boards.onClient(proxy, board, m.msg).catch((err: unknown) => log(`${board} viewer ops failed: ${String(err)}`));
+    else if (m.kind === "review") {
+      const store = reviewStore();
+      const ok = store.write(board, m.version, m.value);
+      const reply = JSON.stringify({ review: store.read(board), conflict: !ok });
+      ws.send(reply);
+      if (ok) for (const peer of reviewers.get(board) ?? []) if (peer !== ws) peer.send(reply);
+    }
+  }
+  function viewerClose(ws: Socket, board: string) {
+    const proxy = viewerProxies.get(ws);
+    if (proxy) boards.unsubscribe(proxy as unknown as Socket);
+    reviewers.get(board)?.delete(ws);
+  }
+
+  // Listeners: every literal address in `listen` (127.0.0.1 by default) plus, for "tailscale", this machine's
+  // Tailscale IPv4, re-checked every 30 s so the engine binds when tailscaled comes up later or the IP changes.
+  const literal = config.listen.filter((a) => a !== "tailscale");
+  const wantTailnet = config.listen.includes("tailscale");
+  let net: Tailnet | null = wantTailnet ? tailnet() : null;
+  const servers = new Map<string, ReturnType<typeof Bun.serve>>();
+  const extraHosts = () => {
+    const names = [...servers.keys()].filter((a) => a !== "127.0.0.1");
+    if (net?.dnsName) names.push(net.dnsName);
+    if (net?.hostName) names.push(net.hostName);
+    if (config.publicOrigin) names.push(new URL(config.publicOrigin).hostname);
+    return names;
+  };
+  const fetch = sidecarFetch(boards, process.env.HERDR_DRAW_ALLOWED_ORIGINS ?? "", log.debug, {
+    hosts: extraHosts,
+    viewerDir: config.viewerDir,
+  });
+  let boundPort = port;
   try {
-    for (const hostname of config.listen) servers.push(serve(hostname, servers[0]?.port ?? port));
+    for (const hostname of literal.length ? literal : ["127.0.0.1"]) {
+      const s = serve(hostname, boundPort);
+      servers.set(hostname, s);
+      boundPort = s.port as number;
+    }
+    if (net) servers.set(net.ip, serve(net.ip, boundPort));
   } catch (e) {
-    for (const s of servers) s.stop(true);
+    for (const s of servers.values()) s.stop(true);
     release();
     throw e;
   }
-  const server = servers[0] as ReturnType<typeof Bun.serve>;
+  if (wantTailnet) {
+    const recheck = setInterval(() => {
+      const next = tailnet();
+      if (next?.ip === net?.ip) {
+        net = next;
+        return;
+      }
+      if (net) {
+        servers.get(net.ip)?.stop(true);
+        servers.delete(net.ip);
+        log(`tailnet address ${net.ip} gone`);
+      }
+      net = next;
+      if (!net) return;
+      try {
+        servers.set(net.ip, serve(net.ip, boundPort));
+        log(`listening on tailnet http://${net.ip}:${boundPort} (${net.dnsName ?? "no MagicDNS"})`);
+      } catch (e) {
+        log(`could not bind tailnet ${net.ip}:${boundPort}: ${String(e)}`);
+        net = null;
+      }
+    }, 30_000);
+    recheck.unref();
+  }
+  const server = servers.values().next().value as ReturnType<typeof Bun.serve>;
   log(
-    `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on ${config.listen.map((h) => `http://${h}:${server.port}`).join(", ")} (boards at /b/<board>/api, mods at ws://127.0.0.1:${server.port}/)`,
+    `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on ${[...servers.keys()].map((h) => `http://${h}:${boundPort}`).join(", ")} (boards at /b/<board>, mods at ws://127.0.0.1:${boundPort}/)`,
   );
   return server;
 
   function serve(hostname: string, at: number) {
-    return Bun.serve({
+    return Bun.serve<SocketData>({
       port: at,
       hostname,
-      fetch: sidecarFetch(boards, process.env.HERDR_DRAW_ALLOWED_ORIGINS ?? "", log.debug),
+      fetch,
       websocket: {
-        open: (ws) => log.debug(`ws ${socketId(ws)} open`),
-        message: (ws, data) => onMessage(ws, String(data)),
+        maxPayloadLength: 16 * 1024 * 1024,
+        open: (ws) => {
+          log.debug(`ws ${socketId(ws)} open${ws.data?.viewer ? ` (viewer ${ws.data.viewer})` : ""}`);
+          if (ws.data?.viewer) viewerOpen(ws, ws.data.viewer);
+        },
+        message: (ws, data) =>
+          ws.data?.viewer ? viewerMessage(ws, ws.data.viewer, String(data)) : onMessage(ws, String(data)),
         close: (ws, code) => {
           log.debug(`ws ${socketId(ws)} closed (${code})`);
+          if (ws.data?.viewer) return viewerClose(ws, ws.data.viewer);
           host.close?.(ws);
           boards.unsubscribe(ws);
         },

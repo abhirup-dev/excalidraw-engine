@@ -34,8 +34,26 @@ export function parseNativeLink(raw: string) {
   }
 }
 
-export function boardConnection(link: NonNullable<ReturnType<typeof parseLink>>) {
+/**
+ * A board address served by the engine itself: http://<machine>:<port>/b/<board>, stateless, no token
+ * (owner direction 2026-12-19: the tailnet is the access control). Only on the page's own origin.
+ */
+export function parseBoardPath(raw: string, trusted: string) {
+  try {
+    const u = new URL(raw);
+    const m = /^\/b\/([^/]+)\/?$/.exec(u.pathname);
+    const board = m?.[1] ? decodeURIComponent(m[1]) : "";
+    if (u.origin !== trusted || u.username || u.password || !isLocalBoardId(board)) return null;
+    return { board, token: "", url: `${u.origin}/b/${board}`, direct: true as const };
+  } catch {
+    return null;
+  }
+}
+
+export function boardConnection(link: { board: string; url: string; direct?: boolean }) {
   const base = new URL(link.url).origin;
+  if (link.direct)
+    return { socket: `${base.replace(/^http/, "ws")}/b/${link.board}/socket`, reviewScope: `${base}/b/${link.board}` };
   return {
     socket: base.replace(/^http/, "ws") + "/socket/" + link.board,
     // Keep pre-existing Android drafts on the original server.
