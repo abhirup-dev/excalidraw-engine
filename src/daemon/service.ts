@@ -1,0 +1,134 @@
+// Supervisor units for the board engine: a systemd user service on Linux, a launchd agent on macOS. Clients never
+// spawn the engine; they ask the supervisor (`excalidraw daemon start`) and fail with the install command otherwise.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+export const SERVICE = "agent-boards";
+export const LAUNCHD_LABEL = "dev.abhirup.agent-boards";
+
+export interface UnitSpec {
+  /** Absolute path of the Bun binary the service runs (a pinned install, never a working-tree shim). */
+  readonly bun: string;
+  /** Absolute path of the repo (or install dir) holding src/sidecar/main.ts. */
+  readonly root: string;
+  /** Extra environment for the engine, e.g. CANVAS_SIDECAR_PORT. */
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+const entry = (spec: UnitSpec) => join(spec.root, "src/sidecar/main.ts");
+
+function assertAbsolute(spec: UnitSpec) {
+  for (const p of [spec.bun, spec.root])
+    if (!p.startsWith("/")) throw new Error(`Service paths must be absolute: ${p}`);
+}
+
+export function systemdUnit(spec: UnitSpec): string {
+  assertAbsolute(spec);
+  const env = Object.entries(spec.env ?? {}).map(([k, v]) => `Environment=${k}=${v}`);
+  return `[Unit]
+Description=Agent Boards board engine
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${spec.root}
+ExecStart=${spec.bun} ${entry(spec)}
+${env.length ? `${env.join("\n")}\n` : ""}Restart=on-failure
+RestartSec=1
+# The lock file in the state dir keeps one engine per host; a killed engine's lock is taken over on restart.
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export function launchdPlist(spec: UnitSpec, logDir: string): string {
+  assertAbsolute(spec);
+  const env = Object.entries(spec.env ?? {})
+    .map(([k, v]) => `      <key>${xml(k)}</key><string>${xml(v)}</string>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key><string>${LAUNCHD_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>${xml(spec.bun)}</string>
+      <string>${xml(entry(spec))}</string>
+    </array>
+    <key>WorkingDirectory</key><string>${xml(spec.root)}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+${env}
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>StandardOutPath</key><string>${xml(join(logDir, "engine.out.log"))}</string>
+    <key>StandardErrorPath</key><string>${xml(join(logDir, "engine.err.log"))}</string>
+  </dict>
+</plist>
+`;
+}
+
+export function unitPath(platform = process.platform, home = homedir()): string {
+  return platform === "darwin"
+    ? join(home, "Library/LaunchAgents", `${LAUNCHD_LABEL}.plist`)
+    : join(home, ".config/systemd/user", `${SERVICE}.service`);
+}
+
+/** The spec for this checkout: the Bun running now and the repo this file lives in. */
+export function currentSpec(env = process.env): UnitSpec {
+  const extra: Record<string, string> = {};
+  for (const k of ["CANVAS_SIDECAR_PORT", "HERDR_DRAW_BOARDS", "HERDR_DRAW_LOGS", "AGENT_BOARDS_CONFIG"])
+    if (env[k]) extra[k] = env[k] as string;
+  return { bun: resolve(process.execPath), root: resolve(import.meta.dir, "../.."), env: extra };
+}
+
+type Run = (cmd: string, args: string[]) => { status: number | null; stdout: string; stderr: string };
+const run: Run = (cmd, args) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error ? String(r.error) : "") };
+};
+
+export interface ServiceOps {
+  readonly platform?: NodeJS.Platform;
+  readonly home?: string;
+  readonly run?: Run;
+}
+
+/** Writes the unit for this platform and reloads the supervisor. Returns the unit path. */
+export function install(spec: UnitSpec, logDir: string, ops: ServiceOps = {}): string {
+  const platform = ops.platform ?? process.platform;
+  const path = unitPath(platform, ops.home);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, platform === "darwin" ? launchdPlist(spec, logDir) : systemdUnit(spec));
+  if (platform !== "darwin") (ops.run ?? run)("systemctl", ["--user", "daemon-reload"]);
+  return path;
+}
+
+export const installed = (ops: ServiceOps = {}): boolean => existsSync(unitPath(ops.platform, ops.home));
+
+/** start | stop | restart | status through the supervisor. */
+export function control(action: "start" | "stop" | "restart" | "status", ops: ServiceOps = {}) {
+  const platform = ops.platform ?? process.platform;
+  const exec = ops.run ?? run;
+  if (platform !== "darwin") {
+    if (action === "start") return exec("systemctl", ["--user", "enable", "--now", SERVICE]);
+    return exec("systemctl", ["--user", action, SERVICE]);
+  }
+  const uid = process.getuid?.() ?? 0;
+  const target = `gui/${uid}/${LAUNCHD_LABEL}`;
+  if (action === "start") return exec("launchctl", ["bootstrap", `gui/${uid}`, unitPath(platform, ops.home)]);
+  if (action === "stop") return exec("launchctl", ["bootout", target]);
+  if (action === "restart") return exec("launchctl", ["kickstart", "-k", target]);
+  return exec("launchctl", ["print", target]);
+}
+
+export const installHint = "Board engine is not running. Install and start it: excalidraw daemon install && excalidraw daemon start";
