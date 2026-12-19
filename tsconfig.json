@@ -1,1 +1,1 @@
-{"extends":"./tsconfig.base.json","compilerOptions":{"lib":["es2023"],"types":["bun"],"allowJs":true},"include":["src","test","cli","client/session.ts","client/outbox.ts","client/outbox-file.ts","client/outbox-idb.ts"]}
+{"extends":"./tsconfig.base.json","compilerOptions":{"lib":["es2023"],"types":["bun"],"allowJs":true},"include":["src","test","cli","client/session.ts","client/outbox.ts","client/outbox-file.ts","client/outbox-idb.ts","client/excalidraw-binding.ts"]}

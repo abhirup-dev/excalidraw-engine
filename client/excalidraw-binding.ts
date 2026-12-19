@@ -1,0 +1,494 @@
+// excalidraw-binding (docs/PLATFORM-PROPOSAL.md section 3.1, B2-07): binds an Excalidraw editor, through its public
+// imperative API only, to a client session. Local editor changes become ops (one transaction per capture); an
+// element being drawn, dragged, resized or text-edited is deferred until the gesture ends, and remote changes to it
+// are held until then too. Remote changes are applied outside undo (captureUpdate NEVER), with the client's own
+// unacknowledged edits laid over them so a remote patch never overwrites a pending edit. Ported from client/sync.js
+// (the v1 viewer sync), minus what v2 makes unnecessary: acks replace state-matching confirmation, the session's
+// outbox replaces the localStorage journal.
+import {
+  type CanonicalElement,
+  ELEMENT_TYPES,
+  elementProblems,
+  type FileInfo,
+  type Op,
+  PROTECTED_FIELDS,
+  SERVER_FIELDS,
+  SHORTHAND_FIELDS,
+} from "../src/protocol/index.ts";
+import type { Ack, BoardState, Delta, PendingTx, SessionOptions } from "./session.ts";
+
+/** An element as the editor holds it (a complete upstream element, as canonical elements are). */
+export interface EditorElement {
+  readonly id: string;
+  readonly type: string;
+  readonly version: number;
+  readonly versionNonce: number;
+  readonly isDeleted: boolean;
+  readonly [field: string]: unknown;
+}
+
+/** A file as the editor holds it (BinaryFileData). */
+export interface EditorFile {
+  readonly id: string;
+  readonly mimeType: string;
+  readonly dataURL: string;
+  readonly created: number;
+  readonly [field: string]: unknown;
+}
+
+/** The slice of the editor's app state that says which elements are mid-gesture. */
+export interface EditorAppState {
+  readonly newElement?: { readonly id: string } | null;
+  readonly resizingElement?: { readonly id: string } | null;
+  readonly editingTextElement?: { readonly id: string } | null;
+  readonly selectedElementsAreBeingDragged?: boolean;
+  readonly selectedElementIds?: Readonly<Record<string, boolean>>;
+}
+
+/** The public ExcalidrawImperativeAPI methods the binding uses. */
+export interface EditorApi {
+  getSceneElementsIncludingDeleted(): readonly EditorElement[];
+  getAppState(): EditorAppState;
+  onChange(listener: () => void): () => void;
+  updateScene(scene: { elements: readonly EditorElement[]; captureUpdate: "NEVER" }): void;
+  getFiles(): Readonly<Record<string, EditorFile>>;
+  addFiles(files: EditorFile[]): void;
+}
+
+/** How image bytes move: uploaded before the element that uses them is sent, downloaded when a remote one arrives. */
+export interface FileTransport {
+  upload(file: EditorFile): Promise<void>;
+  download(fileId: string, info: FileInfo): Promise<EditorFile | null>;
+}
+
+/** What the binding needs from a session (client/session.ts implements it). */
+export interface BindingSession {
+  transact(ops: readonly Op[]): string;
+  readonly pending: readonly PendingTx[];
+}
+
+export interface BindingOptions {
+  readonly editor: EditorApi;
+  /** Repairs bindings and fills defaults before elements reach the editor (restoreElements with repairBindings). */
+  readonly restore?: (elements: EditorElement[]) => readonly EditorElement[];
+  readonly files?: FileTransport;
+  /** Element types the editor shows; others stay on the board untouched. Default: every type but `selection`. */
+  readonly types?: readonly string[];
+  onError?(error: unknown): void;
+}
+
+/** Fields never sent in a `set`: identity, clocks, tombstone state, server bookkeeping, and `updated`. */
+const NOT_SET: ReadonlySet<string> = new Set([...PROTECTED_FIELDS, ...SHORTHAND_FIELDS, "updated"]);
+const BOUND_TEXT_LAYOUT = ["x", "y", "width", "height"];
+
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a);
+  const rb = b as Record<string, unknown>;
+  return ka.length === Object.keys(rb).length && ka.every((k) => sameValue((a as Record<string, unknown>)[k], rb[k]));
+}
+
+/** The fields of `after` a `set` must carry to turn `before` into it. */
+export function changedFields(before: object, after: EditorElement): Record<string, unknown> {
+  const b = before as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(after)) if (!NOT_SET.has(k) && !sameValue(b[k], v)) out[k] = v;
+  // A bound text's layout follows its container; editors measure fonts differently, so it is never sent alone.
+  if (after.type === "text" && after.containerId && b.containerId === after.containerId)
+    for (const k of BOUND_TEXT_LAYOUT) delete out[k];
+  return out;
+}
+
+/** Ids the editor is mid-gesture on: their local changes wait, and remote changes to them are held. */
+export function activeIds(state: EditorAppState): Set<string> {
+  const ids = [state.newElement?.id, state.resizingElement?.id, state.editingTextElement?.id].filter(
+    (id): id is string => !!id,
+  );
+  if (state.selectedElementsAreBeingDragged)
+    for (const [id, on] of Object.entries(state.selectedElementIds ?? {})) if (on) ids.push(id);
+  return new Set(ids);
+}
+
+/** An editor element as a canonical one: no server bookkeeping, shorthand or inline image data. */
+function canonical(el: EditorElement): CanonicalElement {
+  const out: Record<string, unknown> = { ...el };
+  for (const k of [...SERVER_FIELDS, ...SHORTHAND_FIELDS]) delete out[k];
+  const custom = out.customData as Record<string, unknown> | undefined;
+  if (custom && "agentFile" in custom) {
+    const { agentFile: _f, ...rest } = custom;
+    if (Object.keys(rest).length) out.customData = rest;
+    else delete out.customData;
+  }
+  return out as unknown as CanonicalElement;
+}
+
+/** A canonical element as the editor takes it. */
+function editorElement(el: CanonicalElement): EditorElement {
+  const out: Record<string, unknown> = { ...el };
+  for (const k of SERVER_FIELDS) delete out[k];
+  return out as unknown as EditorElement;
+}
+
+/**
+ * Live elements with a valid fractional index in index order, everything else in place: restore repairs indices
+ * from array order, so the array must already be in board order.
+ */
+export function orderedForRestore(elements: readonly EditorElement[]): EditorElement[] {
+  const indexed = (el: EditorElement) =>
+    !el.isDeleted && typeof el.index === "string" && /^[A-Za-z][A-Za-z0-9]+$/.test(el.index);
+  const sorted = elements.filter(indexed).sort((a, b) => {
+    const x = a.index as string;
+    const y = b.index as string;
+    return x < y ? -1 : x > y ? 1 : 0;
+  });
+  let cursor = 0;
+  return elements.map((el) => (indexed(el) ? (sorted[cursor++] as EditorElement) : el));
+}
+
+/** Live elements no longer point at deleted ones (restore treats tombstones as existing ids). */
+export function withoutDeletedBindings(elements: readonly EditorElement[]): EditorElement[] {
+  const deleted = new Set(elements.filter((e) => e.isDeleted).map((e) => e.id));
+  if (!deleted.size) return [...elements];
+  return elements.map((el) => {
+    if (el.isDeleted) return el;
+    const next: Record<string, unknown> = { ...el };
+    let changed = false;
+    if (deleted.has(el.containerId as string)) {
+      next.containerId = null;
+      changed = true;
+    }
+    for (const end of ["startBinding", "endBinding"]) {
+      const b = el[end] as { elementId?: string } | null | undefined;
+      if (b?.elementId && deleted.has(b.elementId)) {
+        next[end] = null;
+        changed = true;
+      }
+    }
+    const bound = el.boundElements as { id: string }[] | null | undefined;
+    if (bound?.some((b) => deleted.has(b.id))) {
+      next.boundElements = bound.filter((b) => !deleted.has(b.id));
+      changed = true;
+    }
+    return changed ? (next as EditorElement) : el;
+  });
+}
+
+/** What the client's unacknowledged transactions do to one element, in order. */
+interface Overlay {
+  created?: CanonicalElement;
+  deleted?: boolean;
+  fields: Record<string, unknown>;
+}
+
+function overlays(pending: readonly PendingTx[]): Map<string, Overlay> {
+  const out = new Map<string, Overlay>();
+  const at = (id: string) => {
+    let o = out.get(id);
+    if (!o) out.set(id, (o = { fields: {} }));
+    return o;
+  };
+  for (const tx of pending)
+    for (const op of tx.ops) {
+      if (op.op === "create") Object.assign(at(op.element.id), { created: op.element, deleted: false, fields: {} });
+      else if (op.op === "set") Object.assign(at(op.id).fields, op.fields);
+      else if (op.op === "delete") for (const id of op.ids) at(id).deleted = true;
+      else if (op.op === "restore") for (const id of op.ids) at(id).deleted = false;
+    }
+  return out;
+}
+
+const sameContent = (a: EditorElement, b: EditorElement) => {
+  const strip = ({ version: _v, versionNonce: _n, updated: _u, ...rest }: EditorElement) => rest;
+  return sameValue(strip(a), strip(b));
+};
+
+export class ExcalidrawBinding {
+  private readonly editor: EditorApi;
+  private readonly types: ReadonlySet<string>;
+  private session: BindingSession | null = null;
+  /** The engine's state, as last heard (snapshot, deltas, acks). */
+  private shadow = new Map<string, CanonicalElement>();
+  /** The editor's elements as of the last capture or apply. */
+  private baseline = new Map<string, EditorElement>();
+  /** Remote states for elements that were mid-gesture when they arrived. */
+  private readonly held = new Set<string>();
+  private readonly fileInfo = new Map<string, FileInfo>();
+  private readonly fetching = new Set<string>();
+  private applying = false;
+  private unsubscribe: (() => void) | null = null;
+  private chain: Promise<void> = Promise.resolve();
+  private queued = 0;
+
+  constructor(private readonly opts: BindingOptions) {
+    this.editor = opts.editor;
+    this.types = new Set(opts.types ?? ELEMENT_TYPES.filter((t) => t !== "selection"));
+  }
+
+  /** Session callbacks: spread into the session's options. */
+  readonly handlers: Pick<SessionOptions, "onSnapshot" | "onDelta" | "onAck" | "onNack"> = {
+    onSnapshot: (state: BoardState) => this.snapshot(state),
+    onDelta: (delta: Delta) => this.remote(delta.elements, delta.files),
+    onAck: (ack: Ack) => this.remote(ack.elements, {}),
+    onNack: () => this.apply([]),
+  };
+
+  /** Starts capturing editor changes into the session. Pending edits (from a durable outbox) show at once. */
+  attach(session: BindingSession): void {
+    this.session = session;
+    this.baseline = this.read();
+    this.unsubscribe = this.editor.onChange(() => this.changed());
+    if (session.pending.length) this.apply([]);
+  }
+
+  stop(): void {
+    this.capture();
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.session = null;
+  }
+
+  private read(): Map<string, EditorElement> {
+    return new Map(this.editor.getSceneElementsIncludingDeleted().map((e) => [e.id, e]));
+  }
+
+  private changed(): void {
+    if (this.applying || !this.session) return;
+    try {
+      this.capture();
+      if (this.held.size) {
+        const active = activeIds(this.editor.getAppState());
+        if ([...this.held].some((id) => !active.has(id))) this.apply([]);
+      }
+    } catch (e) {
+      this.opts.onError?.(e);
+    }
+  }
+
+  /** Turns editor changes since the baseline into one transaction (elements mid-gesture wait). */
+  private capture(): void {
+    if (!this.session) return;
+    const current = this.read();
+    const active = activeIds(this.editor.getAppState());
+    const ops: Op[] = [];
+    for (const id of new Set([...this.baseline.keys(), ...current.keys()])) {
+      if (active.has(id)) continue;
+      const before = this.baseline.get(id);
+      const after = current.get(id);
+      if (before === after) continue;
+      if (after) this.baseline.set(id, after);
+      else this.baseline.delete(id);
+      if ((after && !this.types.has(after.type)) || (before && !this.types.has(before.type))) continue;
+      ops.push(...this.diff(id, before, after));
+    }
+    if (ops.length) this.send(ops);
+  }
+
+  private diff(id: string, before: EditorElement | undefined, after: EditorElement | undefined): Op[] {
+    const wasLive = !!before && !before.isDeleted;
+    const isLive = !!after && !after.isDeleted;
+    if (!isLive) return wasLive ? [{ op: "delete", ids: [id] }] : [];
+    const el = after as EditorElement;
+    const known = this.shadow.get(id);
+    if (!wasLive) {
+      if (!known) {
+        const element = canonical(el);
+        const problems = elementProblems(element);
+        if (problems.length) {
+          this.opts.onError?.(new Error(`${id} stays local: ${problems.join("; ")}`));
+          return [];
+        }
+        return [{ op: "create", element }];
+      }
+      const fields = changedFields(known, el);
+      const restore: Op[] = known.isDeleted ? [{ op: "restore", ids: [id] }] : [];
+      return Object.keys(fields).length ? [...restore, this.set(id, fields)] : restore;
+    }
+    const fields = changedFields(before as EditorElement, el);
+    return Object.keys(fields).length ? [this.set(id, fields)] : [];
+  }
+
+  private set(id: string, fields: Record<string, unknown>): Op {
+    const known = this.shadow.get(id);
+    return {
+      op: "set",
+      id,
+      fields,
+      ...(known ? { base: { version: known.version, nonce: known.versionNonce } } : {}),
+    };
+  }
+
+  /** Sends in capture order; a transaction that uses an image not yet on the engine waits for its upload. */
+  private send(ops: Op[]): void {
+    const uploads = this.uploadsFor(ops);
+    if (!uploads.length && this.queued === 0) {
+      this.transact(ops);
+      return;
+    }
+    this.queued++;
+    this.chain = this.chain
+      .then(() => Promise.all(uploads))
+      .then(
+        () => this.transact(ops),
+        (e) => this.opts.onError?.(e),
+      )
+      .finally(() => {
+        this.queued--;
+      });
+  }
+
+  private transact(ops: Op[]): void {
+    try {
+      this.session?.transact(ops);
+    } catch (e) {
+      this.opts.onError?.(e);
+    }
+  }
+
+  private uploadsFor(ops: readonly Op[]): Promise<void>[] {
+    const files = this.opts.files;
+    if (!files) return [];
+    const out: Promise<void>[] = [];
+    for (const op of ops) {
+      const fileId =
+        op.op === "create" ? op.element.fileId : op.op === "set" ? (op.fields.fileId as unknown) : undefined;
+      if (typeof fileId !== "string" || this.fileInfo.has(fileId)) continue;
+      const file = this.editor.getFiles()[fileId];
+      if (!file) continue;
+      out.push(
+        files.upload(file).then(() => {
+          this.fileInfo.set(fileId, { hash: "", mime: file.mimeType, size: 0 });
+        }),
+      );
+    }
+    return out;
+  }
+
+  private snapshot(state: BoardState): void {
+    this.shadow = new Map(state.elements.map((e) => [e.id, e]));
+    this.noteFiles(state.files);
+    this.apply([...this.shadow.keys()], true);
+  }
+
+  private remote(elements: readonly CanonicalElement[], files: Readonly<Record<string, FileInfo>>): void {
+    for (const e of elements) this.shadow.set(e.id, e);
+    this.noteFiles(files);
+    this.apply(elements.map((e) => e.id));
+  }
+
+  private noteFiles(files: Readonly<Record<string, FileInfo>>): void {
+    for (const [id, info] of Object.entries(files)) this.fileInfo.set(id, info);
+  }
+
+  /**
+   * Brings the editor to the engine's state for `ids` (plus held elements no longer mid-gesture and everything the
+   * pending transactions touch), with pending edits laid over it, outside undo. `full` (a snapshot): editor elements
+   * the engine does not have and no pending edit explains are deleted.
+   */
+  private apply(ids: readonly string[], full = false): void {
+    this.capture();
+    const active = activeIds(this.editor.getAppState());
+    const pending = overlays(this.session?.pending ?? []);
+    const current = this.read();
+    const touched = new Set([...ids, ...pending.keys(), ...this.held]);
+    if (full) for (const id of current.keys()) touched.add(id);
+    const next = new Map(current);
+    let changed = false;
+    for (const id of touched) {
+      if (active.has(id)) {
+        if (this.shadow.has(id)) this.held.add(id);
+        continue;
+      }
+      this.held.delete(id);
+      const cur = current.get(id);
+      if (cur && !this.types.has(cur.type)) continue;
+      const server = this.shadow.get(id);
+      if (server && !this.types.has(server.type)) continue;
+      const value = this.merge(server, pending.get(id), cur, full);
+      if (!value || (cur && sameContent(cur, value))) continue;
+      next.set(id, value);
+      changed = true;
+    }
+    if (changed) {
+      const elements = withoutDeletedBindings(orderedForRestore([...next.values()]));
+      this.applying = true;
+      try {
+        this.editor.updateScene({ elements: this.opts.restore?.(elements) ?? elements, captureUpdate: "NEVER" });
+      } finally {
+        this.applying = false;
+      }
+      // What was just applied is not a local edit; elements mid-gesture keep their old baseline.
+      for (const [id, el] of this.read()) if (!active.has(id)) this.baseline.set(id, el);
+    }
+    this.fetchFiles();
+  }
+
+  private merge(
+    server: CanonicalElement | undefined,
+    pend: Overlay | undefined,
+    cur: EditorElement | undefined,
+    full: boolean,
+  ): EditorElement | undefined {
+    const version = Math.max(cur?.version ?? 0, server?.version ?? 0);
+    if (!pend) {
+      if (server) return { ...editorElement(server), version };
+      if (cur && full && !cur.isDeleted) return { ...cur, isDeleted: true };
+      return undefined;
+    }
+    const base = pend.created ?? server ?? cur;
+    if (!base) return undefined;
+    const value: Record<string, unknown> = { ...(base === cur ? cur : editorElement(base as CanonicalElement)) };
+    Object.assign(value, pend.fields, { version: Math.max(version, (base as EditorElement).version) });
+    if (pend.deleted !== undefined) value.isDeleted = pend.deleted;
+    return value as EditorElement;
+  }
+
+  /** Downloads image files the editor lacks for elements it shows. */
+  private fetchFiles(): void {
+    const files = this.opts.files;
+    if (!files) return;
+    const have = this.editor.getFiles();
+    for (const el of this.editor.getSceneElementsIncludingDeleted()) {
+      const fileId = el.fileId;
+      if (el.type !== "image" || el.isDeleted || typeof fileId !== "string") continue;
+      const info = this.fileInfo.get(fileId);
+      if (!info || have[fileId] || this.fetching.has(fileId)) continue;
+      this.fetching.add(fileId);
+      files
+        .download(fileId, info)
+        .then((file) => {
+          if (file) this.editor.addFiles([file]);
+        })
+        .catch((e) => this.opts.onError?.(e))
+        .finally(() => this.fetching.delete(fileId));
+    }
+  }
+}
+
+/** Image files over the engine's HTTP routes (GET and POST /b/<board>/files), derived from the session URL. */
+export function httpFiles(sessionUrl: string, board: string, fetchImpl: typeof fetch = fetch): FileTransport {
+  const url = new URL(sessionUrl);
+  url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+  url.pathname = url.pathname.replace(/\/v2\/?$/, "");
+  url.search = "";
+  const base = `${url.href.replace(/\/$/, "")}/b/${encodeURIComponent(board)}/files`;
+  return {
+    async upload(file) {
+      const res = await fetchImpl(base, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataURL: file.dataURL, fileId: file.id }),
+      });
+      if (!res.ok) throw new Error(`Upload of ${file.id} failed: ${res.status} ${await res.text()}`);
+    },
+    async download(fileId, info) {
+      const res = await fetchImpl(`${base}/${encodeURIComponent(fileId)}`);
+      if (!res.ok) return null;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return { id: fileId, mimeType: info.mime, dataURL: `data:${info.mime};base64,${btoa(binary)}`, created: Date.now() };
+    },
+  };
+}
