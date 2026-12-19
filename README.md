@@ -5,7 +5,8 @@ app, the web viewer, Android) edit together. This repo holds the board engine, t
 CLI, the shared browser client, the share gateway, the mobile shell and the agent skill.
 
 Status: working prototype, being stabilized. The plan is in [docs/PLATFORM-PROPOSAL.md](docs/PLATFORM-PROPOSAL.md);
-work is tracked in Beads (`bd ready`, prefix `eng`).
+work is tracked in Beads (`bd ready`, prefix `eng`). To get the issue database on a new machine run
+`scripts/beads-setup.sh`; see [docs/BEADS.md](docs/BEADS.md) for multi-machine setup and sync.
 
 ## Layout
 
@@ -19,7 +20,7 @@ work is tracked in Beads (`bd ready`, prefix `eng`).
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
 | `mobile/` | Web viewer and Android (Capacitor) shell. WIP, not on the desktop path |
 | `experiments/` | Archived prototypes, excluded from tests |
-| `docs/` | Design and plan |
+| `docs/` | Design and plan; [BEADS.md](docs/BEADS.md) for issue tracking across machines |
 
 ## Set up (Linux or macOS)
 
