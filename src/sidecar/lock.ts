@@ -1,0 +1,78 @@
+// Single-instance lock: one engine per state dir. The lock file holds the owner's pid, version and port; a second
+// start reads it and refuses, a lock left by a dead process is taken over.
+import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { BUILD } from "../version.ts";
+
+export interface LockOwner {
+  readonly pid: number;
+  readonly port: number;
+  readonly version: string;
+  readonly git: string;
+  readonly startedAt: string;
+}
+
+export class LockHeld extends Error {
+  override readonly name = "LockHeld";
+  constructor(
+    readonly path: string,
+    readonly owner: LockOwner,
+  ) {
+    super(
+      `Board engine already running: pid ${owner.pid}, version ${owner.version} (${owner.git}), port ${owner.port} (lock ${path})`,
+    );
+  }
+}
+
+export const lockPath = (boardsDir: string): string => join(boardsDir, ".engine.lock");
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function readOwner(path: string): LockOwner | null {
+  try {
+    const owner = JSON.parse(readFileSync(path, "utf8")) as LockOwner;
+    return Number.isInteger(owner.pid) ? owner : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Takes the lock or throws LockHeld. Returns a release function (idempotent, only removes our own lock). */
+export function acquireLock(path: string, port: number): () => void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const me: LockOwner = { pid: process.pid, port, version: BUILD.version, git: BUILD.git, startedAt: BUILD.startedAt };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const fd = openSync(path, "wx", 0o600);
+      try {
+        writeSync(fd, JSON.stringify(me));
+      } finally {
+        closeSync(fd);
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (readOwner(path)?.pid === process.pid) unlinkSync(path);
+      };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    const owner = readOwner(path);
+    if (owner && owner.pid !== process.pid && alive(owner.pid)) throw new LockHeld(path, owner);
+    // Stale (dead pid) or unreadable: take it over.
+    try {
+      unlinkSync(path);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+  }
+  throw new Error(`Could not take the engine lock ${path}`);
+}

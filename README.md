@@ -34,6 +34,13 @@ bun run ci                  # what CI runs: frozen install, biome lint, check
 ln -sfn "$PWD/cli/excalidraw.ts" ~/.local/bin/excalidraw
 ```
 
+Run the engine in the foreground (one per state dir: a second start exits with code 3 and names the running pid
+and version; a lock left by a dead engine is taken over):
+
+```sh
+excalidraw daemon run        # CANVAS_SIDECAR_PORT, HERDR_DRAW_BOARDS pick the port and state dir
+```
+
 Smoke test:
 
 ```sh
