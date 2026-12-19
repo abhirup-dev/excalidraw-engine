@@ -36,13 +36,24 @@ export function connectBoard(
   let reviews: WebSocket | undefined,
     retry: number | undefined,
     frame = 0;
+  const transport = httpFiles(url, board);
+  let painted: Promise<void> | undefined;
   const binding = new ExcalidrawBinding({
     editor: api as unknown as EditorApi,
     restore: (elements) =>
       restoreElements(elements as unknown as Parameters<typeof restoreElements>[0], null, {
         repairBindings: true,
       }) as unknown as EditorElement[],
-    files: httpFiles(url, board),
+    files: {
+      ...transport,
+      async download(id, info) {
+        // Yield a frame to the initial scene and viewport fit before fetching image bytes.
+        painted ??= new Promise<void>(resolve => requestAnimationFrame(() =>
+          requestAnimationFrame(() => resolve())));
+        await painted;
+        return stopped ? null : transport.download(id, info);
+      },
+    },
     onError: (error) => notice(String(error)),
   });
   function camera(shot: Shot) {

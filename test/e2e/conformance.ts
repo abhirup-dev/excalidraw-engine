@@ -104,6 +104,19 @@ export async function conformance(host = "127.0.0.1") {
         await p.goto(url);
         await p.locator('[data-live="true"]').first().waitFor({ timeout: 15000 });
       }
+      await a.waitForFunction(() => performance.getEntriesByType("resource").some((r) => r.name.includes("/files/")));
+      const image = await a.evaluate(() => {
+        const resource = performance.getEntriesByType("resource").find((r) => r.name.includes("/files/"))!;
+        return {
+          url: resource.name,
+          start: resource.startTime,
+          paint: performance.getEntriesByName("first-contentful-paint")[0]?.startTime,
+        };
+      });
+      assert.ok(image.paint && image.start >= image.paint, JSON.stringify(image));
+      assert.ok(new URL(image.url).searchParams.has("v"));
+      const headers = await a.request.head(image.url);
+      assert.match(headers.headers()["cache-control"] ?? "", /immutable/);
       const initial = await scene(a);
       function board(...args: string[]) {
         const r = Bun.spawnSync([
