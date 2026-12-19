@@ -3,43 +3,18 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireLock, LockHeld, lockPath } from "../src/sidecar/lock.ts";
+import { engineEnv, healthy, spawnEngine } from "./support/engine-process.ts";
 
 const root = join(import.meta.dir, "..");
 const scratch = mkdtempSync(join(tmpdir(), "engine-lock-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-function freePort(): number {
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = probe.port as number;
-  probe.stop(true);
-  if (port === 3077) throw new Error("Refusing live port 3077");
-  return port;
-}
-
-function engine(state: string, port: number) {
-  return Bun.spawn([process.execPath, "cli/excalidraw.ts", "daemon", "run"], {
-    cwd: root,
-    env: {
-      ...process.env,
-      CANVAS_SIDECAR_PORT: String(port),
-      HERDR_DRAW_BOARDS: join(state, "boards"),
-      AGENT_BOARDS_STORE_DIR: join(state, "store"),
-      HERDR_DRAW_LOGS: join(state, "logs"),
-      HERDR_APP_HOME: join(state, "home"),
-    },
-    stdout: "pipe",
-    stderr: "pipe",
+/** An engine through the daemon entry point on `state` (port 0; its own logs, store and config under it). */
+const engine = (state: string) =>
+  spawnEngine(state, {
+    argv: ["cli/excalidraw.ts", "daemon", "run"],
+    env: { HERDR_DRAW_BOARDS: join(state, "boards") },
   });
-}
-
-async function healthy(port: number): Promise<{ pid: number; version: string }> {
-  for (let i = 0; i < 100; i++) {
-    const r = await fetch(`http://127.0.0.1:${port}/health`).catch(() => null);
-    if (r?.ok) return (await r.json()) as { pid: number; version: string };
-    await Bun.sleep(50);
-  }
-  throw new Error("engine did not start");
-}
 
 const deadPid = async () => {
   const p = Bun.spawn(["true"]);
@@ -65,7 +40,7 @@ test("acquireLock refuses a live owner, takes over a dead one, releases only its
 
 test("a second engine on the same state dir exits non-zero within 2 s, naming the running pid and version", async () => {
   const state = join(scratch, "second");
-  const first = engine(state, freePort());
+  const first = (await engine(state)).proc;
   try {
     const lock = lockPath(join(state, "boards"));
     for (let i = 0; i < 100 && !existsSync(lock); i++) await Bun.sleep(50);
@@ -73,7 +48,13 @@ test("a second engine on the same state dir exits non-zero within 2 s, naming th
     const info = await healthy(owner.port);
     expect(info.pid).toBe(first.pid);
     const t = performance.now();
-    const second = engine(state, freePort());
+    // Spawned directly: it must fail before it ever logs a bound port.
+    const second = Bun.spawn([process.execPath, "cli/excalidraw.ts", "daemon", "run"], {
+      cwd: root,
+      env: engineEnv(state, { HERDR_DRAW_LOGS: join(state, "logs-second") }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const code = await second.exited;
     const elapsed = performance.now() - t;
     const err = await new Response(second.stderr).text();
@@ -94,13 +75,25 @@ test("a stale lock left by a dead engine is taken over", async () => {
   const { mkdirSync } = await import("node:fs");
   mkdirSync(join(state, "boards"), { recursive: true });
   writeFileSync(lock, JSON.stringify({ pid: await deadPid(), port: 1, version: "old", git: "old", startedAt: "" }));
-  const port = freePort();
-  const child = engine(state, port);
+  const started = await engine(state);
+  const child = started.proc;
   try {
-    expect((await healthy(port)).pid).toBe(child.pid);
+    expect((await healthy(started.port)).pid).toBe(child.pid);
     expect(JSON.parse(readFileSync(lock, "utf8")).pid).toBe(child.pid);
   } finally {
     child.kill();
     await child.exited;
+  }
+});
+
+test("an engine started on port 0 records the port it bound in its lock", async () => {
+  const state = join(scratch, "port0");
+  const started = await engine(state);
+  try {
+    const owner = JSON.parse(readFileSync(lockPath(join(state, "boards")), "utf8")) as { pid: number; port: number };
+    expect(owner).toMatchObject({ pid: started.proc.pid, port: started.port });
+    expect((await healthy(owner.port)).pid).toBe(started.proc.pid);
+  } finally {
+    await started.stop();
   }
 });

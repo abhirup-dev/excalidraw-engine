@@ -46,6 +46,11 @@ excalidraw link my-board              # http://<machine>.<tailnet>.ts.net:3077/b
 Then open `http://<machine>:3077/` in a browser on any tailnet device for the board list. `bun run ci` runs what CI
 runs (frozen install, biome lint, check).
 
+Tests are hermetic: `test/preload.ts` points config, state, store, links DB, logs and `listen` at a temp root before
+any test runs, and a test that starts an engine process uses `spawnEngine` from `test/support/engine-process.ts`
+(its own root, loopback only, port 0 with the bound port read back, a stub `hc`). `test/hermetic.test.ts` fails if a
+test spawns an engine another way.
+
 For a throwaway engine (tests, experiments) run it in the foreground on another port and state dir; it never
 touches the service's state:
 

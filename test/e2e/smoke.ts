@@ -24,6 +24,7 @@ import { gateway } from "../../src/sharing/gateway.ts";
 import { openStore } from "../../src/sharing/store.ts";
 import { FIXTURE_BOARD, SCENE_PATH } from "../fixtures/base.ts";
 import { chromiumExecutable } from "../support/chromium.ts";
+import { type EngineProcess, spawnEngine } from "../support/engine-process.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const argv = Bun.argv.slice(2).filter((a, i) => !(i === 0 && a === "--"));
@@ -78,15 +79,6 @@ interface Stack {
   stop: () => Promise<void>;
 }
 
-async function freePort(): Promise<number> {
-  for (;;) {
-    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    const port = probe.port;
-    await probe.stop(true);
-    if (port !== 3077 && port !== undefined) return port;
-  }
-}
-
 function buildViewer(dir: string) {
   const build = Bun.spawnSync([process.execPath, "build.ts"], {
     cwd: join(ROOT, "mobile"),
@@ -105,36 +97,19 @@ async function selfContained(): Promise<Stack> {
   copyFileSync(SCENE_PATH, join(boards, `${FIXTURE_BOARD}.excalidraw`));
   const fixture = (await Bun.file(SCENE_PATH).json()) as { elements: { id: string }[] };
 
-  const port = await freePort();
-  const engine = `http://127.0.0.1:${port}`;
-  let child: ReturnType<typeof Bun.spawn> | undefined;
+  // Port 0 on the first start (test/support/engine-process.ts); a restart takes the same port back so the open page
+  // reconnects to the URL it has.
+  let port = 0;
+  let child: EngineProcess | undefined;
   const start = async () => {
-    const proc = Bun.spawn([process.execPath, "src/sidecar/main.ts"], {
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        CANVAS_SIDECAR_PORT: String(port),
-        HERDR_DRAW_BOARDS: boards,
-        AGENT_BOARDS_STORE_DIR: join(scratch, "store"),
-        HERDR_DRAW_LOGS: join(scratch, "logs"),
-        HERDR_APP_HOME: join(scratch, "home"),
-      },
-      stdout: "ignore",
-      stderr: "inherit",
-    });
-    child = proc;
-    await eventually(
-      "engine health",
-      async () => (await fetch(`${engine}/health`)).json() as Promise<{ pid?: number }>,
-      (h) => h.pid === proc.pid,
-      15_000,
-    );
+    child = await spawnEngine(scratch, { port, env: { HERDR_DRAW_BOARDS: boards } });
+    port = child.port;
   };
   const stopEngine = async () => {
-    child?.kill("SIGTERM");
-    await child?.exited;
+    await child?.stop();
   };
   await start();
+  const engine = `http://127.0.0.1:${port}`;
   const store = openStore(":memory:");
   const server = gateway(store, 0, `ws://127.0.0.1:${port}/`, { root: dist });
   // The gateway accepts Host 127.0.0.1:<port> only (not localhost), so the link must use it.

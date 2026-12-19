@@ -1,6 +1,16 @@
 // Single-instance lock: one engine per state dir. The lock file holds the owner's pid, version and port; a second
 // start reads it and refuses, a lock left by a dead process is taken over.
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { BUILD } from "../version.ts";
 
@@ -48,6 +58,15 @@ function readOwner(path: string): LockOwner | null {
 export function liveLockOwner(path: string): LockOwner | null {
   const owner = readOwner(path);
   return owner && alive(owner.pid) ? owner : null;
+}
+
+/** Records in our own lock the port the engine bound (it may have asked for 0); someone else's lock is left alone. */
+export function setLockPort(path: string, port: number): void {
+  const owner = readOwner(path);
+  if (owner?.pid !== process.pid || owner.port === port) return;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ ...owner, port }), { mode: 0o600 });
+  renameSync(tmp, path); // atomic: readers see the old lock or the new one
 }
 
 /** Takes the lock or throws LockHeld. Returns a release function (idempotent, only removes our own lock). */

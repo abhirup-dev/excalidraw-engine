@@ -25,7 +25,7 @@ import { BUILD } from "../version.ts";
 import type { Remote } from "./boards.ts";
 import { Registry } from "./boards.ts";
 import { type SocketData, sidecarFetch } from "./http.ts";
-import { acquireLock, LockHeld, lockPath } from "./lock.ts";
+import { acquireLock, LockHeld, lockPath, setLockPort } from "./lock.ts";
 import { BoardSaver } from "./save.ts";
 import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
 import { type Tailnet, tailnet } from "./tailnet.ts";
@@ -249,6 +249,7 @@ export function startEngine(host: Host = {}) {
     recheck.unref();
   }
   const server = servers.values().next().value as ReturnType<typeof Bun.serve>;
+  setLockPort(lockPath(config.boardsDir), boundPort);
   log(
     `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on ${[...servers.keys()].map((h) => `http://${h}:${boundPort}`).join(", ")} (boards at /b/<board>, mods at ws://127.0.0.1:${boundPort}/)`,
   );

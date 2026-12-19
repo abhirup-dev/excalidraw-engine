@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadExcalidrawNode } from "../src/board/upstream/core/render/excalidraw-node/dom.js";
+import { spawnEngine } from "./support/engine-process.ts";
 
 type Element = {
   index?: string;
@@ -183,22 +184,9 @@ test("syncs scenes, patches and editor ops through a real sidecar without echo",
   const scratch = await mkdtemp(join(tmpdir(), "excalidrawz-test-"));
   let origin = "";
   const api = () => `${origin}/b/poc/api/elements`;
-  const child = Bun.spawn([process.execPath, "src/sidecar/main.ts"], {
-    cwd: join(import.meta.dir, ".."),
-    env: {
-      ...process.env,
-      // Keep the sidecar's optional hc watcher off the developer's live Herdr session.
-      PATH: "/usr/bin:/bin",
-      CANVAS_SIDECAR_PORT: "0",
-      HERDR_DRAW_ALLOWED_ORIGINS: "",
-      HERDR_DRAW_BOARDS: join(scratch, "boards"),
-      AGENT_BOARDS_STORE_DIR: join(scratch, "store"),
-      HERDR_DRAW_LOGS: join(scratch, "logs"),
-      HERDR_APP_HOME: join(scratch, "herdr"),
-    },
-    stdout: "ignore",
-    stderr: "inherit",
-  });
+  // Its own state under scratch, loopback only, a stub hc (test/support/engine-process.ts).
+  const engine = await spawnEngine(scratch, { env: { HERDR_DRAW_LOGS: join(scratch, "logs") } });
+  const child = engine.proc;
   const helper = new FakeHelper();
   const holdPositions = new Set([10, 125, 225]);
   const heldEchoes = new Map<number, string>();
@@ -244,11 +232,8 @@ test("syncs scenes, patches and editor ops through a real sidecar without echo",
 
   try {
     await eventually(async () => {
-      const log = await Bun.file(join(scratch, "logs", "sidecar.log")).text();
-      const port = /on http:\/\/127\.0\.0\.1:(\d+)/.exec(log)?.[1];
-      if (!port) throw new Error("Waiting for sidecar port");
-      origin = `http://127.0.0.1:${port}`;
-      window.agentBoardConfig.url = `ws://127.0.0.1:${port}/`;
+      origin = engine.base;
+      window.agentBoardConfig.url = engine.socket;
       const res = await fetch(`${origin}/health`);
       expect(await res.json()).toMatchObject({ pid: child.pid, service: "herdr-draw-sidecar" });
     });
