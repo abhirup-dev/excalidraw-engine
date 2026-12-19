@@ -2,6 +2,7 @@
 // holds the owner's pid, start time, version and port; a second start reads it and refuses. A lock whose pid is dead,
 // or alive but started at another time (the pid was reused, e.g. after a reboot), is stale and taken over. The engine
 // takes it; import, restore and doctor read it.
+import { Database } from "bun:sqlite";
 import {
   closeSync,
   linkSync,
@@ -13,7 +14,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BUILD } from "../version.ts";
 
 export interface LockOwner {
@@ -99,8 +100,51 @@ export function setLockPort(path: string, port: number): void {
   renameSync(tmp, path); // atomic: readers see the old lock or the new one
 }
 
-/** Takes the lock or throws LockHeld. Returns a release function (idempotent, only removes our own lock). */
+/**
+ * The SQLite writer lock serializes stale-owner checks, publication and release.
+ * Keep this inode beside the store across directory swaps. Never unlink it.
+ * The OS releases the writer lock even on SIGKILL. The JSON file remains
+ * readable for diagnostics and compatibility with older daemons.
+ */
+export function guardStore(path: string): () => void {
+  const store = resolve(dirname(path));
+  mkdirSync(dirname(store), { recursive: true, mode: 0o700 });
+  const guard = new Database(store + ".ownership.sqlite");
+  try {
+    guard.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+  } catch (error) {
+    guard.close();
+    if ((error as { code?: string }).code === "SQLITE_BUSY") {
+      const owner = readOwner(path);
+      if (owner) throw new LockHeld(path, owner);
+      throw new Error(`Store is busy with startup or maintenance: ${store}`);
+    }
+    throw error;
+  }
+  return () => guard.close();
+}
+
 export function acquireLock(path: string, port: number): () => void {
+  const unlock = guardStore(path);
+  try {
+    const release = publishOwner(path, port);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      try {
+        release();
+      } finally {
+        unlock();
+      }
+    };
+  } catch (error) {
+    unlock();
+    throw error;
+  }
+}
+
+function publishOwner(path: string, port: number): () => void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const me: LockOwner = { pid: process.pid, port, version: BUILD.version, git: BUILD.git, startedAt: BUILD.startedAt };
   for (let attempt = 0; attempt < 3; attempt++) {

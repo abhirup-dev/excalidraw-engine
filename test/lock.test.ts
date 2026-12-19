@@ -129,3 +129,39 @@ test("a lock whose pid is alive but started at another time (pid reuse) is stale
   expect(JSON.parse(readFileSync(path, "utf8")).pid).toBe(process.pid);
   release();
 });
+
+test("stale-owner check cannot unlink a competing winner at the liveness barrier", async () => {
+  const path = lockPath(join(scratch, "contenders"));
+  mkdirSync(join(scratch, "contenders"), { recursive: true });
+  const dead = await deadPid();
+  writeFileSync(path, JSON.stringify({ pid: dead, port: 1, startedAt: "" }));
+  const kill = process.kill;
+  const releases: (() => void)[] = [];
+  let raced = false;
+  // Pause the first contender after reading the stale PID. Run the second to
+  // completion at precisely the point that used to precede an unsafe unlink.
+  process.kill = ((pid, signal) => {
+    if (pid === dead && signal === 0 && !raced) {
+      raced = true;
+      try {
+        releases.push(acquireLock(path, 2222));
+      } catch (error) {
+        if (!(error instanceof LockHeld)) throw error;
+      }
+    }
+    return kill(pid, signal);
+  }) as typeof process.kill;
+  try {
+    releases.push(acquireLock(path, 1111));
+    expect(raced).toBe(true);
+    expect(releases).toHaveLength(1);
+    expect(() => acquireLock(path, 3333)).toThrow(LockHeld);
+    expect(JSON.parse(readFileSync(path, "utf8")).port).toBe(1111);
+  } finally {
+    process.kill = kill;
+    for (const release of releases) release();
+  }
+  const restart = acquireLock(path, 4444);
+  restart();
+  expect(existsSync(path)).toBe(false);
+});
