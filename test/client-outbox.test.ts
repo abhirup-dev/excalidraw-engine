@@ -543,46 +543,52 @@ test("an unclean reload revisits an expired slot exactly once without taking a l
   }
 });
 
-test("expired offline edits cannot overwrite a newer acknowledged edit from the same installation", async () => {
-  const { watchAbandoned } = await import("../client/recover-outbox.ts");
-  const idb = new IDBFactory();
-  const board = "newer-edit";
-  const base = outboxKey(engine.url, board);
-  const row = await engine.boards.lifecycle(board, "create");
-  let now = 0;
-  const timers = { now: () => now, ttlMs: 100, setInterval: () => 0, clearInterval: () => {} };
-  const store = () => new IndexedDbStorage("newer", idb);
-  const old = await store().claim(base, timers);
-  old.add({ id: "older", ops: [{ op: "set", id: "card", fields: { x: 10 } }] }, row.epoch!);
-  await old.flush();
-  now = 60;
-  const current = await store().claim(base, timers);
-  const recovered: Recovery[] = [];
-  const opts = {
-    url: engine.url,
-    board,
-    client: { id: "same-install", kind: "web" as const },
-    onRecovery: (r: Recovery) => recovered.push(r),
-  };
-  const session = new Session({ ...opts, outbox: current });
-  session.start();
-  await until(() => session.status.state === "live", "connected");
-  session.transact([{ op: "create", element: rect("card") }]);
-  await until(() => session.status.rev === 1, "initial");
-  session.transact([{ op: "set", id: "card", fields: { x: 20 } }]);
-  await until(() => session.status.rev === 2, "newer acknowledged");
-  await current.flush();
-  now = 120;
-  const stop = watchAbandoned(opts, store, timers, 10);
-  try {
-    await until(() => recovered.length > 0 || engine.boards.revision(board)?.rev === 3, "recover stale edit");
-    expect(engine.boards.get(board).store.get("card").x).toBe(20);
-    expect(recovered[0]?.txs[0]?.id).toBe("older");
-    expect((await store().recoveries())[0]?.txs[0]?.id).toBe("older");
-    expect((await store().load(old.key))?.txs).toEqual([]);
-  } finally {
-    stop();
-    session.stop();
-    await current.close();
-  }
-});
+for (const delayed of [false, true])
+  test("expired offline edits cannot overwrite a newer acknowledged edit, delayed handshake=" + delayed, async () => {
+    const { watchAbandoned } = await import("../client/recover-outbox.ts");
+    const idb = new IDBFactory();
+    const board = "newer-edit-" + delayed;
+    const base = outboxKey(engine.url, board);
+    const row = await engine.boards.lifecycle(board, "create");
+    let now = 0;
+    const timers = { now: () => now, ttlMs: 100, setInterval: () => 0, clearInterval: () => {} };
+    const store = () => new IndexedDbStorage("newer", idb);
+    const old = await store().claim(base, timers);
+    old.add({ id: "older", ops: [{ op: "set", id: "card", fields: { x: 10 } }] }, row.epoch!);
+    await old.flush();
+    now = 60;
+    const current = await store().claim(base, timers);
+    now = 120;
+    const reclaimed = delayed ? await store().claim(base, timers, true) : undefined;
+    const recovered: Recovery[] = [];
+    const opts = {
+      url: engine.url,
+      board,
+      client: { id: "same-install", kind: "web" as const },
+      onRecovery: (r: Recovery) => recovered.push(r),
+    };
+    const session = new Session({ ...opts, outbox: current });
+    session.start();
+    await until(() => session.status.state === "live", "connected");
+    session.transact([{ op: "create", element: rect("card") }]);
+    await until(() => session.status.rev === 1, "initial");
+    session.transact([{ op: "set", id: "card", fields: { x: 20 } }]);
+    await until(() => session.status.rev === 2, "newer acknowledged");
+    await current.flush();
+    now = 120;
+    const replay = reclaimed ? new Session({ ...opts, outbox: reclaimed }) : undefined;
+    replay?.start();
+    const stop = replay ? () => replay.stop() : watchAbandoned(opts, store, timers, 10);
+    try {
+      await until(() => recovered.length > 0 || engine.boards.revision(board)?.rev === 3, "recover stale edit");
+      expect(engine.boards.get(board).store.get("card").x).toBe(20);
+      expect(recovered[0]?.txs[0]?.id).toBe("older");
+      expect((await store().recoveries())[0]?.txs[0]?.id).toBe("older");
+      expect((await store().load(old.key))?.txs).toEqual([]);
+    } finally {
+      stop();
+      await reclaimed?.close();
+      session.stop();
+      await current.close();
+    }
+  });

@@ -89,7 +89,7 @@ export interface Backoff {
 }
 
 export interface SessionOptions {
-  readonly create?:boolean;
+  readonly create?: boolean;
   /** The engine's v2 endpoint, e.g. ws://host:3077/v2. */
   readonly url: string;
   readonly board: string;
@@ -194,13 +194,13 @@ export class Session {
     };
   }
 
-  start(initial?:BoardState): void {
+  start(initial?: BoardState): void {
     if (!this.stopped) return;
-    if(initial){
-      this.epoch=initial.epoch;
-      this.rev=initial.rev;
+    if (initial) {
+      this.epoch = initial.epoch;
+      this.rev = initial.rev;
       this.settle();
-      this.opts.onSnapshot?.(initial,{epochChanged:false});
+      this.opts.onSnapshot?.(initial, { epochChanged: false });
     }
     this.stopped = false;
     this.resyncs = 0;
@@ -322,14 +322,33 @@ export class Session {
     if (this.ws?.readyState === OPEN) this.ws.send(JSON.stringify(msg));
   }
 
+  private readonly replaying = new Set<string>();
+
+  private preserveReplay() {
+    this.inFlight.clear();
+    this.replaying.clear();
+    this.outbox.requireRecovery();
+    this.settle();
+    this.resync("Newer work conflicts with recovered edits");
+  }
+
   private sendTx(tx: PendingTx): void {
+    if (this.replaying.size && this.outbox.list()[0] !== tx) return;
+    const replay = this.replaying.has(tx.id);
+    const guard = replay && this.rev !== null ? { ifRev: this.rev } : {};
     if (this.inFlight.has(tx.id)) return;
     this.inFlight.add(tx.id);
     const socket = this.ws;
-    this.outbox.sendWhenOwned(() => {
-      if (this.ws === socket && this.inFlight.has(tx.id) && this.isSynced() && this.outbox.list().includes(tx))
-        this.raw({ type: "tx", board: this.opts.board, ...tx });
-    });
+    this.outbox.sendWhenOwned(
+      () => {
+        if (this.ws === socket && this.inFlight.has(tx.id) && this.isSynced() && this.outbox.list().includes(tx))
+          this.raw({ type: "tx", board: this.opts.board, ...guard, ...tx });
+      },
+      replay ? tx : undefined,
+      () => {
+        if (this.ws === socket && this.inFlight.has(tx.id)) this.preserveReplay();
+      },
+    );
   }
 
   private subscribe(): void {
@@ -337,7 +356,12 @@ export class Session {
     this.parts = [];
     this.setState("syncing", null);
     const since = this.epoch !== null && this.rev !== null ? { epoch: this.epoch, rev: this.rev } : undefined;
-    this.raw({ type: "sub", board: this.opts.board, ...(this.opts.create ? {create:true}:{}), ...(since ? { since } : {}) });
+    this.raw({
+      type: "sub",
+      board: this.opts.board,
+      ...(this.opts.create ? { create: true } : {}),
+      ...(since ? { since } : {}),
+    });
   }
 
   /**
@@ -352,6 +376,8 @@ export class Session {
       this.setState("read-only", null);
       return;
     }
+    this.replaying.clear();
+    if (this.outbox.guardedReplay) for (const tx of this.outbox.list()) this.replaying.add(tx.id);
     for (const tx of this.outbox.list()) this.sendTx(tx);
     this.refresh();
   }
@@ -457,6 +483,7 @@ export class Session {
           this.ws?.close(4000, "engine asked to retry");
           return;
         }
+        if (this.replaying.has(msg.id)) return this.preserveReplay();
         this.outbox.remove(msg.id);
         this.opts.onNack?.(msg);
         if (msg.code === "precondition_failed" || msg.code === "forbidden") this.setState("conflict", msg.message);
@@ -520,6 +547,7 @@ export class Session {
       if (msg.rev - 1 === this.rev) this.rev = msg.rev;
       else if (msg.rev - 1 > this.rev) return this.resync(`missed revisions ${this.rev + 1}-${msg.rev - 1}`);
     }
+    if (this.replaying.delete(msg.id) && this.isSynced()) for (const tx of this.outbox.list()) this.sendTx(tx);
     this.refresh();
   }
 
