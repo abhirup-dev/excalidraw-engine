@@ -191,6 +191,7 @@ The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_requi
 | Ping interval | 15 s |
 | Id length | 128 characters |
 | Resend dedupe window | 7 days (configurable) |
+| Stored transactions | Each tx row keeps its ack (the full changed elements, needed to answer a resend with the same `duplicate` ack); rows are trimmed hourly once past the dedupe window, so storage grows with edits per week, not forever. The binding's 100 ms coalescing caps one editor at ~10 rows a second. |
 
 ## Client session
 
@@ -244,7 +245,10 @@ Behaviour:
 To wire it up, spread `binding.handlers` into the session options, then call `binding.attach(session)`.
 
 Local changes:
-- Every `onChange` diffs the editor against its baseline, producing one transaction per capture:
+- Changes are coalesced: the first `onChange` starts a 100 ms window (`coalesceMs`), and at its end the editor is
+  diffed against its baseline once, so each element's changes in the window become one op and a slider or a drag's
+  rerouted arrows send about 10 transactions a second. A remote change, `stop()` and a nack flush the window first.
+  Each capture produces one transaction:
   - `create` for new elements
   - `set` for changed fields only (and `unset` for removed ones), with `base` set to the engine's clock
   - `delete`

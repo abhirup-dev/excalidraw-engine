@@ -118,7 +118,7 @@ const bumped = (el: CanonicalElement, fields: Record<string, unknown>, by = 1) =
 function local() {
   const editor = new FakeEditor();
   const session = new FakeSession();
-  const binding = new ExcalidrawBinding({ editor });
+  const binding = new ExcalidrawBinding({ coalesceMs: 0, editor });
   binding.attach(session);
   return { editor, session, binding };
 }
@@ -242,7 +242,7 @@ test("pending edits from a durable outbox show in a fresh editor before any sync
   const editor = new FakeEditor();
   const session = new FakeSession();
   session.pending = [{ id: "old", ops: [{ op: "create", element: rect("offline", 10) }] }];
-  new ExcalidrawBinding({ editor }).attach(session);
+  new ExcalidrawBinding({ coalesceMs: 0, editor }).attach(session);
   expect(editor.get("offline")).toMatchObject({ x: 10, isDeleted: false });
   expect(session.sent).toEqual([]); // shown, not sent again
 });
@@ -298,7 +298,7 @@ test("a local image waits for its upload before the create goes out; a remote im
   };
   const editor = new FakeEditor();
   const session = new FakeSession();
-  const binding = new ExcalidrawBinding({ editor, files });
+  const binding = new ExcalidrawBinding({ coalesceMs: 0, editor, files });
   binding.attach(session);
   binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });
   editor.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA==", created: 1 };
@@ -434,7 +434,7 @@ test("an edit the session cannot queue (full outbox) is reverted and reported", 
   const editor = new FakeEditor();
   const errors: unknown[] = [];
   const session = new FakeSession();
-  const binding = new ExcalidrawBinding({ editor, onError: (e) => errors.push(e) });
+  const binding = new ExcalidrawBinding({ coalesceMs: 0, editor, onError: (e) => errors.push(e) });
   binding.attach(session);
   binding.handlers.onSnapshot?.(snapshot([rect("box")]), { epochChanged: false });
   session.transact = () => {
@@ -457,7 +457,7 @@ test("an image whose upload fails is removed from the editor and reported, not l
   };
   const editor = new FakeEditor();
   const session = new FakeSession();
-  const binding = new ExcalidrawBinding({ editor, files, onError: (e) => errors.push(e) });
+  const binding = new ExcalidrawBinding({ coalesceMs: 0, editor, files, onError: (e) => errors.push(e) });
   binding.attach(session);
   binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });
   editor.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA==", created: 1 };
@@ -466,4 +466,80 @@ test("an image whose upload fails is removed from the editor and reported, not l
   expect(String(errors[0])).toContain("upload failed");
   await until(() => editor.get("img")?.isDeleted === true, "image reverted");
   expect(session.sent.some((ops) => ops.some((op) => op.op === "create"))).toBe(false);
+});
+
+// eng-2xt.3.34: editor changes are coalesced (default 100 ms), each element's changes merged into one op.
+test("a 2 s drag with a rerouted bound arrow sends at most ~20 transactions, one op per element each", () => {
+  let now = 0;
+  const due: { at: number; fn: () => void; h: number }[] = [];
+  let next = 0;
+  const timers = {
+    set: (fn: () => void, ms: number) => {
+      due.push({ at: now + ms, fn, h: ++next });
+      return next;
+    },
+    clear: (h: unknown) => {
+      const i = due.findIndex((d) => d.h === h);
+      if (i >= 0) due.splice(i, 1);
+    },
+  };
+  const tick = (ms: number) => {
+    now += ms;
+    for (const d of due.filter((x) => x.at <= now)) {
+      timers.clear(d.h);
+      d.fn();
+    }
+  };
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  const binding = new ExcalidrawBinding({ editor, timers });
+  binding.attach(session);
+  const arrow = complete(
+    {
+      id: "ar",
+      type: "arrow",
+      x: 0,
+      y: 0,
+      points: [
+        [0, 0],
+        [50, 0],
+      ],
+    },
+    1,
+  ) as CanonicalElement;
+  binding.handlers.onSnapshot?.(snapshot([rect("box"), arrow]), { epochChanged: false });
+
+  // The user drags the box for 2 s at 60 fps; the editor reroutes the bound arrow every frame.
+  editor.setState({ selectedElementsAreBeingDragged: true, selectedElementIds: { box: true } });
+  for (let frame = 1; frame <= 120; frame++) {
+    tick(1000 / 60);
+    editor.edit("box", { x: frame });
+    editor.edit("ar", { x: frame, width: 50 + frame });
+  }
+  editor.setState({ selectedElementsAreBeingDragged: false, selectedElementIds: {} });
+  tick(100);
+
+  expect(session.sent.length).toBeGreaterThan(1);
+  expect(session.sent.length).toBeLessThanOrEqual(21);
+  for (const ops of session.sent) expect(new Set(ops.map((op) => (op as { id: string }).id)).size).toBe(ops.length);
+  const sets = session.sent.flat().filter((op) => op.op === "set") as Extract<Op, { op: "set" }>[];
+  expect(sets.filter((op) => op.id === "box")).toHaveLength(1); // mid-gesture: once, at the end
+  expect(sets.filter((op) => op.id === "box")[0]?.fields).toMatchObject({ x: 120 });
+  expect(sets.filter((op) => op.id === "ar").at(-1)?.fields).toMatchObject({ x: 120, width: 170 });
+});
+
+test("a coalesced change is flushed by stop() and before a remote change is applied", () => {
+  const timers = { set: () => 1, clear: () => {} };
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  const binding = new ExcalidrawBinding({ editor, timers });
+  binding.attach(session);
+  binding.handlers.onSnapshot?.(snapshot([rect("a"), rect("b")]), { epochChanged: false });
+  editor.edit("a", { x: 5 });
+  expect(session.sent).toEqual([]); // waiting for the window
+  binding.handlers.onDelta?.(delta(2, [bumped(rect("b"), { x: 9 })]));
+  expect(session.sent.map((ops) => ops.map((op) => op.op))).toEqual([["set"]]);
+  editor.edit("a", { x: 6 });
+  binding.stop();
+  expect(session.sent).toHaveLength(2);
 });
