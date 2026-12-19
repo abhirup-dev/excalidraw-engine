@@ -27,7 +27,7 @@ type Host = {
     setViewport(s: object): void;
     getAppState(): { zoom: { value: number }; scrollX: number; scrollY: number; offsetLeft: number; offsetTop: number };
   };
-  agentBoardSync: { status: { state: string; pending: number } };
+  agentBoardSync: { status: { state: string; pending: number; rev: number } };
 };
 const scene = (p: Page) => p.evaluate(() => (globalThis as unknown as Host).reviewEditor.getSceneElements());
 async function wait(p: Page, label: string, check: (es: Shape[]) => boolean) {
@@ -105,9 +105,22 @@ export async function conformance(host = "127.0.0.1") {
         await p.locator('[data-live="true"]').first().waitFor({ timeout: 15000 });
       }
       const initial = await scene(a);
-      agent(
+      function board(...args: string[]) {
+        const r = Bun.spawnSync([
+          process.execPath,
+          "cli/board.ts",
+          ...args,
+          "--json",
+          "--target",
+          new URL(url).origin,
+          "--board",
+          FIXTURE_BOARD,
+        ]);
+        assert.equal(r.exitCode, 0, r.stderr.toString() + r.stdout.toString());
+        return JSON.parse(r.stdout.toString());
+      }
+      const created = board(
         "add",
-        "--one",
         JSON.stringify({
           id: shape,
           type: "rectangle",
@@ -120,6 +133,12 @@ export async function conformance(host = "127.0.0.1") {
         }),
       );
       await wait(a, "create", (es) => es.some((e) => e.id === shape));
+      assert.equal(created.rev, board("status").rev);
+      for (const page of [a, b])
+        await page.waitForFunction(
+          (rev) => (globalThis as unknown as Host).agentBoardSync.status.rev === rev,
+          created.rev,
+        );
       await a.evaluate((id) => {
         const api = (globalThis as unknown as Host).reviewEditor;
         api.setViewport({

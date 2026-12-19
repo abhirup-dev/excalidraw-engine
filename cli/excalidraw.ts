@@ -151,8 +151,8 @@ async function daemon(args: string[], port: number): Promise<number> {
   throw Error(DAEMON_USAGE);
 }
 
-async function main() {
-  const { argv, board, port } = target(process.argv.slice(2));
+export async function legacy(input: string[]) {
+  const { argv, board, port } = target(input);
   const cmd = argv[0];
   if (!cmd || ["help", "-h", "--help"].includes(cmd)) {
     console.log(usage);
@@ -200,7 +200,7 @@ async function main() {
   }
   if (cmd === "import") {
     // Only an explicit --board narrows the import (not EXCALIDRAW_BOARD or a Herdr terminal id).
-    const flagged = process.argv.slice(2).some((a) => a === "--board" || a.startsWith("--board="));
+    const flagged = input.some((a) => a === "--board" || a.startsWith("--board="));
     const { formatReport, parseImportArgs, runImport } = await import("../src/legacy-import.ts");
     const args = parseImportArgs(argv.slice(1), flagged ? board : undefined);
     const config = loadConfig();
@@ -214,7 +214,7 @@ async function main() {
   }
   // `export <board> [file]` reads the store; `--board B export [--out f]` (flags only) asks the running engine.
   if (cmd === "export" && argv[1] !== undefined && !argv[1].startsWith("-")) {
-    const flagged = process.argv.slice(2).some((a) => a === "--board" || a.startsWith("--board="));
+    const flagged = input.some((a) => a === "--board" || a.startsWith("--board="));
     if (flagged || argv.length > 3 || argv[2]?.startsWith("-")) throw Error(EXPORT_USAGE);
     return exportFromStore(argv[1], argv[2]);
   }
@@ -252,7 +252,7 @@ async function main() {
 }
 if (import.meta.main)
   try {
-    process.exitCode = await main();
+    process.exitCode = await (await import("./commands.ts")).runBoard(process.argv.slice(2), legacy);
   } catch (error) {
     console.error((error as Error).message);
     process.exitCode = (error as Error).name === "LockHeld" ? 3 : 1;
