@@ -184,11 +184,14 @@ async function main() {
         `Backed up ${store}${m.boards.length} legacy board files${m.linksDb ? " and links.sqlite" : ""} to ${argv[1]}`,
       );
     } else {
-      const r = restore(argv[1], config);
+      const r = await restore(argv[1], config);
       console.log(
         `Restored ${r.manifest.store ? "the store, " : ""}${r.manifest.boards.length} legacy board files${r.manifest.linksDb ? " and links.sqlite" : ""} from ${argv[1]} (made ${r.manifest.createdAt})`,
       );
       for (const p of Object.values(r.previous)) console.log(`Previous state kept at ${p}`);
+      if (r.rotated.length) console.log(`${r.rotated.length} boards start a new history (clients resync in full)`);
+      if (r.imported)
+        console.log(`The backup had no store: imported ${r.imported.boards.length} boards into a new one`);
     }
     return 0;
   }

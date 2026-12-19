@@ -113,6 +113,11 @@ excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   #
 bun scripts/verify-restore.ts <state-dir> <work-dir> .  # restore a copied state dir into a temp dir and compare
 ```
 
+A restored store starts a new history on every board: a new epoch and no remembered transactions, so connected
+clients resync from a full snapshot and their outboxes recover as after any epoch change. Restoring an old backup
+that has no store over an existing store moves that store aside as well and imports the restored board files into a
+new one.
+
 ## Importing v1 boards into the store
 
 ```sh
