@@ -938,8 +938,25 @@ class Live {
         draft.restore(this.store.save());
         await edit(draft, images);
         const { ops } = await this.deriveOps(draft);
-        if (!ops.length && !images.length)
-          return { type: "ack" as const, rev: row.rev, elements: [], blocks: [], results: [] };
+        if (!ops.length && !images.length) {
+          // A retry must not re-derive a previously empty clear against newer work.
+          const ack = { rev: row.rev, elements: [], blocks: [], results: [] };
+          if (!preview)
+            this.canon.recordTx(
+              {
+                board: this.id,
+                epoch: row.epoch,
+                rev: row.rev,
+                txId: m.id,
+                ...who,
+                at: Date.now(),
+                summary: { ops: {}, changed: 0 },
+                ack,
+              },
+              true,
+            );
+          return { type: "ack" as const, ...ack };
+        }
         m = { ...m, ops };
       }
       if (!preview) return this.v2Commit(sub, m, false, images);
