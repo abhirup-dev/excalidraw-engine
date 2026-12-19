@@ -948,6 +948,16 @@ export class Registry implements Boards {
     this.core = core ?? { store: new SqliteStore(openDatabase(":memory:")) };
   }
 
+  readonly instance = crypto.randomUUID();
+  registerClient(client: ClientInfo) {
+    const store = this.core.store;
+    if (store instanceof SqliteStore)
+      store.db
+        .query(
+          "INSERT INTO clients(id,kind,name,version,last_seen) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,name=excluded.name,version=excluded.version,last_seen=excluded.last_seen",
+        )
+        .run(client.id, client.kind, client.name ?? "", client.version ?? "", Date.now());
+  }
   readonly metrics = new Metrics();
   status() {
     return [...this.live]

@@ -155,6 +155,7 @@ export class V2Server {
           });
         s.hello = true;
         s.client = m.client;
+        this.boards.registerClient(m.client);
         s.actor = { ...s.actor, kind: actorKind(m.client.kind), name: m.client.name || m.client.kind };
         // Only caps this engine implements are granted (paints follow).
         const implemented: readonly string[] = ["server-undo", "presence"];

@@ -8,7 +8,7 @@ const result = await Bun.build({
   outdir,
   target: "browser",
   conditions: ["production"],
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: { "process.env.AGENT_BOARDS_RELEASE_VERSION": JSON.stringify(process.env.AGENT_BOARDS_RELEASE_VERSION??""), "process.env.NODE_ENV": '"production"' },
   minify: true,
 });
 if (!result.success) throw new AggregateError(result.logs);

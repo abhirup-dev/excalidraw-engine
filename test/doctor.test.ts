@@ -1,3 +1,4 @@
+import { SCHEMA_VERSION } from "../src/core/schema.ts";
 import { expect, test } from "bun:test";
 import { type DoctorInputs, diagnose, report } from "../src/daemon/doctor.ts";
 
@@ -72,4 +73,27 @@ test("doctor identifies legacy boards needing repair", () => {
   );
   expect(result.ok).toBe(false);
   expect(result.text).toContain("old: Invalid saved element position");
+});
+
+test("doctor checks registry versions, store, protocol and the identity behind the public listener", () => {
+  const input = {
+    ...healthy,
+    health: { ...healthy.health, instance: "local", protocol: { min: 2, max: 2 }, schema: SCHEMA_VERSION },
+    storage: {
+      integrity: "ok",
+      free: 123456789,
+      clients: [{ id: "browser", kind: "web", version: healthy.cli.version }],
+    },
+    publicListener: { origin: "http://test.invalid", instance: "local" },
+  };
+  expect(failing(input)).toEqual([]);
+  for (const instance of [null, "other"])
+    expect(failing({ ...input, publicListener: { ...input.publicListener, instance } })).toEqual(["shared listener"]);
+  expect(
+    failing({
+      ...input,
+      health: { ...input.health, schema: 0 },
+      storage: { integrity: "corrupt", free: 0, clients: [{ id: "wrong", kind: "web", version: "0.0" }] },
+    }),
+  ).toEqual(["database integrity", "disk space", "protocol and schema", "client version"]);
 });
