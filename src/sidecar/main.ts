@@ -71,7 +71,7 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     storeDir: config.storeDir,
     event: log,
   });
-  // Hourly (and a minute after start): tombstones past each board's horizon and tx rows past the dedupe window.
+  // Daily (and a minute after start): tombstones past each board's horizon and tx rows past the dedupe window.
   const gc = () => {
     try {
       for (const r of collectAll(store, { txRetentionMs: config.txRetentionMs }))
@@ -82,7 +82,8 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     }
   };
   setTimeout(gc, 60_000).unref();
-  setInterval(gc, 3_600_000).unref();
+  setInterval(gc, 86_400_000).unref();
+  setInterval(() => boards.unloadIdle(), 60_000).unref();
   let exiting = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
