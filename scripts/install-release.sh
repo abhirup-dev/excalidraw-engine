@@ -30,6 +30,42 @@ case "$1" in
   *) exit 2 ;;
 esac
 [[ $(bun --version) == "$(cat "$dest/.bun-version")" ]]
+# A rollback cannot undo a database migration. Inspect the target's own
+# schema support against the configured store without opening it for writes.
+(
+  cd "$dest"
+  bun -e '
+    import {Database} from "bun:sqlite";
+    import {join} from "node:path";
+    import {runtimeConfig} from "./src/config.ts";
+    import {SCHEMA_VERSION,userVersion} from "./src/core/schema.ts";
+    const path=join(runtimeConfig().storeDir,"boards.db");
+    if(await Bun.file(path).exists()){
+      const db=new Database(path,{readonly:true});
+      try {
+        const actual=userVersion(db);
+        if(actual>SCHEMA_VERSION)throw Error("Store schema "+actual+" exceeds target schema "+SCHEMA_VERSION+". Keep the current release or restore a compatible backup separately.");
+      } finally {db.close()}
+    }'
+)
+# Boot on a disposable loopback port before changing the selected build.
+env -i HOME="$stage" PATH="$PATH" AGENT_BOARDS_CONFIG="$stage/config.toml" AGENT_BOARDS_STATE_DIR="$stage/state" AGENT_BOARDS_STORE_DIR="$stage/store" AGENT_BOARDS_PORT=0 AGENT_BOARDS_LISTEN=127.0.0.1 \
+  bun "$dest/src/sidecar/main.ts" >"$stage/probe.log" 2>&1 &
+probe=$!
+stop_probe() { kill "$probe" 2>/dev/null || true; wait "$probe" || true; }
+trap 'stop_probe; rm -rf "$stage"' EXIT
+ready=0
+for i in {1..100}; do
+  kill -0 "$probe" 2>/dev/null || break
+  if [[ -s "$stage/store/.engine.lock" ]] && bun -e '
+    const port=(await Bun.file(process.argv[1]).json()).port;
+    const h=await (await fetch("http://127.0.0.1:"+port+"/health",{signal:AbortSignal.timeout(1000)})).json();
+    process.exit(h.version===process.argv[2] && h.pid===Number(process.argv[3])?0:1)' "$stage/store/.engine.lock" "${tag#v}" "$probe"; then ready=1; break; fi
+  sleep .1
+done
+if [[ $ready != 1 ]]; then cat "$stage/probe.log" >&2; exit 1; fi
+stop_probe
+trap 'rm -rf "$stage"' EXIT
 ln -s "$dest" "$stage/current"
 bun -e 'require("node:fs").renameSync(process.argv[1],process.argv[2])' "$stage/current" "$root/current"
 if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
