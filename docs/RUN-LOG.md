@@ -173,3 +173,15 @@ The Mac orchestrator was unreachable at 19:07 IST. The 3.25 note (the first open
 Next: 3.35-3.38, 4.15-4.18, 5.9, 3.17, 3.18, then 3.8.
 
 Open blockers: none.
+
+## 2026-12-19 · Phase 2 exit (eng-2xt.3.14)
+
+Closed after the last checkpoint: 3.29, 3.35–3.37, 3.39, 3.17, 3.18, 3.42, 3.8, 3.38, 3.9, 3.11–3.13, 3.43 and 3.41.
+Direct web pages use v2 (50ea05e). The source guard checks the viewer and binding entry point for legacy sync
+and confirmation logic. Strict Chromium smoke on the plain HTTP tailnet origin at 456340b confirmed two v2
+subscriptions, a mouse drag reaching the daemon and peer, shared cursor and selection, and a camera shot on both pages.
+The local gate passed 460 tests. The two-process fixture sequence with a CLI agent passed offline replay and concurrent
+edits (a014db0, Actions 50499442621). The 1,000-board run verified 8,579 acknowledged creates after 50 SIGKILLs
+during active writes, with zero missing. A real backup restore recovered the old-epoch outbox. The Mac activated
+the workflow at 08ae72c (Actions 50499318900). Nightly scheduling starts on the default branch.
+No open Phase 2 implementation blockers or new owner decisions. The independent audit belongs to the Mac orchestrator.
