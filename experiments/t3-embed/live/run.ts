@@ -1,10 +1,11 @@
-import { startEngine } from "./src/sidecar/main";
-import { gateway } from "./src/sharing/gateway";
-import { openStore } from "./src/sharing/store";
-import { origin } from "./src/sharing/links";
-const store=openStore(":memory:");
-const board="t3-lab-gp3tf96j";
-const sidecar=startEngine();
-const gw=gateway(store,19848,"ws://127.0.0.1:19847/");
-await Bun.write('invite',store.grant(board,origin,7200000));
-console.log("ready",sidecar.port,gw.port);
+import { startEngine } from "../../../src/sidecar/main.ts";
+const sidecar = startEngine();
+const url = new URL("/b/t3-lab-gp3tf96j", process.env.BOARD_ORIGIN || `http://127.0.0.1:${sidecar.port}`);
+const response = await fetch(`http://127.0.0.1:${sidecar.port}/v2/boards/t3-lab-gp3tf96j`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: "{}",
+});
+if (!response.ok && response.status !== 409) throw new Error(`Board setup failed: ${response.status}`);
+await Bun.write("invite", url.href);
+console.log("ready", url.href);

@@ -1,3 +1,5 @@
+import { flowPoint } from "../canvas/motion.ts";
+import { browserCamera } from "../../client/browser-camera.js";
 import { browserSession } from "../../client/browser-session.ts";
 import { ExcalidrawBinding, httpFiles } from "../../client/excalidraw-binding.ts";
 import { version } from "../../package.json";
@@ -42,7 +44,7 @@ function attach(config) {
     clearTimeout(wait);
     session?.stop();
     cancelAnimationFrame(fitFrame);
-    cancelAnimationFrame(cameraFrame);
+    camera?.stop();
     cancelAnimationFrame(motionFrame);
     layer?.remove();
     badge.remove();
@@ -52,7 +54,7 @@ function attach(config) {
   let motionFrame, layer;
   function motion() {
     motionFrame = undefined;
-    if (stopped || !window.agentBoardFlowPoint || !window.document?.body) return;
+    if (stopped || !window.document?.body) return;
     const animated = helper.getElementsIncludingDeleted().filter((el) => !el.isDeleted && el.customData?.flow === true);
     if (!animated.length || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       layer?.remove();
@@ -74,7 +76,7 @@ function attach(config) {
       zoom = state.zoom.value;
     let count = 0;
     for (const el of animated) {
-      const point = window.agentBoardFlowPoint(el, Date.now());
+      const point = flowPoint(el, Date.now());
       if (!point) continue;
       const dot = layer.children[count++] ?? layer.appendChild(document.createElement("div"));
       const left = (point[0] + state.scrollX) * zoom + state.offsetLeft - 5;
@@ -92,35 +94,7 @@ function attach(config) {
     while (layer.children.length > count) layer.lastChild.remove();
     if (count) motionFrame = window.requestAnimationFrame(motion);
   }
-  let cameraFrame;
-  function moveCamera(shot) {
-    if ((shot.viewer && shot.viewer !== "all" && shot.viewer !== (config.viewer ?? "mac")) || !window.agentBoardCamera)
-      return;
-    const api = helper._api;
-    const { width, height, scrollX, scrollY, zoom } = api.getAppState();
-    const from = { zoom: zoom.value, offsetX: scrollX * zoom.value, offsetY: scrollY * zoom.value };
-    const { frameShot, interpolateCamera } = window.agentBoardCamera;
-    const goal = frameShot(from, width, height, shot);
-    const start = performance.now();
-    const duration = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : shot.duration;
-    if (cameraFrame) window.cancelAnimationFrame(cameraFrame);
-    const step = () => {
-      if (stopped) return;
-      const t = duration ? (performance.now() - start) / duration : 1;
-      const cam = interpolateCamera(from, goal, t);
-      api.updateScene({
-        appState: {
-          zoom: { value: cam.zoom },
-          scrollX: cam.offsetX / cam.zoom,
-          scrollY: cam.offsetY / cam.zoom,
-        },
-        ...remote,
-      });
-      cameraFrame = t < 1 ? window.requestAnimationFrame(step) : undefined;
-    };
-    step();
-  }
-
+  let camera;
   function connect() {
     try {
       if (!board || !Array.isArray(allowedBoards) || !allowedBoards.includes(board))
@@ -136,6 +110,7 @@ function attach(config) {
         wait = setTimeout(connect, 100);
         return;
       }
+      camera = browserCamera(api, "mac");
       const url = new URL("/v2", endpoint).href;
       const editor = {
         getSceneElementsIncludingDeleted: () => helper.getElementsIncludingDeleted(),
@@ -181,7 +156,7 @@ function attach(config) {
           });
         },
         onMessage(msg) {
-          if (!stopped && msg.type === "camera") moveCamera(msg);
+          if (!stopped && msg.type === "camera") camera.move(msg);
         },
         onStatus(s) {
           if (stopped || blocked) return;

@@ -1,5 +1,21 @@
-const link=new URL((await Bun.file("invite").text()).trim());
-const ws=new WebSocket("wss://"+link.host+"/socket/"+link.pathname.split('/').pop(),{headers:{Origin:"https://localhost"}});
-ws.onopen=()=>ws.send(JSON.stringify({token:link.hash.slice(1)}));
-ws.onmessage=async e=>{const m=JSON.parse(e.data).msg;if(!m)return;console.log(Object.keys(m),m.elements?.length);if(m.type==='scene'){await Bun.write("snapshot.json",JSON.stringify(m.elements));ws.close();process.exit(0)}};
-setTimeout(()=>process.exit(1),90000)
+import { boardLink } from "./board-link.ts";
+import { httpFiles } from "../../../client/excalidraw-binding.ts";
+import type { BoardState } from "../../../client/session.ts";
+const { url, board } = await boardLink();
+const res = await fetch(new URL(`/v2/boards/${board}/snapshot`, url));
+if (!res.ok) throw new Error(`Snapshot failed: ${res.status}`);
+const state = (await res.json()) as BoardState;
+const files = httpFiles(url.replace(/^http/, "ws"), board);
+const elements = [];
+for (const el of state.elements) {
+  if (el.isDeleted) continue;
+  if (el.type !== "image" || typeof el.fileId !== "string") {
+    elements.push(el);
+    continue;
+  }
+  const info = state.files[el.fileId];
+  const file = info && (await files.download(el.fileId, info));
+  if (!file) throw new Error(`Missing image ${el.fileId}. Keeping the previous snapshot.`);
+  elements.push({ ...el, customData: { ...el.customData, agentFile: file } });
+}
+await Bun.write("snapshot.json", JSON.stringify(elements));

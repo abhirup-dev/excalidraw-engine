@@ -1,1 +1,3 @@
-ssh vpsme "$(tr '\n' ';' <cmds|sed 's/;$//') camera $* --duration 600 --padding 35"
+set -eu
+cd "$(dirname "$0")"
+exec bun command.ts camera "$@"

@@ -5,7 +5,7 @@ import { restoreElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from "../client/excalidraw-binding";
 import { MAX_PRESENCE_IDS } from "../src/protocol/v2";
-import { frameShot, interpolateCamera, type Shot } from "../src/canvas/camera";
+import { browserCamera } from "../client/browser-camera.js";
 
 // Start validation while React mounts the editor. The session still
 // subscribes from the validated revision and catches up before going live.
@@ -29,8 +29,7 @@ export function connectBoard(
   const url = new URL("/v2", socketUrl).href;
   let stopped = false;
   let reviews: WebSocket | undefined,
-    retry: number | undefined,
-    frame = 0;
+    retry: number | undefined;
   const transport = httpFiles(url, board);
   let painted: Promise<void> | undefined;
   const binding = new ExcalidrawBinding({
@@ -50,24 +49,7 @@ export function connectBoard(
     },
     onError: (error) => notice(String(error)),
   });
-  function camera(shot: Shot) {
-    if (shot.viewer !== "all") return;
-    const { width, height, scrollX, scrollY, zoom } = api.getAppState();
-    const from = { zoom: zoom.value, offsetX: scrollX * zoom.value, offsetY: scrollY * zoom.value };
-    const goal = frameShot(from, width, height, shot);
-    const start = performance.now(),
-      duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : shot.duration;
-    cancelAnimationFrame(frame);
-    function step() {
-      const t = duration ? Math.min(1, (performance.now() - start) / duration) : 1;
-      const cam = interpolateCamera(from, goal, t);
-      api.updateScene({
-        appState: { zoom: { value: cam.zoom }, scrollX: cam.offsetX / cam.zoom, scrollY: cam.offsetY / cam.zoom },
-      } as Parameters<typeof api.updateScene>[0]);
-      if (t < 1) frame = requestAnimationFrame(step);
-    }
-    step();
-  }
+  const camera = browserCamera(api);
   function discussion() {
     const ws = new WebSocket(socketUrl + "?reviews");
     reviews = ws;
@@ -129,7 +111,7 @@ export function connectBoard(
           });
         renderPeers();
       }
-      if (msg.type === "camera") camera(msg as unknown as Shot);
+      if (msg.type === "camera") camera.move(msg);
     },
     onStatus(s) {
       if (stopped) return;
@@ -166,7 +148,7 @@ export function connectBoard(
       session.stop();
       reviews?.close();
       window.clearTimeout(retry);
-      cancelAnimationFrame(frame);
+      camera.stop();
     },
   };
 }

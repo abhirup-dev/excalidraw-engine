@@ -26,7 +26,7 @@ define("link", "Print the viewer address");
 define("log", "List changes by author", "", "since full", "--since 0");
 define("changes", "Read changes after a revision", "", "since epoch full", "--since 0");
 define("wait", "Wait for changes", "", "since epoch timeout full", "--since 0 --timeout 30000");
-define("add", "Add a shorthand element", "JSON", changes, `'{"id":"box","type":"rectangle","x":0,"y":0}'`);
+define("add", "Add one shorthand element or an atomic array", "JSON", changes, `'{"id":"box","type":"rectangle","x":0,"y":0}'`);
 define(
   "image",
   "Place an uploaded image",
@@ -161,7 +161,10 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
     } catch {
       throw new Usage("Expected JSON, a readable JSON file or - for stdin");
     }
-    if (cmd === "arrange") {
+    if (cmd === "add" && Array.isArray(data)) {
+      check(data.length && data.every((el) => typeof el?.type === "string"), "Expected a nonempty element array");
+      b.elements = data;
+    } else if (cmd === "arrange") {
       check(Array.isArray(data) && data.length, "Expected a nonempty moves array");
       check(
         data.every((m) => typeof m?.id === "string" && m.id && Number.isFinite(m.x) && Number.isFinite(m.y)),

@@ -214,3 +214,14 @@ test("an empty clear has a durable receipt but its preview leaves no receipt", a
   expect(await call("empty-clear/get?id=safe")).toMatchObject({ rev: 1, element: { id: "safe" } });
   expect(await call("empty-clear/clear", preview)).toMatchObject({ rev: 2, touched: ["safe"] });
 });
+
+test("shorthand batches commit together or leave the board untouched", async () => {
+  await call("batch", {});
+  const card = { id: "first", type: "rectangle", x: 3, y: 5, width: 20, height: 10 };
+  expect((await call("batch/add", { id: "bad", elements: [card, null] })).status).toBe(400);
+  expect(await call("batch/status")).toMatchObject({ rev: 0, elements: 0 });
+  const batch = { id: "pair", elements: [card, { ...card, id: "second" }] };
+  expect(await call("batch/add", batch)).toMatchObject({ rev: 1 });
+  expect(await call("batch/add", batch)).toMatchObject({ rev: 1 });
+  expect(await call("batch/status")).toMatchObject({ rev: 1, elements: 2 });
+});

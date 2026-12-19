@@ -1,3 +1,4 @@
+import {boardLink} from "./board-link";
 const result=await Bun.build({entrypoints:['atlas.tsx'],target:'browser',format:'iife',conditions:['production'],minify:true,define:{'process.env.TEST_READER':process.env.TEST_READER?'true':'false','process.env.NODE_ENV':'"production"'}});
 if(!result.success)throw result.logs[0];
 const content=async ext=>await result.outputs.find(f=>f.path.endsWith(ext)).text();
@@ -5,7 +6,7 @@ let js=await content('.js');
 const font=Buffer.from(await Bun.file('node_modules/@excalidraw/excalidraw/dist/prod/fonts/Virgil/Virgil-Regular.woff2').arrayBuffer()).toString("base64");
 js=js.replaceAll('./fonts/Virgil/Virgil-Regular.woff2','data:font/woff2;base64,'+font);
 const css=(await content(".css")).replace(/([0-9.]+)[sld]?vh/g,(_,v)=>Math.round(v*6.12)+"px");
-const data=JSON.stringify((await Bun.file("invite").text()).trim()).replaceAll('<','\\u003c');
+const data=JSON.stringify((await boardLink()).url).replaceAll('<','\\u003c');
 const packed=Buffer.from(Bun.gzipSync(js,{level:9})).toString("base64");
 const html=`<!doctype html><html><head><meta charset=utf-8><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}
 ${await Bun.file("embed.css").text()}
