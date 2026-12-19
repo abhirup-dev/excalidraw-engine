@@ -3,6 +3,7 @@
 // bound arrows rerouted when a shape moves, text/originalText kept in sync), minus the HTTP and the globals.
 // Pure: no IO, so it is unit-tested. `onChange` fires after every mutation.
 
+import { CREATABLE_TYPES } from "../protocol/index.ts";
 import { layerOrder } from "./order.ts";
 
 /** An element as the board stores it: agent shorthand (label/start/end) or a full Excalidraw element. */
@@ -80,21 +81,7 @@ export class BoardError extends Error {
   }
 }
 
-const TYPES = new Set([
-  "rectangle",
-  "ellipse",
-  "diamond",
-  "arrow",
-  "text",
-  "line",
-  "freedraw",
-  "image",
-  "frame",
-  "magicframe",
-  "embeddable",
-  "iframe",
-  "stickynote",
-]);
+const TYPES: ReadonlySet<string> = new Set(CREATABLE_TYPES);
 const GEOMETRY = ["x", "y", "width", "height"];
 const BR = /<\s*b\s*r\s*\/?\s*>/i;
 

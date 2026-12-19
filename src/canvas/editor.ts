@@ -2,6 +2,7 @@
 // feeds it pointer and key events and drains `outbox` (ops for the sidecar) and `previews` (draft elements
 // that need rough paths). Committed edits stay as optimistic `pending` overrides until the server echo
 // matches them, so the canvas never snaps back while a write is in flight.
+import { DRAWN_TYPES } from "../protocol/elements.ts";
 import type { Bounds } from "./camera.ts";
 import {
   boundTexts,
@@ -656,7 +657,10 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
 type ElementType = CanvasElement["type"];
 const FILLABLE: ReadonlySet<ElementType> = new Set(["rectangle", "diamond", "ellipse"]);
 const ROUNDABLE: ReadonlySet<ElementType> = new Set(["rectangle", "diamond", "arrow", "line"]);
-const STROKED: ReadonlySet<ElementType> = new Set(["rectangle", "diamond", "ellipse", "arrow", "line", "freedraw"]);
+/** Every drawn type except text, images and frames has a stroke. */
+const STROKED: ReadonlySet<ElementType> = new Set(
+  DRAWN_TYPES.filter((t): t is ElementType => t !== "text" && t !== "image" && t !== "frame"),
+);
 const DASHABLE: ReadonlySet<ElementType> = new Set(["rectangle", "diamond", "ellipse", "arrow", "line"]);
 
 /** Which element types each style key applies to (absent: all). */

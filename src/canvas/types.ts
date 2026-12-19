@@ -2,6 +2,7 @@
 // @excalidraw/excalidraw 0.18 so scenes round-trip with excalidraw.com and the excalidraw skill.
 // Rich media carries portable file data. Hosts decide how to display it.
 import type { Op } from "roughjs/bin/core";
+import { DRAWN_TYPES } from "../protocol/elements.ts";
 
 export type PathOp = Op;
 
@@ -104,19 +105,9 @@ export interface MediaElement extends Base {
 export type CanvasElement = MediaElement | ShapeElement | LinearElement | FreedrawElement | TextElement;
 export type ElementType = CanvasElement["type"];
 
-const DRAWN_TYPES: ReadonlySet<string> = new Set<ElementType>([
-  "rectangle",
-  "ellipse",
-  "diamond",
-  "arrow",
-  "line",
-  "freedraw",
-  "image",
-  "frame",
-  "text",
-]);
+const DRAWN: ReadonlySet<string> = new Set(DRAWN_TYPES);
 
 /** Narrows an element from the wire (any Excalidraw type) to one this canvas draws. */
 export function isCanvasElement(e: { readonly type: string; readonly isDeleted?: boolean }): e is CanvasElement {
-  return DRAWN_TYPES.has(e.type) && e.isDeleted !== true;
+  return DRAWN.has(e.type) && e.isDeleted !== true;
 }

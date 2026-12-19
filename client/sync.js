@@ -1,21 +1,13 @@
 // Shared scene synchronization. Hosts supply an editor adapter and optional transport hooks.
+import { DRAWN_TYPES } from "../src/protocol/elements.ts";
+
 export function startSync(config) {
   const { board, allowedBoards } = config;
   const interval = 300;
   let url;
   let journalKey;
   const remote = { captureUpdate: "NEVER" };
-  const supported = new Set([
-    "rectangle",
-    "ellipse",
-    "diamond",
-    "arrow",
-    "line",
-    "freedraw",
-    "text",
-    "frame",
-    "image",
-  ]);
+  const supported = new Set(DRAWN_TYPES);
   const metadata = new Set(["id", "type", "version", "versionNonce", "updated", "isDeleted", "paints"]);
   // Non-optional fields shared by the Swift generic, linear, arrow, text and freedraw models.
   // Identity comes from the sidecar. Dimensions and enum fields are handled separately below.

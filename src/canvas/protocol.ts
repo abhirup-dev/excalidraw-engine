@@ -17,7 +17,7 @@ export function splitBoard(id: string): { readonly machine: string | null; reado
 }
 
 /** Local board ids are path-safe: they appear in REST URLs as /b/<id>/api/... */
-export const isLocalBoardId = (id: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id);
+export { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 
 /** One board's message on the websocket. */
 export interface BoardFrame<M> {
