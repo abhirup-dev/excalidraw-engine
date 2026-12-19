@@ -54,6 +54,8 @@ export interface Nack {
 export type TxOutcome = Ack | Nack;
 
 export interface TxOptions {
+  /** Trusted adapter only: mappings already staged inside the same atomic transaction. */
+  readonly stagedFiles?: number;
   readonly now?: () => number;
   readonly random?: () => number;
   /** Create the board on first write instead of answering `not_found`. */
@@ -74,12 +76,12 @@ class Abort extends Error {
 }
 
 /** Structural check of the transaction body, before anything touches the store. */
-function shapeProblem(tx: TxInput): string | null {
+function shapeProblem(tx: TxInput, derivedFiles = false): string | null {
   if (typeof tx?.id !== "string" || !tx.id) return "tx id: expected a non-empty string";
   if (tx.client !== undefined && typeof tx.client !== "string") return "client: expected a string";
   if (tx.ifRev !== undefined && !(Number.isInteger(tx.ifRev) && tx.ifRev >= 0))
     return "ifRev: expected a non-negative integer";
-  return opsProblem(tx.ops);
+  return derivedFiles && Array.isArray(tx.ops) && !tx.ops.length ? null : opsProblem(tx.ops);
 }
 
 const nack = (board: string, tx: string, code: NackCode, message: string, rev?: number): Nack => ({
@@ -102,7 +104,7 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
   const random = options.random ?? Math.random;
   const txId = typeof tx?.id === "string" ? tx.id : "";
   if (!isBoardId(board)) return nack(board, txId, "invalid", `board id ${JSON.stringify(board)} is not valid`);
-  const problem = shapeProblem(tx);
+  const problem = shapeProblem(tx, options.stagedFiles !== undefined);
   if (problem) return nack(board, txId, "invalid", problem);
   if (tx.ops.length > MAX_OPS) return nack(board, txId, "too_large", `at most ${MAX_OPS} ops per transaction`);
   const client = tx.client ?? "";
@@ -258,7 +260,8 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
         }
       }
 
-      const noop = !changed.size && !blocks.size && !summary["snapshot.save"];
+      if (options.stagedFiles) summary["file.attach"] = options.stagedFiles;
+      const noop = !options.stagedFiles && !changed.size && !blocks.size && !summary["snapshot.save"];
       if (noop) rev = row.rev;
       else store.setRev(board, rev, at);
       store.recordTx(

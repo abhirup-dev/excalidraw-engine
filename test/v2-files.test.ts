@@ -205,3 +205,55 @@ test("named snapshots pin their image hashes across replacement, GC and engine r
   expect(res.status).toBe(200);
   expect(blobs.file(id, "f")?.hash).toBe(first.hash);
 });
+
+test("image-only portable replacement and snapshot restore publish once and survive reload", async () => {
+  const { agentApi } = await import("../src/sidecar/agent-api.ts");
+  const id = "file-only";
+  await reg.lifecycle(id, "create");
+  const send = async (action: string, body: object) => {
+    const response = await agentApi(
+      reg,
+      new Request("http://localhost", { method: "POST", body: JSON.stringify({ force: true, ...body }) }),
+      id,
+      action,
+    );
+    const data = await response.json();
+    expect(response.status, JSON.stringify(data)).toBe(200);
+    return data;
+  };
+  const scene = (n: number) => ({
+    elements: [{ id: "pic", type: "image", fileId: "f", x: 0, y: 0, width: 12, height: 12 }],
+    files: {
+      f: {
+        id: "f",
+        mimeType: "image/png",
+        created: 1,
+        dataURL: "data:image/png;base64," + Buffer.from(png(n)).toString("base64"),
+      },
+    },
+  });
+  await send("import", { id: "seed", ...scene(1) });
+  await send("snapshot", { id: "save", name: "saved" });
+  const peer = client("watch");
+  await reg.v2Subscribe(peer.sub, id);
+  const original = blobs.file(id, "f")!.hash;
+  const exported = reg.get(id).agentState(undefined, true);
+  const replace = { ...exported, id: "replace", files: scene(2).files };
+  await send("import", { ...replace, dryRun: true });
+  expect(blobs.file(id, "f")!.hash).toBe(original);
+  expect(await send("import", replace)).toMatchObject({ rev: 3 });
+  expect(await send("import", replace)).toMatchObject({ rev: 3, duplicate: true });
+  const next = blobs.file(id, "f")!.hash;
+  expect(next).not.toBe(original);
+  const restore = { id: "restore", name: "saved" };
+  expect(await send("restore-snapshot", restore)).toMatchObject({ rev: 4 });
+  expect(await send("restore-snapshot", restore)).toMatchObject({ rev: 4, duplicate: true });
+  expect(peer.deltas().map((d) => d.files.f?.hash)).toEqual([next, original]);
+  const reopened = openDatabase(join(dir, "boards.db"));
+  try {
+    expect(new SqliteStore(reopened).board(id)?.rev).toBe(4);
+    expect(new BlobStore(reopened, join(dir, "blobs")).file(id, "f")?.hash).toBe(original);
+  } finally {
+    reopened.close();
+  }
+});
