@@ -3,6 +3,7 @@
 // board's fileId to a hash. A files row is the reference: a blob nobody refers to is removed by gc().
 import type { Database } from "bun:sqlite";
 import {
+  statSync,
   closeSync,
   existsSync,
   fsyncSync,
@@ -220,6 +221,34 @@ export class BlobStore {
     return (rows as FileRow[]).map(fileRef);
   }
 
+  /** Snapshot imports temporarily attach their own bytes while putSnapshot pins them.
+   * Restore the exact live mappings, including the revision used for resume. */
+  withSnapshotFiles(board: string, ids: Iterable<string>, save: () => void) {
+    this.db.transaction(() => {
+      const live = [...new Set(ids)].map((id) => [id, this.file(board, id)] as const);
+      save();
+      for (const [id, ref] of live) {
+        this.detach(board, id);
+        if (ref)
+          this.db
+            .query("INSERT INTO files (board,file_id,hash,mime,size,created_at,rev) VALUES (?,?,?,?,?,?,?)")
+            .run(board, id, ref.hash, ref.mime, ref.size, ref.createdAt, ref.rev);
+      }
+    })();
+  }
+
+  /** Run after tombstone collection. Retained tombstones still need bytes for undo.
+   * Allow unattached uploads a grace period before removing their mappings. */
+  collect(now = Date.now()) {
+    this.db
+      .query(`DELETE FROM files AS f WHERE f.created_at < ?
+      AND EXISTS (SELECT 1 FROM boards b WHERE b.id=f.board AND b.archived=0 AND f.rev<=b.rev)
+      AND NOT EXISTS (SELECT 1 FROM tx t WHERE t.board=f.board AND t.rev=f.rev AND t.at>=?)
+      AND NOT EXISTS (SELECT 1 FROM elements e WHERE e.board=f.board AND json_extract(e.json,'$.fileId')=f.file_id)`)
+      .run(now - 86400000, now - 86400000);
+    return this.gc([], now);
+  }
+
   /** How many files rows refer to the blob. */
   refs(hash: string): number {
     return (this.db.query("SELECT count(*) AS n FROM files WHERE hash = ?").get(checkHash(hash)) as { n: number }).n;
@@ -229,7 +258,7 @@ export class BlobStore {
    * Removes every blob no files row refers to (row first, then bytes), and stray files without a row.
    * `keep` holds hashes referenced elsewhere (snapshots, say) that must survive.
    */
-  gc(keep: Iterable<string> = []): GcResult {
+  gc(keep: Iterable<string> = [], now = Date.now()): GcResult {
     const kept = new Set(keep);
     const removed = this.db.transaction(() => {
       const orphans = (
@@ -251,6 +280,8 @@ export class BlobStore {
       for (const name of safeList(join(this.dir, sub))) {
         const blob = isBlobHash(name) && name.startsWith(sub);
         if (blob ? known.get(name) || kept.has(name) : !name.startsWith(".tmp-")) continue;
+        if (!blob && (statSync(join(this.dir, sub, name), { throwIfNoEntry: false })?.mtimeMs ?? now) > now - 86400000)
+          continue;
         rmSync(join(this.dir, sub, name), { force: true });
         strays.push(name);
       }

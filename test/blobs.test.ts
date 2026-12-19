@@ -128,7 +128,9 @@ test("gc sweeps interrupted writes and rowless blob files, and leaves other file
   writeFileSync(join(sub, stray), "x");
   writeFileSync(join(sub, ".tmp-half"), "x");
   writeFileSync(join(sub, "README"), "x");
-  expect(blobs.gc().strays.sort()).toEqual([".tmp-half", stray]);
+  expect(blobs.gc().strays).toEqual([stray]);
+  expect(existsSync(join(sub, ".tmp-half"))).toBe(true);
+  expect(blobs.gc([], Date.now() + 86401000).strays).toEqual([".tmp-half"]);
   expect(readdirSync(sub)).toEqual(["README"]);
   expect(blobs.get(hash)).toEqual(PNG);
 });
