@@ -13,10 +13,10 @@ Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` 
 - Image bytes never travel in these messages (a `tx` whose element carries inline `customData.agentFile` is nacked
   `invalid`; upload the file first): elements carry `fileId`; `files` maps a fileId to `{hash, mime, size}`
   and the bytes are at `GET /b/<board>/files/<fileId>?v=<hash>`. A fileId can later point at new bytes (an upload
-  with an existing `fileId`), so only the hash-keyed URL is cached immutable; the bare URL and a stale `v` answer
-  `Cache-Control: no-cache` (ETag = hash, so revalidation is a 304).
+  with an existing `fileId`), so only the hash-keyed URL is cached immutable; the bare URL revalidates by ETag.
+  A stale `v` returns 412 so the client cannot cache the wrong bytes.
 - Each files row records the revision at which its fileId last pointed at new bytes: the commit that brought it, or
-  for an upload the first commit after it. A delta's `files` names the files of its image elements plus every file
+  for an upload its own atomic file revision. Unchanged uploads are a no-op. A delta's `files` names the files of its image elements plus every file
   re-pointed after `from` (a re-pointed id reaches clients even when no element changed); a snapshot names all of
   the board's files.
 

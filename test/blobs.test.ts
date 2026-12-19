@@ -1,3 +1,5 @@
+import { Registry } from "../src/sidecar/boards.ts";
+import { SqliteStore } from "../src/core/store.ts";
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -131,7 +133,18 @@ test("gc sweeps interrupted writes and rowless blob files, and leaves other file
   expect(blobs.get(hash)).toEqual(PNG);
 });
 
-const app = () => blobRoutes(blobs);
+const app = () =>
+  blobRoutes(
+    blobs,
+    new Registry(
+      async () => [],
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      { store: new SqliteStore(db), blobs },
+    ),
+  );
 const req = (path: string, init?: RequestInit) => new Request(`http://localhost${path}`, init);
 
 test("download returns the bytes with their type and the hash as ETag; only a hash-keyed URL is immutable", async () => {
@@ -147,13 +160,11 @@ test("download returns the bytes with their type and the hash as ETag; only a ha
   expect(keyed.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
   expect(new Uint8Array(await keyed.arrayBuffer())).toEqual(PNG);
 
-  // The id can be re-pointed: an old hash in the URL gets the current bytes, revalidated, never cached for good.
+  // The id can be re-pointed: never serve the new bytes under an obsolete hash.
   const gif = blobs.put(GIF, "image/gif");
   blobs.attach("alpha", "logo", gif.hash);
   const moved = (await app()(req(`/b/alpha/files/logo?v=${hash}`))) as Response;
-  expect(moved.headers.get("cache-control")).toBe("no-cache");
-  expect(moved.headers.get("etag")).toBe(`"${gif.hash}"`);
-  expect(new Uint8Array(await moved.arrayBuffer())).toEqual(GIF);
+  expect(moved.status).toBe(412);
   blobs.attach("alpha", "logo", hash);
 
   const cached = (await app()(req("/b/alpha/files/logo", { headers: { "If-None-Match": `"${hash}"` } }))) as Response;
@@ -263,4 +274,80 @@ test("detachMedia with missing data keeps the reference, or throws when strict",
   const svg = { ...logo, customData: { agentFile: { ...logoFile, mimeType: "image/svg+xml" } } };
   expect(detachMedia(svg, blobs, "alpha").customData).toBeUndefined();
   expect(blobRows()).toBe(0);
+});
+
+test("a replacement alone publishes one file revision to live, resume and fresh peers", async () => {
+  const store = new SqliteStore(db);
+  const boards = new Registry(
+    async () => [],
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    { store, blobs },
+  );
+  const route = blobRoutes(blobs, boards);
+  const post = (data: Uint8Array, type: string) =>
+    route(
+      req("/b/alpha/files?fileId=logo", { method: "POST", headers: { "Content-Type": type }, body: Buffer.from(data) }),
+    );
+  const peer = () => {
+    const messages: unknown[] = [];
+    return {
+      messages,
+      client: { id: "test", kind: "web" as const },
+      actor: { kind: "human" as const },
+      send: (s: string) => messages.push(JSON.parse(s)),
+    };
+  };
+  const live = peer();
+  await boards.v2Subscribe(live, "alpha");
+  await post(PNG, "image/png");
+  const old = blobs.file("alpha", "logo")!;
+  const before = store.board("alpha")!.rev;
+  const result = await post(GIF, "image/gif");
+  expect(result?.ok).toBe(true);
+  const hash = blobs.file("alpha", "logo")!.hash;
+  expect(hash).not.toBe(old.hash);
+  const state = { rev: before + 1, files: { logo: { hash } } };
+  expect(store.board("alpha")?.rev).toBe(before + 1);
+  expect(live.messages.at(-1)).toMatchObject({ ...state, type: "delta", elements: [] });
+  const resumed = peer(),
+    fresh = peer();
+  await boards.v2Subscribe(resumed, "alpha", { epoch: "e1", rev: before });
+  await boards.v2Subscribe(fresh, "alpha");
+  expect(resumed.messages[0]).toMatchObject({ ...state, type: "delta" });
+  expect(fresh.messages[0]).toMatchObject({ ...state, type: "snapshot" });
+  const count = live.messages.length;
+  await post(GIF, "image/gif");
+  expect(store.board("alpha")?.rev).toBe(before + 1);
+  expect(live.messages).toHaveLength(count);
+  expect((await route(req("/b/alpha/files/logo?v=" + old.hash)))?.status).toBe(412);
+});
+
+test("file publication waits behind board writes and rolls back the mapping on failed commit", async () => {
+  const store = new SqliteStore(db);
+  const boards = new Registry(
+    async () => [],
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    { store, blobs },
+  );
+  const live = boards.get("alpha");
+  const who = { client: "uploader", actor: { kind: "agent" } };
+  const old = await live.publishFile("logo", PNG, "image/png", who);
+  const rev = store.board("alpha")?.rev;
+  const gate = Promise.withResolvers<void>();
+  const busy = live.run(() => gate.promise);
+  const change = live.publishFile("logo", GIF, "image/gif", who);
+  await Bun.sleep(1);
+  expect(blobs.file("alpha", "logo")?.hash).toBe(old.hash);
+  db.exec("CREATE TRIGGER reject_file BEFORE INSERT ON tx BEGIN SELECT RAISE(ABORT,'commit rejected'); END");
+  gate.resolve();
+  await busy;
+  await expect(change).rejects.toThrow("commit rejected");
+  expect(blobs.file("alpha", "logo")?.hash).toBe(old.hash);
+  expect(store.board("alpha")?.rev).toBe(rev);
 });
