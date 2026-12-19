@@ -1,5 +1,7 @@
 import { isLocalBoardId } from "../canvas/protocol";
-export const origin = "https://mtpl-10440.tail5d69e.ts.net:9443";
+import { DEFAULT_GATEWAY_ORIGIN } from "../defaults";
+/** Default trusted share origin for browser bundles; servers use the configured gateway_origin. */
+export const origin = DEFAULT_GATEWAY_ORIGIN;
 export function parseLink(raw: string, trusted = origin) {
   try {
     const u = new URL(raw);

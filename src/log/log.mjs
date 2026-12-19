@@ -7,13 +7,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { loadConfig } from "../config.ts";
 
 /** Debug logging, on unless HERDR_DRAW_DEBUG=0. shortcut: on by default for now; flip the default once stable. */
 export const DEBUG = process.env.HERDR_DRAW_DEBUG !== "0";
 const MAX_BYTES = 5 << 20;
 
-export const logDir = (env = process.env) =>
-  env.HERDR_DRAW_LOGS ?? path.join(env.XDG_STATE_HOME ?? path.join(os.homedir(), ".local/state"), "herdr-draw", "logs");
+/** Config logs_dir / env HERDR_DRAW_LOGS, default <state_dir>/logs. */
+export const logDir = (env = process.env) => env.HERDR_DRAW_LOGS ?? loadConfig(env).logsDir;
 
 /**
  * @typedef {((msg: string) => void) & { debug: (msg: string) => void, file: string }} Logger

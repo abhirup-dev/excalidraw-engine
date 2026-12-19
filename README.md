@@ -61,7 +61,24 @@ excalidraw canvas add --one '{"id":"hello","type":"rectangle","x":0,"y":0,"width
 excalidraw canvas screenshot --out /tmp/smoke.png
 ```
 
-State lives in `~/.local/state/herdr-draw/boards/*.excalidraw` and `~/.local/state/agent-boards-mobile/links.sqlite`.
+## Configuration
+
+`~/.config/agent-boards/config.toml` (or `$AGENT_BOARDS_CONFIG`), every key optional. Environment beats the file,
+the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, `::`) are rejected.
+
+| Key | Env | Default |
+|---|---|---|
+| `port` | `CANVAS_SIDECAR_PORT` | `3077` |
+| `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1"]` |
+| `state_dir` | `AGENT_BOARDS_STATE_DIR` | `$XDG_STATE_HOME/herdr-draw` (`~/.local/state/herdr-draw`) |
+| `boards_dir` | `HERDR_DRAW_BOARDS` | `<state_dir>/boards` |
+| `logs_dir` | `HERDR_DRAW_LOGS` | `<state_dir>/logs` |
+| `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none |
+| `gateway_port` (legacy) | `AGENT_BOARDS_GATEWAY_PORT` | `9443` |
+| `gateway_origin` (legacy) | `AGENT_BOARDS_ORIGIN` | the old Mac tailnet origin |
+
+Boards are saved as `<boards_dir>/*.excalidraw`; legacy share links live in
+`~/.local/state/agent-boards-mobile/links.sqlite`.
 
 ## Known gaps (tracked)
 

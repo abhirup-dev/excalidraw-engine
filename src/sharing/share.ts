@@ -1,4 +1,5 @@
 import { isLocalBoardId } from "../canvas/protocol";
+import { loadConfig } from "../config";
 import { openStore } from "./store";
 
 export async function shareBoard(board: string, revoke = false) {
@@ -9,7 +10,7 @@ export async function shareBoard(board: string, revoke = false) {
       store.revoke(board);
       return "Revoked mobile links for " + board;
     }
-    const response = await fetch("http://127.0.0.1:3077/health", {
+    const response = await fetch(`http://127.0.0.1:${loadConfig().port}/health`, {
       signal: AbortSignal.timeout(5000),
       redirect: "error",
     });

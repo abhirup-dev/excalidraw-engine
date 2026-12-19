@@ -1,6 +1,6 @@
 // Single-instance lock: one engine per state dir. The lock file holds the owner's pid, version and port; a second
 // start reads it and refuses, a lock left by a dead process is taken over.
-import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BUILD } from "../version.ts";
 
@@ -50,11 +50,19 @@ export function acquireLock(path: string, port: number): () => void {
   const me: LockOwner = { pid: process.pid, port, version: BUILD.version, git: BUILD.git, startedAt: BUILD.startedAt };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const fd = openSync(path, "wx", 0o600);
+      // Write a private temp file, then hard-link it into place: link() fails with EEXIST if the lock exists, and
+      // readers never see a half-written lock.
+      const tmp = `${path}.${process.pid}.tmp`;
+      const fd = openSync(tmp, "w", 0o600);
       try {
         writeSync(fd, JSON.stringify(me));
       } finally {
         closeSync(fd);
+      }
+      try {
+        linkSync(tmp, path);
+      } finally {
+        unlinkSync(tmp);
       }
       let released = false;
       return () => {

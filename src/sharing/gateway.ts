@@ -1,3 +1,4 @@
+import { loadConfig } from "../config";
 import { openStore } from "./store";
 import { publicOrigin } from "./public-origin";
 import { parseClientFrame, isLocalBoardId } from "../canvas/protocol";
@@ -18,8 +19,8 @@ function validOps(ops: unknown) {
 }
 export function gateway(
   store = openStore(),
-  port = 9443,
-  engine = "ws://127.0.0.1:3077/",
+  port = loadConfig().gatewayPort,
+  engine = `ws://127.0.0.1:${loadConfig().port}/`,
   opts: Options = {},
 ) {
   const origin = publicOrigin();

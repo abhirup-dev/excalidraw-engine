@@ -3,12 +3,13 @@
 // (http://127.0.0.1:<port>/b/<board>/api/..., the excalidraw skill's API, see src/board); the native Herdr canvas
 // mod subscribes to one board over the WebSocket on the same port and edits it with undo. Conversion and rough
 // paths run here with the Excalidraw SDK (in the mod's slow JS runtime one rectangle takes seconds).
-//   bun src/sidecar/main.ts        env: CANVAS_SIDECAR_PORT (default 3077)
+//   bun src/sidecar/main.ts        port, listen addresses, state dir: src/config.ts (config.toml + env)
 import type { ServerWebSocket } from "bun";
 import { prepareEditorScene } from "../board/editor-scene.ts";
 import { SIDECAR_SERVICE } from "../board/http.ts";
+import { loadConfig } from "../config.ts";
 import { BUILD } from "../version.ts";
-import { frame, parseClientFrame, type ServerMessage, SIDECAR_PORT } from "../canvas/protocol.ts";
+import { frame, parseClientFrame, type ServerMessage } from "../canvas/protocol.ts";
 import { elementPaints } from "../canvas/shape.ts";
 import { brief, logger } from "../log/log.mjs";
 import type { Remote } from "./boards.ts";
@@ -16,7 +17,7 @@ import { Registry } from "./boards.ts";
 import { type RawElement, stableSeed, withSeeds } from "./diff.ts";
 import { sidecarFetch } from "./http.ts";
 import { acquireLock, LockHeld, lockPath } from "./lock.ts";
-import { BoardSaver, boardsDir } from "./save.ts";
+import { BoardSaver } from "./save.ts";
 
 type Socket = ServerWebSocket<unknown>;
 export interface Host {
@@ -26,10 +27,11 @@ export interface Host {
   close?(ws: Socket): void;
 }
 export function startEngine(host: Host = {}) {
-  const port = Number(process.env.CANVAS_SIDECAR_PORT ?? SIDECAR_PORT);
+  const config = loadConfig();
+  const { port } = config;
   const log = logger("sidecar");
   // One engine per state dir; throws LockHeld when another live engine owns it.
-  const release = acquireLock(lockPath(boardsDir()), port);
+  const release = acquireLock(lockPath(config.boardsDir), port);
   process.on("exit", release);
   // Unexpected failures land in the log too, not only on the detached process's stderr.
   process.on("uncaughtException", (e) => log(`uncaught: ${e.stack ?? String(e)}`));
@@ -40,7 +42,7 @@ export function startEngine(host: Host = {}) {
     return scene.map((el) => (el.type === "image" && host.cacheImage ? { ...el, cacheKey: host.cacheImage(el) } : el));
   };
 
-  const saver = new BoardSaver(boardsDir(), log);
+  const saver = new BoardSaver(config.boardsDir, log);
   const boards = new Registry(convert, log, host.relay, saver);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
@@ -83,22 +85,25 @@ export function startEngine(host: Host = {}) {
     );
   }
 
-  let server: ReturnType<typeof Bun.serve>;
+  // One listener per configured address (127.0.0.1 by default), all on the same port and handlers.
+  const servers: ReturnType<typeof Bun.serve>[] = [];
   try {
-    server = serve();
+    for (const hostname of config.listen) servers.push(serve(hostname, servers[0]?.port ?? port));
   } catch (e) {
+    for (const s of servers) s.stop(true);
     release();
     throw e;
   }
+  const server = servers[0] as ReturnType<typeof Bun.serve>;
   log(
-    `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on http://127.0.0.1:${server.port} (boards at /b/<board>/api, mods at ws://127.0.0.1:${server.port}/)`,
+    `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on ${config.listen.map((h) => `http://${h}:${server.port}`).join(", ")} (boards at /b/<board>/api, mods at ws://127.0.0.1:${server.port}/)`,
   );
   return server;
 
-  function serve() {
+  function serve(hostname: string, at: number) {
     return Bun.serve({
-      port,
-      hostname: "127.0.0.1",
+      port: at,
+      hostname,
       fetch: sidecarFetch(boards, process.env.HERDR_DRAW_ALLOWED_ORIGINS ?? "", log.debug),
       websocket: {
         open: (ws) => log.debug(`ws ${socketId(ws)} open`),
