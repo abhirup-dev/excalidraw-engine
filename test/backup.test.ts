@@ -412,3 +412,26 @@ test("online capture excludes concurrent GC and refuses missing live or snapshot
   expect(() => backup(archive, paths)).toThrow(/blob/);
   db.close();
 });
+
+test("overlapping restore destinations are rejected before moving original state", async () => {
+  const { symlinkSync } = await import("node:fs");
+  const archive = join(scratch, "overlap.tar.gz");
+  backup(archive, seed(join(scratch, "overlap-source")));
+  const root = join(scratch, "overlap-target");
+  const paths = seed(root);
+  const marker = join(paths.boardsDir, "original");
+  writeFileSync(marker, "keep");
+  const alias = join(root, "alias");
+  symlinkSync(paths.boardsDir, alias);
+  for (const target of [
+    { ...paths, storeDir: root },
+    { ...paths, storeDir: paths.boardsDir + "/../boards" },
+    { ...paths, storeDir: join(alias, "missing", "nested") },
+    { ...paths, linksDb: join(paths.boardsDir, "links.sqlite") },
+    { ...paths, storeDir: paths.linksDb + "-wal" },
+  ]) {
+    await expect(restore(archive, target)).rejects.toThrow(/overlap/i);
+    expect(readFileSync(marker, "utf8")).toBe("keep");
+    expect(existsSync(paths.linksDb)).toBe(true);
+  }
+});

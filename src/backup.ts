@@ -14,6 +14,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -21,7 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Config } from "./config.ts";
 import { guardBlobs } from "./core/blobs.ts";
 import { openDatabase } from "./core/schema.ts";
@@ -219,8 +220,37 @@ function rotateEpochs(storeDir: string): string[] {
   }
 }
 
+// Resolve aliases even when the destination itself has not yet been created.
+function physicalPath(path: string): string {
+  const suffix: string[] = [];
+  let parent = resolve(path);
+  while (!existsSync(parent)) {
+    if (dirname(parent) === parent) throw Error("Cannot resolve restore destination " + path);
+    suffix.unshift(basename(parent));
+    parent = dirname(parent);
+  }
+  return join(realpathSync(parent), ...suffix);
+}
+
+function checkDestinations(paths: Paths) {
+  const targets = [
+    paths.boardsDir,
+    ...(paths.storeDir ? [paths.storeDir] : []),
+    ...["", "-wal", "-shm", "-journal"].map((suffix) => paths.linksDb + suffix),
+  ];
+  for (const normalize of [(path: string) => resolve(path), physicalPath]) {
+    const destinations = targets.map(normalize);
+    for (const [i, a] of destinations.entries())
+      for (const b of destinations.slice(i + 1)) {
+        if (a === b || a === sep || b === sep || a.startsWith(b + sep) || b.startsWith(a + sep))
+          throw Error("Restore destinations overlap: " + a + " and " + b);
+      }
+  }
+}
+
 /** Replaces the state at `paths` with the archive's. The engine must be stopped. */
 export async function restore(file: string, paths: Paths, now = new Date()): Promise<RestoreResult> {
+  checkDestinations(paths);
   const release = paths.storeDir ? guardStore(lockPath(paths.storeDir)) : undefined;
   try {
     return await restoreOwned(file, paths, now);
