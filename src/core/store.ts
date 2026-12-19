@@ -14,7 +14,13 @@ export interface BoardRow {
   readonly updatedAt: number;
   readonly archived: boolean;
   readonly gcHorizonMs: number;
+  /** Highest changed_rev of a tombstone removed by garbage collection; resuming from below it needs a snapshot. */
+  readonly gcRev: number;
 }
+
+/** The last change to one field: [version, nonce, client]. */
+export type FieldClock = readonly [number, number, string];
+export type FieldClocks = Readonly<Record<string, FieldClock>>;
 
 /** An element plus the server metadata kept beside it (never inside it). */
 export interface StoredElement {
@@ -23,6 +29,8 @@ export interface StoredElement {
   readonly changedBy: string;
   /** When it became a tombstone, or null while live. */
   readonly deletedAt: number | null;
+  /** Per-field last change, for fields a `set` has named since the element was created. */
+  readonly fieldClocks: FieldClocks;
 }
 
 export interface TxRecord {
@@ -35,6 +43,14 @@ export interface TxRecord {
   readonly at: number;
   readonly summary: unknown;
   readonly ack: unknown;
+}
+
+export interface ElementMeta {
+  readonly rev: number;
+  readonly by: string;
+  readonly now: number;
+  /** Replaces the stored field clocks (default: none, as after a create). */
+  readonly fieldClocks?: FieldClocks;
 }
 
 export interface ElementQuery {
@@ -51,9 +67,14 @@ export interface Store {
   setRev(board: string, rev: number, now: number): void;
   element(board: string, id: string): StoredElement | null;
   elements(board: string, query?: ElementQuery): StoredElement[];
-  putElement(board: string, element: CanonicalElement, meta: { rev: number; by: string; now: number }): void;
+  putElement(board: string, element: CanonicalElement, meta: ElementMeta): void;
   findTx(board: string, client: string, txId: string): TxRecord | null;
   recordTx(record: TxRecord): void;
+  /** Removes tombstones that became tombstones before `deletedBefore`; returns their ids and highest changed_rev. */
+  purgeTombstones(board: string, deletedBefore: number): { ids: string[]; maxRev: number };
+  setGcRev(board: string, rev: number): void;
+  /** Drops tx rows older than `before`; returns how many. */
+  trimTx(board: string, before: number): number;
 }
 
 interface BoardSql {
@@ -65,12 +86,14 @@ interface BoardSql {
   updated_at: number;
   archived: number;
   gc_horizon_ms: number;
+  gc_rev: number;
 }
 interface ElementSql {
   json: string;
   changed_rev: number;
   changed_by: string;
   deleted_at: number | null;
+  fields: string;
 }
 interface TxSql {
   board: string;
@@ -93,12 +116,14 @@ const boardRow = (r: BoardSql): BoardRow => ({
   updatedAt: r.updated_at,
   archived: r.archived !== 0,
   gcHorizonMs: r.gc_horizon_ms,
+  gcRev: r.gc_rev,
 });
 const storedElement = (r: ElementSql): StoredElement => ({
   element: JSON.parse(r.json) as CanonicalElement,
   changedRev: r.changed_rev,
   changedBy: r.changed_by,
   deletedAt: r.deleted_at,
+  fieldClocks: JSON.parse(r.fields) as FieldClocks,
 });
 
 /** The store over a database opened with `openDatabase` (schema.ts). */
@@ -130,7 +155,7 @@ export class SqliteStore implements Store {
 
   element(board: string, id: string): StoredElement | null {
     const r = this.db
-      .query("SELECT json, changed_rev, changed_by, deleted_at FROM elements WHERE board = ? AND id = ?")
+      .query("SELECT json, changed_rev, changed_by, deleted_at, fields FROM elements WHERE board = ? AND id = ?")
       .get(board, id) as ElementSql | null;
     return r ? storedElement(r) : null;
   }
@@ -138,7 +163,7 @@ export class SqliteStore implements Store {
   elements(board: string, query: ElementQuery = {}): StoredElement[] {
     const rows = this.db
       .query(
-        `SELECT json, changed_rev, changed_by, deleted_at FROM elements
+        `SELECT json, changed_rev, changed_by, deleted_at, fields FROM elements
          WHERE board = ? AND changed_rev > ? ${query.includeDeleted ? "" : "AND deleted = 0"}
          ORDER BY ord IS NULL, ord, id`,
       )
@@ -146,16 +171,17 @@ export class SqliteStore implements Store {
     return rows.map(storedElement);
   }
 
-  putElement(board: string, element: CanonicalElement, meta: { rev: number; by: string; now: number }): void {
+  putElement(board: string, element: CanonicalElement, meta: ElementMeta): void {
     const deleted = element.isDeleted ? 1 : 0;
     this.db
       .query(
-        `INSERT INTO elements (board, id, json, version, nonce, ord, deleted, deleted_at, changed_rev, changed_by)
-         VALUES ($board, $id, $json, $version, $nonce, $ord, $deleted, CASE WHEN $deleted = 1 THEN $now END, $rev, $by)
+        `INSERT INTO elements (board, id, json, version, nonce, ord, deleted, deleted_at, changed_rev, changed_by, fields)
+         VALUES ($board, $id, $json, $version, $nonce, $ord, $deleted, CASE WHEN $deleted = 1 THEN $now END, $rev, $by, $fields)
          ON CONFLICT (board, id) DO UPDATE SET
            json = excluded.json, version = excluded.version, nonce = excluded.nonce, ord = excluded.ord,
            deleted_at = CASE WHEN excluded.deleted = 0 THEN NULL WHEN elements.deleted = 1 THEN elements.deleted_at ELSE $now END,
-           deleted = excluded.deleted, changed_rev = excluded.changed_rev, changed_by = excluded.changed_by`,
+           deleted = excluded.deleted, changed_rev = excluded.changed_rev, changed_by = excluded.changed_by,
+           fields = excluded.fields`,
       )
       .run({
         board,
@@ -168,6 +194,7 @@ export class SqliteStore implements Store {
         now: meta.now,
         rev: meta.rev,
         by: meta.by,
+        fields: JSON.stringify(meta.fieldClocks ?? {}),
       });
   }
 
@@ -205,5 +232,22 @@ export class SqliteStore implements Store {
         JSON.stringify(t.summary ?? {}),
         JSON.stringify(t.ack ?? {}),
       );
+  }
+
+  purgeTombstones(board: string, deletedBefore: number): { ids: string[]; maxRev: number } {
+    const rows = this.db
+      .query(
+        "DELETE FROM elements WHERE board = ? AND deleted = 1 AND deleted_at < ? RETURNING id, changed_rev",
+      )
+      .all(board, deletedBefore) as { id: string; changed_rev: number }[];
+    return { ids: rows.map((r) => r.id).sort(), maxRev: Math.max(0, ...rows.map((r) => r.changed_rev)) };
+  }
+
+  setGcRev(board: string, rev: number): void {
+    this.db.query("UPDATE boards SET gc_rev = max(gc_rev, ?) WHERE id = ?").run(rev, board);
+  }
+
+  trimTx(board: string, before: number): number {
+    return this.db.query("DELETE FROM tx WHERE board = ? AND at < ?").run(board, before).changes;
   }
 }
