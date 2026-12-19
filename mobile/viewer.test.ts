@@ -534,7 +534,12 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
       if(board) opened.push(board);
     });
     for(const id of ["first","second"]) await fetch(engine.base+"/v2/boards/"+id,{method:"POST"});
-    await page.goto(links[0]);
+    // Editor liveness and the discussion socket are independent signals.
+    const discussion = (id:string) => page.waitForEvent("websocket", {
+      predicate: ws => new URL(ws.url()).pathname === "/b/"+id+"/socket",
+      timeout: 4000,
+    });
+    await Promise.all([discussion("first"), page.goto(links[0])]);
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(await page.locator("header strong").innerText()).toBe("first");
     await page.evaluate(() =>
@@ -542,7 +547,7 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     );
     expect(await page.locator("header strong").innerText()).toBe("first");
     await page.getByRole("button", { name: "Comments" }).click();
-    await page.evaluate((url) => (window as any).appUrlOpen({ url }), links[1]);
+    await Promise.all([discussion("second"), page.evaluate((url) => (window as any).appUrlOpen({ url }), links[1])]);
     await page.locator("header strong").filter({ hasText: "second" }).waitFor({ timeout: 4000 });
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(await page.evaluate(() => !!(window as any).agentComments)).toBe(false);
@@ -566,7 +571,8 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     await hardwareBack();
     expect(await page.evaluate(() => (window as any).minimized)).toBe(true);
     await page.getByRole("textbox", { name: "Board link" }).fill(links[0]);
-    await page.getByRole("button", { name: "Open board" }).click();
+    await Promise.all([discussion("first"), page.getByRole("button", { name: "Open board" }).click()]);
+    await page.locator("header strong").filter({hasText:/^first$/}).waitFor({timeout:4000});
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(opened).toEqual(["first", "second", "first"]);
     expect(errors).toEqual([]);
