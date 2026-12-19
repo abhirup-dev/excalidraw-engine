@@ -1,30 +1,30 @@
 ---
 name: excalidraw-live
-description: Open and co-edit a live Excalidraw board in Agent Boards, the local macOS ExcalidrawZ fork. Use for live editable diagrams, shared Herdr boards, or when the user asks to draw in ExcalidrawZ.
+description: Build and revise live Excalidraw diagrams with the public board CLI, with or without a web viewer. Use for agent boards, shared diagrams, editable Mermaid blocks and live feedback.
 ---
 
-Use the installed `excalidraw` CLI. Choose a short unique board name per task, or reuse the user's named board. Use the same name for every call. If the user wants the Herdr pane's board, use its terminal ID. Never guess which existing board to modify.
+# Work on a live board
 
-1. Check `excalidraw canvas list` and open with `excalidraw canvas open --board architecture`. Substitute the chosen name. Reopening is unnecessary while the document stays visible.
-2. Run `excalidraw canvas describe --board architecture` before changes. Refer to stable element IDs. Check `excalidraw canvas status --board architecture` for connected viewers.
-3. Read [canvas commands](references/canvas.md) or [editable Mermaid blocks](references/visual-formats-structured.md). For examples without a board flag, set EXCALIDRAW_BOARD to the chosen name in that command's environment.
-4. Apply incremental edits. Preserve user edits. Snapshot before large changes. Use explicit import or replace only when requested.
-5. Run `excalidraw canvas screenshot --board architecture` and inspect the image. Correct overlap and clipping. Report unresolved offline or sync warnings.
+Start with `board`. It reports the engine address and lists active boards without creating anything. Use `board --help` to discover commands and `board update --help` for scoped examples. Output defaults to compact TOON. Add `--json` for a pipeline. Diagnostics go to stderr. A structured error on stdout gives a recovery command. Exit 2 means fix the invocation and exit 1 means a runtime failure.
 
-For a file to share, use `excalidraw canvas export --board architecture --out architecture.excalidraw`. Files in the private links directory only open a session. Never edit or distribute those empty launch references.
+Choose the intended engine and board explicitly. The default target is the local engine. Use `--target http://host:3077` or BOARD_URL for a remote one. Use `--board NAME` or BOARD for the ID. Legacy EXCALIDRAW_BOARD and the Herdr terminal ID are fallbacks. Confirm the ID before editing existing work. Host and ID stay the same whether there are zero viewers or several.
 
-## Phone and tablet links
+For a new task, choose a unique ID, set BOARD in the shell and run `board create --board "$BOARD"` once. An unknown ID does not open a new board. For an existing task, start at `board describe`. Use `board status` for the current revision and connected viewers. The web address from `board link` opens the same board. Use the engine's plain tailnet origin for a link another device can open. Anyone with network access can edit. There are no tokens, grants or expiry times.
 
-When the user requests a mobile edit link, use `excalidraw canvas share --board NAME` on the default engine. Verify the gateway is deployed on the tailnet before claiming the link works. Provide the complete URL including its fragment directly to the user. Anyone with the link and network access can edit this board for seven days. Keep it out of logs and public messages. Use `excalidraw canvas share --board NAME --revoke` only when the user requests revocation of all links for that board. Mobile comments are separate from drawing exports and local Mac comments.
+## Edit and verify
 
-## Native diagrams and media
+1. Read `board describe --json`. Note the revision, existing IDs, bindings and unresolved comments. Use `board get ID --full` for a long label. Choose stable new IDs.
+2. Preview against that revision. For example, on an empty board run `board add '{"id":"api","type":"rectangle","x":40,"y":60,"width":180,"height":80,"label":{"text":"API"}}' --if-rev 0 --dry-run`. Inspect the derived label and overlap warnings. Dry runs leave the revision unchanged.
+3. Repeat without `--dry-run` to commit. For retries, specify the same unique `--tx-id` for the same edit. Record the returned revision. Use incremental commands such as `board update api '{"x":240}' --if-rev 1`. Substitute the latest revision in every example. JSON can also come from a file or stdin with `-`.
+4. On a stale revision, read `board changes --since 1` and `board describe`. Preserve edits by others, recalculate the patch and preview at the new revision. Use `board wait --since 2 --timeout 30000` for further edits or comments. Timeout is in milliseconds. If the epoch changed or history expired, read a fresh export.
+5. Inspect `board screenshot --format png --out review.png` for clipping and overlap. Correct issues and check again. Use `board camera '{"action":"fit"}'` only when a viewer is connected. Report unsynced changes explicitly.
 
-Both viewers use `@abhirup-dev/excalidraw-engine`. Use `excalidraw canvas block put traffic traffic.mmd --board NAME` for **editable** Sankey, Gantt, sequence, state, pie, mindmap and xychart-beta diagrams. Never substitute a screenshot of a diagram. Verify that the exported Sankey uses closed polygon lines, rectangles and text, with no image layer.
+For a bound arrow, use `board add '{"id":"flow","type":"arrow","x":0,"y":0,"start":{"id":"api"},"end":{"id":"db"}}' --dry-run` with two existing shape IDs. Check startBinding and endBinding in the preview before committing.
 
-For a real raster asset use `excalidraw canvas image photo.png --id photo --size 320,180 --at 100,120 --board NAME`. PNG, JPEG, WebP and GIF bytes travel with the board. An opaque background stays opaque. Use transparent assets for dark mode. Herdr displays a local cached copy and doesn't reproduce image cropping or rotation.
+Save a checkpoint with `board snapshot before` ahead of large changes. Restore with `board restore before --if-rev 9`. Only clear, replace, import or restore when requested. Avoid overriding revision checks. Archive is recoverable with `board unarchive`.
 
-For motion, set `"customData":{"flow":true}` on an arrow or line, preserving existing custom fields. This draws a moving dot along its points in both live viewers. Set it to false to stop. Static exports don't play motion. Avoid unsupported embeds on live boards.
+## Formats and existing scripts
 
-## Guide the camera
+Use `board block put flow 'flowchart LR; A-->B'` for editable Mermaid. See [structured formats](references/visual-formats-structured.md) for diagram examples. Prefer editable elements for diagrams. For a local raster asset on the local engine, the compatibility command `excalidraw canvas image photo.png --id photo --size 320,180 --at 100,120 --board NAME` uploads the file. The v2 image command places an already uploaded fileId.
 
-Use `excalidraw canvas describe --board NAME` to get element IDs. On a connected board use `excalidraw canvas camera focus ID1 ID2 --board NAME --duration 550 --padding 96`. Other shots are `camera fit`, `camera pan 100 -50` (center moves right and up in board units), `camera zoom 1.5` (150%), and `camera center 300 200 --zoom 2`. Add `--viewer mac` or `--viewer herdr` to limit a shot. Default is all connected viewers. Use `--duration 0` for an instant cut. A shot supersedes the previous move. It leaves elements, selections, undo history, and exports unchanged. Subscriber count confirms dispatch only. Return to fit after a walkthrough unless asked to stay focused.
+`board export --json` returns canonical engine state. For a portable drawing, use `excalidraw canvas export --board NAME > drawing.excalidraw` against the local engine. Existing `excalidraw canvas` and `herdr-draw canvas` scripts retain their JSON, stdin, raw export and exit-code conventions, including 3 for an unreachable board where supported. These legacy clients use local port configuration. BOARD_URL only targets the new CLI. See [legacy command syntax](references/canvas.md) when maintaining an existing script.
