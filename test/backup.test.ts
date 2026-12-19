@@ -382,7 +382,9 @@ test("online capture excludes concurrent GC and refuses missing live or snapshot
   const release = guardBlobs(join(paths.storeDir, "blobs"));
   try {
     expect(() => backup(archive, paths)).toThrow(/busy/);
-    expect(() => blobs.collect()).toThrow(/busy/);
+    store.setRev("b", 1, 1);
+    expect(() => blobs.collect(Date.now() + 172800000)).toThrow(/busy/);
+    expect(blobs.file("b", "photo")?.hash).toBe(hash);
   } finally {
     release();
   }

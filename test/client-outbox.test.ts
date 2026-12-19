@@ -543,7 +543,7 @@ test("an unclean reload revisits an expired slot exactly once without taking a l
   }
 });
 
-for (const delayed of [false, true])
+for (const delayed of [false, true, "in-flight"] as const)
   test("expired offline edits cannot overwrite a newer acknowledged edit, delayed handshake=" + delayed, async () => {
     const { watchAbandoned } = await import("../client/recover-outbox.ts");
     const idb = new IDBFactory();
@@ -553,6 +553,12 @@ for (const delayed of [false, true])
     let now = 0;
     const timers = { now: () => now, ttlMs: 100, setInterval: () => 0, clearInterval: () => {} };
     const store = () => new IndexedDbStorage("newer", idb);
+    const seed = new Session({ url: engine.url, board, client: { id: "seed", kind: "web" } });
+    seed.start();
+    await until(() => seed.status.state === "live", "seed");
+    seed.transact([{ op: "create", element: rect("card") }]);
+    await until(() => seed.status.rev === 1, "seeded");
+    seed.stop();
     const old = await store().claim(base, timers);
     old.add({ id: "older", ops: [{ op: "set", id: "card", fields: { x: 10 } }] }, row.epoch!);
     await old.flush();
@@ -570,14 +576,32 @@ for (const delayed of [false, true])
     const session = new Session({ ...opts, outbox: current });
     session.start();
     await until(() => session.status.state === "live", "connected");
-    session.transact([{ op: "create", element: rect("card") }]);
-    await until(() => session.status.rev === 1, "initial");
+    let release: (() => void) | undefined;
+    const replay = reclaimed
+      ? new Session({
+          ...opts,
+          outbox: reclaimed,
+          socket: (url) => {
+            const ws = new WebSocket(url);
+            const send = ws.send.bind(ws);
+            ws.send = (d: string) => {
+              if (delayed === "in-flight" && d.includes('"type":"tx"')) release = () => send(d);
+              else send(d);
+            };
+            return ws as unknown as SocketLike;
+          },
+        })
+      : undefined;
+    if (delayed === "in-flight") {
+      replay?.start();
+      await until(() => !!release, "held recovered transaction");
+    }
     session.transact([{ op: "set", id: "card", fields: { x: 20 } }]);
     await until(() => session.status.rev === 2, "newer acknowledged");
     await current.flush();
     now = 120;
-    const replay = reclaimed ? new Session({ ...opts, outbox: reclaimed }) : undefined;
-    replay?.start();
+    if (delayed === "in-flight") release?.();
+    else replay?.start();
     const stop = replay ? () => replay.stop() : watchAbandoned(opts, store, timers, 10);
     try {
       await until(() => recovered.length > 0 || engine.boards.revision(board)?.rev === 3, "recover stale edit");

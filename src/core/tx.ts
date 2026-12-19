@@ -56,6 +56,7 @@ export type TxOutcome = Ack | Nack;
 export interface TxOptions {
   /** Trusted adapter only: mappings already staged inside the same atomic transaction. */
   readonly stagedFiles?: number;
+  readonly hasFile?: (id: string) => boolean;
   readonly now?: () => number;
   readonly random?: () => number;
   /** Create the board on first write instead of answering `not_found`. */
@@ -157,6 +158,17 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
       const write = (element: CanonicalElement, where: string, fieldClocks?: FieldClocks) => {
         const problems = elementProblems(element);
         if (problems.length) throw new Abort("invalid", `${where}: ${problems.join("; ")}`);
+        if (options.hasFile && element.type === "image" && !element.isDeleted) {
+          const id = (element as { fileId?: unknown }).fileId;
+          const before = current(element.id)?.element;
+          if (
+            typeof id === "string" &&
+            id &&
+            (before?.isDeleted || (before as { fileId?: unknown } | undefined)?.fileId !== id) &&
+            !options.hasFile(id)
+          )
+            throw new Abort("invalid", "Missing image file " + id + ". Upload the image again before retrying.");
+        }
         store.putElement(board, element, { rev, by, now: at, ...(fieldClocks ? { fieldClocks } : {}) });
         changed.set(element.id, element);
       };

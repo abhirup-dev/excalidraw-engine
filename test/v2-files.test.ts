@@ -257,3 +257,59 @@ test("image-only portable replacement and snapshot restore publish once and surv
     reopened.close();
   }
 });
+
+test("an offline create after upload collection requires re-upload and can retry", async () => {
+  const c = client("expired");
+  const board = "expired";
+  await reg.v2Subscribe(c.sub, board, undefined, true);
+  const file = blobs.put(png(88), "image/png");
+  blobs.attach(board, "late", file.hash, 1);
+  await reg.v2Transact(c.sub, { type: "tx", board, id: "advance", ops: [{ op: "create", element: rect("box") }] });
+  blobs.collect(Date.now() + 2 * 86400000);
+  expect(blobs.file(board, "late")).toBeNull();
+  const image = complete({ id: "latepic", type: "image", fileId: "late", x: 0, y: 0, width: 10, height: 10 }, 1);
+  const submit = () =>
+    reg.v2Transact(c.sub, { type: "tx", board, id: "offline", ops: [{ op: "create", element: image }] });
+  expect(await submit()).toMatchObject({ type: "nack", message: expect.stringMatching(/upload/i) });
+  expect(reg.revision(board)?.rev).toBe(1);
+  blobs.attach(board, "late", blobs.put(png(88), "image/png").hash, 2);
+  expect(await submit()).toMatchObject({ type: "ack", rev: 2 });
+  expect(await submit()).toMatchObject({ type: "ack", duplicate: true });
+});
+
+test("a rejected offline image edit is saved in recovery before resync", async () => {
+  const { startEngine, until } = await import("./support/v2-engine.ts");
+  const { Session } = await import("../client/session.ts");
+  const { Outbox, MemoryStorage } = await import("../client/outbox.ts");
+  const engine = startEngine(reg);
+  const storage = new MemoryStorage();
+  const outbox = await Outbox.open(storage, "image");
+  let warning = "";
+  const session = new Session({
+    url: engine.url,
+    board: "expired-session",
+    create: true,
+    client: { id: "offline", kind: "web" },
+    outbox,
+    onNack: (n) => {
+      warning = n.message;
+    },
+  });
+  try {
+    session.start();
+    await until(() => session.status.state === "live", "connected");
+    session.transact([
+      {
+        op: "create",
+        element: complete({ id: "offline", type: "image", fileId: "gone", x: 0, y: 0, width: 10, height: 10 }, 1),
+      },
+    ]);
+    await until(() => storage.recoveries.length, "saved");
+    expect(warning).toMatch(/Upload the image again/);
+    expect(storage.recoveries[0]?.txs[0]?.ops[0]).toMatchObject({ element: { fileId: "gone" } });
+    expect(reg.revision("expired-session")?.rev).toBe(0);
+  } finally {
+    session.stop();
+    engine.stop();
+  }
+});

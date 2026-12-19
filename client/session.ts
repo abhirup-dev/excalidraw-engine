@@ -324,12 +324,12 @@ export class Session {
 
   private readonly replaying = new Set<string>();
 
-  private preserveReplay() {
+  private preserveReplay(reason = "Newer work conflicts with recovered edits") {
     this.inFlight.clear();
     this.replaying.clear();
     this.outbox.requireRecovery();
     this.settle();
-    this.resync("Newer work conflicts with recovered edits");
+    this.resync(reason);
   }
 
   private sendTx(tx: PendingTx): void {
@@ -482,6 +482,10 @@ export class Session {
           // Nothing was applied; the transaction stays queued and is resent (same id) after a reconnect.
           this.ws?.close(4000, "engine asked to retry");
           return;
+        }
+        if (msg.code === "invalid" && msg.message.startsWith("Missing image file ")) {
+          this.opts.onNack?.(msg);
+          return this.preserveReplay(msg.message);
         }
         if (this.replaying.has(msg.id)) return this.preserveReplay();
         this.outbox.remove(msg.id);
