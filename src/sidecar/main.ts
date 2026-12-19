@@ -165,6 +165,7 @@ export function startEngine(host: Host = {}) {
     reviewers.set(board, peers);
     peers.add(ws);
     ws.send(JSON.stringify({ review: reviewStore().read(board) }));
+    if (ws.data?.reviewsOnly) return;
     boards
       .onClient(proxy, board, { type: "subscribe" })
       .catch((err: unknown) => log(`${board} viewer subscribe failed: ${String(err)}`));
@@ -180,7 +181,7 @@ export function startEngine(host: Host = {}) {
       ws.close(4000, "Invalid board message");
       return;
     }
-    if (m.kind === "ops")
+    if (m.kind === "ops" && !ws.data?.reviewsOnly)
       boards
         .onClient(proxy, board, m.msg, authorOf(proxy, "viewer"))
         .catch((err: unknown) => log(`${board} viewer ops failed: ${String(err)}`));

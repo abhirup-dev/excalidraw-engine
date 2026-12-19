@@ -112,7 +112,8 @@ export function sameValue(a: unknown, b: unknown): boolean {
 export function changes(before: object, after: EditorElement): SetChange {
   const b = before as Record<string, unknown>;
   const fields: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(after)) if (v !== undefined && !NOT_SET.has(k) && !sameValue(b[k], v)) fields[k] = v;
+  for (const [k, v] of Object.entries(after))
+    if (v !== undefined && !NOT_SET.has(k) && !sameValue(b[k], v)) fields[k] = v;
   const unset = Object.keys(b).filter((k) => !NOT_SET.has(k) && b[k] !== undefined && after[k] === undefined);
   // A bound text's layout follows its container; editors measure fonts differently, so it is never sent alone.
   if (after.type === "text" && after.containerId && b.containerId === after.containerId)
@@ -229,8 +230,7 @@ function overlays(pending: readonly PendingTx[]): Map<string, Overlay> {
           delete o.fields[k];
           o.removed.add(k);
         }
-      }
-      else if (op.op === "delete") for (const id of op.ids) at(id).deleted = true;
+      } else if (op.op === "delete") for (const id of op.ids) at(id).deleted = true;
       else if (op.op === "restore") for (const id of op.ids) at(id).deleted = false;
     }
   return out;
@@ -239,7 +239,13 @@ function overlays(pending: readonly PendingTx[]): Map<string, Overlay> {
 /** The element ids `ops` touch. */
 function idsOf(ops: readonly Op[]): string[] {
   return ops.flatMap((op) =>
-    op.op === "create" ? [op.element.id] : op.op === "set" ? [op.id] : op.op === "delete" || op.op === "restore" ? op.ids : [],
+    op.op === "create"
+      ? [op.element.id]
+      : op.op === "set"
+        ? [op.id]
+        : op.op === "delete" || op.op === "restore"
+          ? op.ids
+          : [],
   );
 }
 
@@ -306,8 +312,18 @@ export class ExcalidrawBinding {
     this.session = null;
   }
 
+  // The real editor mutates elements in place during a drag. Keep an independent
+  // baseline, copying only elements whose version changed since the last capture.
   private read(): Map<string, EditorElement> {
-    return new Map(this.editor.getSceneElementsIncludingDeleted().map((e) => [e.id, e]));
+    return new Map(
+      this.editor.getSceneElementsIncludingDeleted().map((e) => {
+        const old = this.baseline.get(e.id);
+        return [
+          e.id,
+          old && old.version === e.version && old.versionNonce === e.versionNonce ? old : structuredClone(e),
+        ];
+      }),
+    );
   }
 
   private changed(): void {
@@ -575,7 +591,12 @@ export function httpFiles(sessionUrl: string, board: string, fetchImpl: typeof f
       const bytes = new Uint8Array(await res.arrayBuffer());
       let binary = "";
       for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      return { id: fileId, mimeType: info.mime, dataURL: `data:${info.mime};base64,${btoa(binary)}`, created: Date.now() };
+      return {
+        id: fileId,
+        mimeType: info.mime,
+        dataURL: `data:${info.mime};base64,${btoa(binary)}`,
+        created: Date.now(),
+      };
     },
   };
 }

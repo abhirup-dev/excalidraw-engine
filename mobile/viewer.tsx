@@ -2,13 +2,14 @@ import "./boot";
 import { Contents } from "./Contents";
 import React from "react";
 import { Header, Launch } from "./Shell";
-import { startSync } from "../client/sync.js";
+import { connectBoard } from "./web-board";
+import { connectGateway } from "./gateway-board";
 import { frameShot, interpolateCamera } from "../src/canvas/camera";
 import { flowPoint } from "../src/canvas/motion";
 import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { navigation } from "./navigation";
-import { Excalidraw, restoreElements } from "@excalidraw/excalidraw";
+import { Excalidraw } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
 import "./tokens.css";
@@ -100,7 +101,10 @@ function launch(raw: string) {
   function registerContents(back: () => boolean, reset: () => void) {
     resetContents = reset;
     const off = nav.registerSection(back);
-    return () => { off(); resetContents = undefined; };
+    return () => {
+      off();
+      resetContents = undefined;
+    };
   }
   function fitAll() {
     resetContents?.();
@@ -121,68 +125,51 @@ function launch(raw: string) {
       socket.send(msg);
       return true;
     };
-    startSync({
-      viewer: "mobile",
-      getEditor: () => ({
-        _api: api,
-        getElementsIncludingDeleted: () => api.getSceneElementsIncludingDeleted(),
-        replaceAllElements: (elements: Parameters<typeof restoreElements>[0], options: object) =>
-          api.updateScene({
-            elements: restoreElements(elements, null, { repairBindings: true }),
-            ...options,
-          }),
-        zoomToFit: fit,
-      }),
-      url: socketUrl,
-      board,
-      allowedBoards: [board],
-      badge: false,
-      authenticate(ws: WebSocket) {
-        socket = ws;
-        version = -1;
-        if (token) ws.send(JSON.stringify({ token })); // engine-served /b/<board> pages need none
-      },
-      onControl({ review }: any) {
-        if (!review) return;
-        version = review.version;
-        reviewStatus(false);
-        const saved = localStorage.getItem(pendingKey);
-        if (saved) {
-          const pending = JSON.parse(saved);
-          if (review.value !== pending.value) {
-            if (version === pending.version) {
-              socket!.send(saved);
-              return;
-            }
-            localStorage.setItem(reviewKey + ":conflict:" + Date.now(), saved);
-            notice(
-              "Another reviewer changed this discussion. Your draft was saved locally. Reopen comments to review.",
-            );
+    function authenticate(ws: WebSocket) {
+      socket = ws;
+      version = -1;
+    }
+    function onControl({ review }: any) {
+      if (!review) return;
+      version = review.version;
+      reviewStatus(false);
+      const saved = localStorage.getItem(pendingKey);
+      if (saved) {
+        const pending = JSON.parse(saved);
+        if (review.value !== pending.value) {
+          if (version === pending.version) {
+            socket!.send(saved);
+            return;
           }
-          localStorage.removeItem(pendingKey);
+          localStorage.setItem(reviewKey + ":conflict:" + Date.now(), saved);
+          notice("Another reviewer changed this discussion. Your draft was saved locally. Reopen comments to review.");
         }
-        // Acknowledging our own write must not replace the focused composer.
-        if ((review.value || null) === localStorage.getItem(reviewKey)) return;
-        if (review.value) localStorage.setItem(reviewKey, review.value);
-        else localStorage.removeItem(reviewKey);
-        window.dispatchEvent(new StorageEvent("storage", { key: reviewKey }));
-      },
-      onStatus(s: any) {
-        if (current !== url) return;
-        const el = document.getElementById("status")!;
-        const problem = s.recoveryError || s.conflict || s.warning || s.error;
-        el.dataset.live = String(s.phase === "synced" && !s.pending && !problem);
-        el.textContent =
-          problem || (s.pending ? s.pending + " pending" : s.phase === "synced" ? "Live" : s.phase);
-        el.title = el.textContent!;
-        if (!s.connected) reviewStatus(true);
-        if (s.phase === "blocked") {
-          version = -1;
-          globals.agentComments?.stop();
-          notice(s.error);
-        }
-        document.getElementById("editor")!.inert = s.rev === null || s.phase === "blocked";
-      },
+        localStorage.removeItem(pendingKey);
+      }
+      // Acknowledging our own write must not replace the focused composer.
+      if ((review.value || null) === localStorage.getItem(reviewKey)) return;
+      if (review.value) localStorage.setItem(reviewKey, review.value);
+      else localStorage.removeItem(reviewKey);
+      window.dispatchEvent(new StorageEvent("storage", { key: reviewKey }));
+    }
+    if (!token) {
+      globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, authenticate, onControl, reviewStatus);
+      return;
+    }
+    connectGateway(api, board, socketUrl, token, fit, authenticate, onControl, (s: any) => {
+      if (current !== url) return;
+      const el = document.getElementById("status")!;
+      const problem = s.recoveryError || s.conflict || s.warning || s.error;
+      el.dataset.live = String(s.phase === "synced" && !s.pending && !problem);
+      el.textContent = problem || (s.pending ? s.pending + " pending" : s.phase === "synced" ? "Live" : s.phase);
+      el.title = el.textContent!;
+      if (!s.connected) reviewStatus(true);
+      if (s.phase === "blocked") {
+        version = -1;
+        globals.agentComments?.stop();
+        notice(s.error);
+      }
+      document.getElementById("editor")!.inert = s.rev === null || s.phase === "blocked";
     });
   }
   function comment(id?: string) {
@@ -195,7 +182,11 @@ function launch(raw: string) {
     return (
       <React.Fragment>
         <Header onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
-          {ready ? <Contents board={board} api={api} register={registerContents} fit={fit} /> : <strong>{board}</strong>}
+          {ready ? (
+            <Contents board={board} api={api} register={registerContents} fit={fit} />
+          ) : (
+            <strong>{board}</strong>
+          )}
         </Header>
         <div id="notice" hidden role="alert" />
         <div id="editor" inert>

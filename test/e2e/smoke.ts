@@ -256,8 +256,17 @@ async function openTab(browser: Browser, stack: Stack, tag: string, viewport: { 
   const ctx: BrowserContext = await browser.newContext({ viewport });
   const page = await ctx.newPage();
   watch(page, tag);
+  const direct = new URL(stack.viewerUrl).pathname.startsWith("/b/");
+  let v2 = false;
+  page.on("websocket", (ws) => {
+    if (new URL(ws.url()).pathname === "/v2")
+      ws.on("framesent", ({ payload }) => {
+        if (typeof payload === "string" && JSON.parse(payload).type === "sub") v2 = true;
+      });
+  });
   const res = await page.goto(stack.viewerUrl);
   await live(page);
+  if (direct) check("direct viewer subscribes on /v2", v2);
   return { page, status: res?.status() };
 }
 

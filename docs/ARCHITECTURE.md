@@ -75,7 +75,7 @@ sequenceDiagram
   I-->>Q: ops (complete canonical elements)
   Q->>S: atomic: detach images to blobs, applyChunked
   S-->>Q: acks (rev, elements)
-  Q->>O: v1 patch to mods and viewers, v2 delta to v2 sessions, export mirror
+  Q->>O: v1 patch to mods and legacy gateway viewers, v2 delta to v2 sessions, export mirror
   Q->>M: project the touched elements back from the store
   Q-->>A: answer (after the commit)
 ```
@@ -115,9 +115,16 @@ sequenceDiagram
   of everything changed after it. That includes tombstones and files that now point at new bytes. Otherwise it gets
   a snapshot in parts of up to 500 elements. Image bytes are never sent inline; the client fetches them from
   `GET /b/<board>/files/<id>?v=<hash>`, which can be cached immutably.
-- **v1 socket (mods, viewer):** on subscribe, a `scene` of the canonical elements with images inline (plus Herdr
+- **v1 socket (mods, legacy gateway):** on subscribe, a `scene` of the canonical elements with images inline (plus Herdr
   paints when wanted), then a `patch` per commit.
 - **v1 REST:** reads the raw model, the projection above. Arrows get `start`/`end` from their bindings (`readView`).
   A board that only the legacy folder has is imported first (`Boards.open`).
 - **CLI `excalidraw export`:** reads the store read-only and writes a portable `.excalidraw` file. The export mirror
   writes the same files in the background after commits.
+
+### Direct web boards
+
+The engine page at `/b/<board>` uses `mobile/web-board.ts` to attach the Excalidraw binding to a v2 session on
+`/v2`. Each tab claims an IndexedDB outbox slot. Image bytes travel over the file routes. The discussion socket
+uses `?reviews` and carries no scene subscription or drawing operations. Existing token links still connect through
+`mobile/gateway-board.ts` to the legacy gateway.

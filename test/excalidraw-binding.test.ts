@@ -543,3 +543,23 @@ test("a coalesced change is flushed by stop() and before a remote change is appl
   binding.stop();
   expect(session.sent).toHaveLength(2);
 });
+
+test("an in-place Excalidraw drag keeps its pre-gesture baseline", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([rect("drag")]), { epochChanged: false });
+  const el = editor.get("drag");
+  if (!el) throw Error("missing drag target");
+  Object.assign(el, { x: 120, version: el.version + 1 });
+  editor.emit();
+  expect(session.sent).toEqual([[expect.objectContaining({ op: "set", id: "drag", fields: { x: 120 } })]]);
+});
+
+test("direct web boards use the v2 session and binding exclusively", async () => {
+  const read = (file: string) => Bun.file(new URL("../mobile/" + file, import.meta.url)).text();
+  const viewer = await read("viewer.tsx");
+  const direct = await read("web-board.ts");
+  expect(viewer).toContain("connectBoard(");
+  expect(direct).toContain("new Session(");
+  expect(direct).toContain("new ExcalidrawBinding(");
+  expect(viewer + direct).not.toMatch(/startSync|client\/sync\.js|confirmationDelayed|awaitingConfirmation|echoGuard/);
+});

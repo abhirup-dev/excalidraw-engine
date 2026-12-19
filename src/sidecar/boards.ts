@@ -354,11 +354,13 @@ class Live {
   }
 
   async camera(body: Record<string, unknown>) {
-    if (!this.viewers.size) throw new BoardError("Open the board in a viewer first", 409);
+    const subscribers = this.viewers.size + this.v2.size;
+    if (!subscribers) throw new BoardError("Open the board in a viewer first", 409);
     await this.settled();
     const shot = cameraShot(body, this.prepared as unknown as ReadonlyMap<string, CanvasElement>);
     this.broadcast(shot);
-    return { success: true, subscribers: this.viewers.size, shot };
+    for (const sub of this.v2) sub.send(JSON.stringify({ ...shot, board: this.id }));
+    return { success: true, subscribers, shot };
   }
 
   broadcast(m: ServerMessage): void {
@@ -813,7 +815,7 @@ export class Registry implements Boards {
 
   info(id: string): BoardInfo {
     const b = this.get(id);
-    return { id, elements: b.store.elements.size, viewers: b.viewers.size };
+    return { id, elements: b.store.elements.size, viewers: b.viewers.size + b.v2.size };
   }
 
   list(): BoardInfo[] {
