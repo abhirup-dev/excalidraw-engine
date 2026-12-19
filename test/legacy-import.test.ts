@@ -203,7 +203,9 @@ test("blocks and snapshots: snapshot content is canonical, keeps createdAt, imag
   expect(first?.blocks).toEqual([block]);
   expect(first?.elements.map((e) => e.id).sort()).toEqual(["box", "box-label", "snap-pic"]);
   clean(first?.elements ?? []);
-  expect(blobs.file("snaps", "snap-file")?.mime).toBe("image/png");
+  expect(blobs.file("snaps", "snap-file")).toBeNull();
+  blobs.collect();
+  expect(blobs.snapshotFile("snaps", "first", "snap-file")?.mime).toBe("image/png");
   expect(store.snapshot("snaps", "empty")).toMatchObject({ createdAt: 42, elements: [] });
 }, 30_000);
 
@@ -415,4 +417,39 @@ test("ordinary import saves rejected image bytes and reason", async () => {
   expect(await Bun.file(join(storeDir, "rejected", "photo.json")).json()).toMatchObject({
     rejected: [{ fileId: "file", file: { dataURL }, reason: expect.stringContaining("base64") }],
   });
+});
+
+test("different snapshot bytes never replace the live image and survive tombstone collection", async () => {
+  const src = tempDir();
+  write(
+    src,
+    "split",
+    scene({
+      rawElements: [image("live", "same")],
+      snapshots: [
+        {
+          name: "past",
+          createdAt: "2026-01-01",
+          elements: [image("past", "same", "data:image/gif;base64,R0lGODlhAQABAAAAADs=")],
+        },
+      ],
+    }),
+  );
+  const { store, blobs } = target();
+  await importSavedBoard({ store, blobs }, "split", load(src, "split"), prepare);
+  const current = blobs.file("split", "same")!;
+  const historical = blobs.snapshotFile("split", "past", "same")!;
+  expect(current.mime).toBe("image/png");
+  expect(historical.mime).toBe("image/gif");
+  const later = Date.now() + 86401000;
+  blobs.collect(later);
+  expect(blobs.get(current.hash)).toBeTruthy();
+  expect(applyTx(store, "split", { id: "del", ops: [{ op: "delete", ids: ["live"] }] }).ok).toBe(true);
+  blobs.collect(later);
+  expect(blobs.get(current.hash)).toBeTruthy();
+  store.purgeTombstones("split", later);
+  blobs.collect(later);
+  expect(blobs.file("split", "same")).toBeNull();
+  expect(blobs.get(current.hash)).toBeNull();
+  expect(blobs.get(historical.hash)).toBeTruthy();
 });

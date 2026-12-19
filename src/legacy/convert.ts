@@ -197,13 +197,21 @@ export async function importSavedBoard(
     const rev = store.board(board)?.rev ?? 0;
     for (const { snap, elements: content } of snapshots) {
       const snapFiles = inlineFilesOf(snap.elements, saved.extras?.files);
-      store.putSnapshot(board, {
-        name: snap.name,
-        rev,
-        createdAt: createdAtOf(snap, at),
-        elements: content.map((e) => detach(e, snapFiles)),
-        blocks: (snap.blocks ?? []) as DiagramBlock[],
-      });
+      const save = () =>
+        store.putSnapshot(board, {
+          name: snap.name,
+          rev,
+          createdAt: createdAtOf(snap, at),
+          elements: content.map((e) => detach(e, snapFiles)),
+          blocks: (snap.blocks ?? []) as DiagramBlock[],
+        });
+      if (blobs)
+        blobs.withSnapshotFiles(
+          board,
+          content.flatMap((e) => (typeof e.fileId === "string" ? [e.fileId] : [])),
+          save,
+        );
+      else save();
     }
     opts.report?.(failures);
   });

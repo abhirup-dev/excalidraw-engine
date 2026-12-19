@@ -76,6 +76,7 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     try {
       for (const r of collectAll(store, { txRetentionMs: config.txRetentionMs }))
         log(`gc ${r.board}: ${r.purged.length} tombstones purged (gcRev ${r.gcRev}), ${r.trimmedTx} tx rows trimmed`);
+      blobs.collect();
     } catch (e) {
       log(`gc failed: ${String(e)}`);
     }
