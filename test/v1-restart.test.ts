@@ -1,0 +1,107 @@
+// v1 agent operations behave the same after an engine restart (eng-2xt.3.30): the raw model is a projection of the
+// store, so a board loaded from the store shows generated labels as `label` shorthand, arrows' `start`/`end` on REST
+// reads, and the same elements as before the restart.
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { handle } from "../src/board/http.ts";
+import { openDatabase } from "../src/core/schema.ts";
+import { SqliteStore } from "../src/core/store.ts";
+import { Registry } from "../src/sidecar/boards.ts";
+import { withSeeds } from "../src/sidecar/seeds.ts";
+
+const root = mkdtempSync(join(tmpdir(), "v1-restart-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const convert = (raw: Parameters<typeof withSeeds>[0]) => prepareElements(withSeeds(raw));
+
+/** An engine on `dir`'s database; `restart()` closes it and opens a new one on the same file. */
+function engine(dir: string) {
+  let db = openDatabase(join(dir, "boards.db"));
+  let store = new SqliteStore(db);
+  let boards = new Registry(convert, () => {}, undefined, undefined, undefined, { store });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const init = body === undefined ? { method } : { method, body: JSON.stringify(body) };
+    const res = await handle(boards, new Request(`http://127.0.0.1${path}`, init));
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  };
+  return {
+    call,
+    texts: (board: string) =>
+      store
+        .elements(board)
+        .filter((s) => s.element.type === "text")
+        .map((s) => `${s.element.id}=${(s.element as { originalText?: string }).originalText}`),
+    restart() {
+      db.close();
+      db = openDatabase(join(dir, "boards.db"));
+      store = new SqliteStore(db);
+      boards = new Registry(convert, () => {}, undefined, undefined, undefined, { store });
+    },
+  };
+}
+
+const shapes = [
+  { id: "a", type: "rectangle", x: 0, y: 0, width: 160, height: 60, label: { text: "Alpha" } },
+  { id: "b", type: "ellipse", x: 400, y: 0, width: 160, height: 60, label: { text: "Beta", fontSize: 28 } },
+  { id: "ar", type: "arrow", x: 160, y: 30, start: { id: "a" }, end: { id: "b" } },
+];
+
+async function seeded(name: string) {
+  const e = engine(mkdtempSync(join(root, `${name}-`)));
+  expect((await e.call("POST", "/b/r/api/elements/batch", { elements: shapes })).status).toBe(200);
+  return e;
+}
+
+test("GET shows the same elements, with label/start/end shorthand, before and after a restart", async () => {
+  const e = await seeded("get");
+  const before = (await e.call("GET", "/b/r/api/elements")).json;
+  e.restart();
+  const after = (await e.call("GET", "/b/r/api/elements")).json;
+  expect(after).toEqual(before);
+  expect(after.count).toBe(3);
+  const byId = new Map((after.elements as Record<string, unknown>[]).map((x) => [x.id, x]));
+  expect(byId.get("a")).toMatchObject({ label: { text: "Alpha" } });
+  expect(byId.get("b")).toMatchObject({ label: { text: "Beta", fontSize: 28 } });
+  expect(byId.get("ar")).toMatchObject({ start: { id: "a" }, end: { id: "b" } });
+  expect((await e.call("GET", "/b/r/api/elements/a-label")).status).toBe(404);
+});
+
+test("after a restart, PUT label on a container updates its stored label", async () => {
+  const e = await seeded("label");
+  e.restart();
+  expect((await e.call("PUT", "/b/r/api/elements/a", { label: { text: "Alpha renamed" } })).status).toBe(200);
+  expect(e.texts("r")).toEqual(["a-label=Alpha renamed", "b-label=Beta"]);
+  // A change to another field keeps the label (and its style).
+  expect((await e.call("PUT", "/b/r/api/elements/b", { x: 420 })).status).toBe(200);
+  expect(e.texts("r")).toEqual(["a-label=Alpha renamed", "b-label=Beta"]);
+  expect((await e.call("GET", "/b/r/api/elements/b")).json.element).toMatchObject({
+    x: 420,
+    label: { text: "Beta", fontSize: 28 },
+  });
+});
+
+test("after a restart, deleting a labelled shape deletes its label", async () => {
+  const e = await seeded("delete");
+  e.restart();
+  expect((await e.call("DELETE", "/b/r/api/elements/b")).status).toBe(200);
+  expect(e.texts("r")).toEqual(["a-label=Alpha"]);
+  const ids = ((await e.call("GET", "/b/r/api/elements")).json.elements as { id: string }[]).map((x) => x.id);
+  expect(ids).toEqual(["a", "ar"]);
+});
+
+test("after a restart, updating a Mermaid block keeps the labels of nodes whose ids survive", async () => {
+  const run = async (restart: boolean) => {
+    const e = engine(mkdtempSync(join(root, "block-")));
+    const put = (source: string) => e.call("PUT", "/b/m/api/blocks/flow", { source });
+    expect((await put("flowchart LR\n  A[Start] --> B[Middle]")).status).toBe(200);
+    if (restart) e.restart();
+    expect((await put("flowchart LR\n  A[Start] --> D[Other]")).status).toBe(200);
+    return e.texts("m");
+  };
+  const without = await run(false);
+  expect(without).toEqual(["flow:anchor:flowchart:A:label=Start", "flow:anchor:flowchart:D:label=Other"]);
+  expect(await run(true)).toEqual(without);
+});

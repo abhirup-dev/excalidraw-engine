@@ -228,8 +228,13 @@ test("after a restart images come back inline, the listing comes from the store,
   expect(v.scene()?.elements.find((e) => e.id === "pic")).toMatchObject({
     customData: { agentFile: { id: "file-1", dataURL: png, mimeType: "image/png", created: 5 } },
   });
-  // The raw model restarts from complete elements: the label is its own text element and edits still derive.
-  expect((await call(boards, "PUT", "/b/m/api/elements/box-label", { text: "Hello" })).status).toBe(200);
+  // The raw model is a projection of the store (eng-2xt.3.30): the generated label is the container's `label`
+  // shorthand again, as before the restart, and relabelling derives.
+  const box = (await (await call(boards, "GET", "/b/m/api/elements/box")).json()) as { element: { label: unknown } };
+  expect(box.element.label).toMatchObject({ text: "Hi" });
+  expect((await call(boards, "GET", "/b/m/api/elements/box-label")).status).toBe(404);
+  expect((await call(boards, "PUT", "/b/m/api/elements/box", { label: { text: "Hello" } })).status).toBe(200);
   await boards.get("m").settled();
-  expect(boards.get("m").prepared.get("box-label")).toMatchObject({ text: "Hello", containerId: "box" });
+  // The box keeps its stored size (it is complete now), so the longer label wraps inside it.
+  expect(boards.get("m").prepared.get("box-label")).toMatchObject({ originalText: "Hello", containerId: "box" });
 });

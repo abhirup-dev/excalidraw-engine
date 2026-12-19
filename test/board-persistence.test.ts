@@ -242,15 +242,14 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
       "/b/session/api/scene",
     );
     expect(state.blocks).toEqual([block]);
-    // Shorthand became complete elements when it entered the store: the label is its own bound text.
+    // The store holds complete elements (the viewer scene above has the label's own text); v1 REST reads are a
+    // projection of them that folds the generated label back into the node's `label`, as before the restart.
     const { label: _label, ...nodeFields } = blockNode;
-    expect(state.elements.find(({ id }) => id === blockNode.id)).toMatchObject(nodeFields);
-    expect(state.elements.find(({ id }) => id === blockNode.id)).not.toHaveProperty("label");
-    expect(state.elements.find(({ id }) => id === "scope:node-label")).toMatchObject({
-      type: "text",
-      text: "Agent label",
-      containerId: blockNode.id,
+    expect(state.elements.find(({ id }) => id === blockNode.id)).toMatchObject({
+      ...nodeFields,
+      label: { text: "Agent label" },
     });
+    expect(state.elements.some(({ id }) => id === "scope:node-label")).toBe(false);
     const snapshots = await json<{ snapshots: unknown }>(service.url, "/b/session/api/snapshots");
     expect(snapshots.snapshots).toMatchObject([{ name: "before restart", elementCount: 5 }]);
     expect(fs.readFileSync(saved, "utf8")).toBe(before);

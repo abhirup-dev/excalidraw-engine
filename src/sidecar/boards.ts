@@ -54,6 +54,7 @@ import {
   snapshotParts,
   tooManyOps,
 } from "../protocol/index.ts";
+import { rawView, viewDependents } from "../board/shorthand.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
 import type { RawElement } from "./seeds.ts";
 import { BoardUndo } from "./undo.ts";
@@ -183,9 +184,39 @@ class Live {
     );
   }
 
-  /** A canonical element as the v1 wire and the raw model carry it: images inline. */
-  private inline(e: CanonicalElement): BoardElement {
+  /** A canonical element (or its raw view) as the v1 wire and the raw model carry it: images inline. */
+  private inline(e: CanonicalElement | BoardElement): BoardElement {
     return { ...(this.blobs ? attachMedia(e, this.blobs, this.id) : e) } as unknown as BoardElement;
+  }
+
+  /** A canonical element by id, as the raw view reads it. */
+  private readonly canonical = (id: string) => this.prepared.get(id) as unknown as BoardElement | undefined;
+
+  /**
+   * Shows `ids`, and the elements whose raw view depends on them, in the raw model as the store holds them (see
+   * src/board/shorthand.ts: generated labels folded into their container's `label`), and marks them derived.
+   */
+  private project(ids: Iterable<string>): void {
+    const all = new Set<string>();
+    const lookup = (id: string) => this.canonical(id) ?? this.store.elements.get(id);
+    for (const id of ids) {
+      all.add(id);
+      for (const dep of viewDependents(id, lookup)) all.add(dep);
+    }
+    const kept: BoardElement[] = [];
+    const gone: string[] = [];
+    for (const id of all) {
+      const e = this.canonical(id);
+      const view = e && rawView(e, this.canonical);
+      if (view) kept.push(this.inline(view));
+      else if (this.store.elements.has(id)) gone.push(id);
+    }
+    this.store.adopt(kept, gone);
+    for (const id of all) {
+      const el = this.store.elements.get(id);
+      if (el) this.seen.set(id, el);
+      else this.seen.delete(id);
+    }
   }
 
   /**
@@ -197,15 +228,19 @@ class Live {
     if (row) this.rev = row.rev;
     this.prepared.clear();
     for (const { element } of this.canon.elements(this.id)) this.prepared.set(element.id, element);
-    const inline = (e: CanonicalElement): BoardElement => {
+    const inline = (e: CanonicalElement | BoardElement): BoardElement => {
       try {
         return this.inline(e);
       } catch {
         return { ...e } as unknown as BoardElement;
       }
     };
+    const elements = [...this.prepared.values()].flatMap((e) => {
+      const view = rawView(e as unknown as BoardElement, this.canonical);
+      return view ? [inline(view)] : [];
+    });
     return {
-      elements: [...this.prepared.values()].map(inline),
+      elements,
       blocks: this.canon.blocks(this.id),
       snapshots: this.canon.snapshots(this.id).map((s) => rawSnapshot(s, inline)),
     };
@@ -550,8 +585,9 @@ class Live {
     );
     if (!out.ok) return nack(out.code, out.message, out.rev);
     if (!out.duplicate) {
-      this.afterCommit(() => this.adopt(out, m.ops));
+      // Published first: committed() updates the canonical map the raw model is projected from.
       this.afterCommit(() => this.committed(out, sub));
+      this.afterCommit(() => this.adopt(out, m.ops));
       if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
     return {
@@ -601,8 +637,8 @@ class Live {
         { create: true },
       );
       if (out.ok) {
-        this.afterCommit(() => this.adopt(out, ops));
         this.afterCommit(() => this.committed(out));
+        this.afterCommit(() => this.adopt(out, ops));
         this.undo.done(client, from === "undo" ? "redo" : "undo", inverse);
         conflict = taken?.conflict ?? [];
         if (conflict.length)
@@ -614,13 +650,10 @@ class Live {
     return this.v2History(sub, conflict);
   }
 
-  /** A v2 transaction's result enters the raw model as complete elements, so v1 REST, undo and derivation agree. */
+  /** A v2 transaction's result enters the raw model as the store holds it, so v1 REST, undo and derivation agree. */
   private adopt(ack: Ack, ops: readonly Op[]): void {
-    const removed = ack.elements.filter((e) => e.isDeleted).map((e) => e.id);
-    const kept = ack.elements.filter((e) => !e.isDeleted).map((e) => this.inline(e));
-    this.store.adopt(kept, removed, ack.blocks ?? []);
-    for (const id of removed) this.seen.delete(id);
-    for (const e of kept) this.seen.set(e.id, this.store.elements.get(e.id));
+    this.store.adopt([], [], ack.blocks ?? []);
+    this.project(ack.elements.map((e) => e.id));
     for (const { id, block } of ack.blocks ?? []) {
       if (block) this.seenBlocks.set(id, this.store.blocks.get(id));
       else this.seenBlocks.delete(id);
@@ -672,30 +705,9 @@ class Live {
     for (const ack of acks) rebuilt = !this.afterCommit(() => this.committed(ack)) || rebuilt;
     if (!rebuilt)
       this.afterCommit(() => {
-        // Elements this write changed keep their raw form: agent shorthand (label, start, end) derives to exactly what
-        // was committed, and v1 reads show it. Anything else the commit changed that the raw model has is shown as the
-        // store holds it; generated elements (labels from shorthand) stay out of the raw model, as before.
-        for (const id of changed) this.seen.set(id, raw.get(id));
-        for (const id of removed) this.seen.delete(id);
-        const touched = new Set(changed);
-        const others = [
-          ...new Set(acks.flatMap((a) => a.elements.map((e) => e.id)).filter((id) => !touched.has(id) && raw.has(id))),
-        ];
-        if (others.length) {
-          const kept = others.flatMap((id) => {
-            const e = this.prepared.get(id);
-            return e ? [this.inline(e)] : [];
-          });
-          this.store.adopt(
-            kept,
-            others.filter((id) => !this.prepared.has(id)),
-          );
-          for (const id of others) {
-            const el = this.store.elements.get(id);
-            if (el) this.seen.set(id, el);
-            else this.seen.delete(id);
-          }
-        }
+        // The raw model shows everything this write touched as the store now holds it (a projection: the same after
+        // a restart), including what the write changed but did not commit (no change) or the store rejected.
+        this.project([...changed, ...removed, ...acks.flatMap((a) => a.elements.map((e) => e.id))]);
         for (const b of putBlocks) this.seenBlocks.set(b.id, b);
         for (const id of dropBlocks) this.seenBlocks.delete(id);
         for (const name of saveSnapshots) {
