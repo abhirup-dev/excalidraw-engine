@@ -45,7 +45,7 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `unsub` | `board` | Stop receiving the board. |
 | `tx` | `board`, `id`, `ops` (1-2000), `ifRev?`, `undoGroup?` | One atomic change. `id` is a client-generated UUID, reused verbatim on resend. |
 | `presence` | `board`, `cursor? {x, y} \| null`, `selection?`, `editing?` (up to 1000 ids each), `viewport? {x, y, zoom} \| null` | Not stored, no revision. |
-| `undo`, `redo` | `board` | Only for clients that sent the `server-undo` cap. Scoped to that client id. |
+| `undo`, `redo` | `board` | Reverts (or re-applies) this client id's last step on the board; answered by `history`. Ignored unless the session was granted `server-undo`. See [Server undo](#server-undo). |
 | `ping`, `pong` | `t?` (number) | Keepalive. |
 
 ### Server to client
@@ -60,7 +60,7 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `nack` | `board`, `id`, `code`, `message`, `retryable`, `rev?` | Nothing was applied. |
 | `presence` | `board`, `session`, `client`, presence fields, `left?` | Another session's presence; `left: true` drops it. |
 | `camera` | `board`, shot fields | Agent-directed viewport move (as in v1). Not stored. |
-| `history` | `board`, `canUndo`, `canRedo` | For `server-undo` clients. |
+| `history` | `board`, `canUndo`, `canRedo` | For `server-undo` sessions only: after each of its `tx` (after the `ack`/`nack`) and in answer to each `undo`/`redo`. |
 | `ping`, `pong` | `t?` | |
 
 ### Ops (inside `tx`)
@@ -81,6 +81,27 @@ unknown ops (`nack invalid`).
 
 Any transaction may carry `ifRev`: if the board is no longer at that revision the answer is
 `nack precondition_failed` with the current `rev`.
+
+## Server undo
+
+For clients with no local history (Herdr). A session that asks for `server-undo` in `hello` gets it in
+`welcome.caps`; the engine (`src/sidecar/undo.ts`) then keeps an undo and a redo stack for it, keyed by board and
+`client.id`, so a reconnecting install keeps its stacks. They live in memory while the engine runs.
+
+- Each `tx` from such a session pushes one step: its inverse, computed from the stored state before it applies
+  (create ↔ delete, delete ↔ restore, a set back to the previous values of only the fields it named, a block back to
+  its previous version or removed). `snapshot.save` and ops that changed nothing are not recorded. Consecutive
+  transactions with the same `undoGroup` are one step. A new step clears the redo stack. At most 100 steps; the
+  oldest is dropped.
+- `undo` applies the top step as a new transaction from that client (a fresh tx id, the session's actor) and pushes
+  its inverse onto the redo stack; `redo` mirrors it. The transaction has no client tx id, so every subscriber, the
+  requester included, gets it as a `delta` (in revision order like any other); then the requester gets `history`.
+  With nothing to undo or redo the answer is only `history`.
+- Undo reverts only that client's own edits. A set keeps only the fields this client was the last to set; ops on an
+  element another client has since deleted are dropped; a create or restore is not undone (the element is not
+  deleted) once another client has changed the element; a delete is undone only while the tombstone is still this
+  client's; a block op applies only while the block is as the step left it. The rest of the step still applies; a
+  step with nothing left is used up without a transaction.
 
 ## Ordering guarantee
 
