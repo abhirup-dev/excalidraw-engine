@@ -1,0 +1,52 @@
+{
+  "threads": [
+    {
+      "id": "thread-call-direction",
+      "ids": [
+        "arrow-call",
+        "box-client"
+      ],
+      "resolved": false,
+      "created": 1765065600000,
+      "messages": [
+        {
+          "id": "msg-1",
+          "text": "Should this arrow point back to the client?",
+          "created": 1765065600000,
+          "links": []
+        },
+        {
+          "id": "msg-2",
+          "text": "No. The client calls the server; replies are implicit.",
+          "created": 1765065660000,
+          "edited": 1765065720000,
+          "links": [
+            "box-server"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "thread-layer-colour",
+      "ids": [
+        "layer-middle"
+      ],
+      "resolved": true,
+      "created": 1765065780000,
+      "messages": [
+        {
+          "id": "msg-3",
+          "text": "Middle layer colour is fine.",
+          "created": 1765065780000,
+          "links": []
+        }
+      ]
+    }
+  ],
+  "labels": {
+    "arrow-call": "calls",
+    "box-client": "Client",
+    "box-server": "ellipse · server",
+    "layer-middle": "rectangle · middle"
+  }
+}
