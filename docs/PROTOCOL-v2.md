@@ -62,7 +62,7 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `nack` | `board`, `id`, `code`, `message`, `retryable`, `rev?` | Nothing was applied. |
 | `presence` | `board`, `session`, `client`, presence fields, `left?` | Another session's presence; `left: true` drops it. |
 | `camera` | `board`, shot fields | Agent-directed viewport move (as in v1). Not stored. |
-| `history` | `board`, `canUndo`, `canRedo` | For `server-undo` sessions only: after each of its `tx` (after the `ack`/`nack`) and in answer to each `undo`/`redo`. |
+| `history` | `board`, `canUndo`, `canRedo`, `conflict?` | For `server-undo` sessions only: after each of its `tx` (after the `ack`/`nack`) and in answer to each `undo`/`redo`. `conflict`: ids the undo or redo deleted although another client had changed them since. |
 | `ping`, `pong` | `t?` | |
 
 ### Ops (inside `tx`)
@@ -109,9 +109,9 @@ For clients with no local history (Herdr). A session that asks for `server-undo`
   requester included, gets it as a `delta` (in revision order like any other); then the requester gets `history`.
   With nothing to undo or redo the answer is only `history`.
 - Undo reverts only that client's own edits. A set keeps only the fields this client was the last to set; ops on an
-  element another client has since deleted are dropped; a create or restore is not undone (the element is not
-  deleted) once another client has changed the element; a delete is undone only while the tombstone is still this
-  client's; a block op applies only while the block is as the step left it. The rest of the step still applies; a
+  element another client has since deleted are dropped; undoing a create or restore always deletes the element,
+  even one another client has changed since (later arrival wins; its id is listed in `history.conflict`, decision
+  eng-2xt.19.16); a delete is undone only while the tombstone is still this client's; a block op applies only while the block is as the step left it. The rest of the step still applies; a
   step with nothing left is used up without a transaction.
 
 ## Ordering guarantee

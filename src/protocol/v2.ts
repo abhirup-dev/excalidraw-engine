@@ -218,7 +218,14 @@ export type ServerMessage =
       readonly left?: boolean;
     } & PresenceState)
   | { readonly type: "camera"; readonly board: string; readonly [key: string]: unknown }
-  | { readonly type: "history"; readonly board: string; readonly canUndo: boolean; readonly canRedo: boolean }
+  | {
+      readonly type: "history";
+      readonly board: string;
+      readonly canUndo: boolean;
+      readonly canRedo: boolean;
+      /** Ids this undo or redo deleted although another client had changed them since. */
+      readonly conflict?: readonly string[];
+    }
   | { readonly type: "ping" | "pong"; readonly t?: number };
 
 export type ClientMessageType = ClientMessage["type"];
@@ -459,6 +466,8 @@ export function serverMessageProblems(value: unknown): string[] {
       board();
       if (typeof m.canUndo !== "boolean" || typeof m.canRedo !== "boolean")
         p.push("canUndo/canRedo: expected booleans");
+      if (m.conflict !== undefined && !(Array.isArray(m.conflict) && m.conflict.every(isId)))
+        p.push("conflict: expected an array of ids");
       return p;
     case "ping":
     case "pong":
