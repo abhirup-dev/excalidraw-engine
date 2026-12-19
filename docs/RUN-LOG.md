@@ -61,3 +61,42 @@ Notes:
 Decisions taken on defaults (needs-owner): none new.
 
 Open blockers: none.
+
+## 2026-12-19 progress: Phase 2 (protocol v2 and the reference client)
+
+Landed on `abhirup/base-platform`:
+
+| Item | What | Merge |
+|---|---|---|
+| eng-2xt.3.10 | Per-client server undo | c967b0d |
+| eng-2xt.3.5 | `client/session.ts`: connect, backoff, sub with since, gap detection, status object | 88af201 |
+| eng-2xt.3.6 | `client/outbox.ts`: durable outbox (memory, file and IndexedDB storage), replay, cap, epoch recovery | 3515176 |
+| eng-2xt.3.7 | `client/excalidraw-binding.ts`: editor to session, per-element deferral, remote apply outside undo | 1a71a79 |
+
+`bun run ci` was green at each merge: 363, 379, 389 and 402 pass, 0 fail. CI on the branch is green through 3.10.
+
+### Maintainability audit of Phases 0-1 (eng-2xt.2.19)
+
+The Mac orchestrator audited 03d9369..b7d6280 and filed 15 findings, labelled `audit-finding`: eng-2xt.3.19-3.29, 4.15, 4.16, 5.9 and 5.10. The main ones:
+
+- **3.19:** the v1 path still writes the old mutable Board model first and commits from a background diff loop.
+  - REST answers before the commit.
+  - Suspected race: a v2 commit during the loop's await can be overwritten by the stale v1 diff.
+  - 3.8 (viewer on v2) now waits on it.
+- **3.20:** the v1 op-by-op fallback drops failed ops silently.
+- **3.28:** there is no explicit field-removal marker in the protocol.
+- **3.26:** tests are not hermetic.
+
+These come before further Phase 2 feature work.
+
+Correction to the Phase 1 gate entry (eng-2xt.3.29): the migration evidence covers boards, elements and snapshots only.
+- `links.sqlite` is deliberately not imported, since the owner decided against carrying tokens, superseding D13.
+- Comments move into the store in eng-2xt.4.5.
+- The schema's threads, messages, grants and clients tables are unused until then.
+
+Other issues filed:
+- eng-2xt.3.17: share the in-process engine test harness.
+- eng-2xt.3.18: v2 tx stores inline image data.
+- Decision eng-2xt.19.x (needs-owner): should server undo of a create delete an element another client has since edited?
+
+Open blockers: none.
