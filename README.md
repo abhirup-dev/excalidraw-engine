@@ -106,6 +106,17 @@ excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   #
 bun scripts/verify-restore.ts <state-dir> <work-dir> .  # restore a copied state dir into a temp dir and compare
 ```
 
+## Exporting a board from the store
+
+```sh
+excalidraw export <board> board.excalidraw   # or with no file: the scene on stdout
+```
+
+Reads `<store_dir>/boards.db` (and images from `<store_dir>/blobs/`) and writes a standard `.excalidraw` file
+(`type: "excalidraw"`, `version: 2`): live elements in layer order, images in top-level `files`, Mermaid blocks under
+`herdrDraw.blocks`. The file is written atomically (temp file, fsync, rename; mode 0600). Exits 1 when the board is
+not in the store. `excalidraw --board B export [--out F]` still exports the running engine's copy of the board.
+
 ## Configuration
 
 `~/.config/agent-boards/config.toml` (or `$AGENT_BOARDS_CONFIG`), every key optional. Environment beats the file,
@@ -120,6 +131,7 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `logs_dir` | `HERDR_DRAW_LOGS` | `<state_dir>/logs` |
 | `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`excalidraw link` then uses the MagicDNS name) |
 | `store_dir` | `AGENT_BOARDS_STORE_DIR` | `$XDG_STATE_HOME/agent-boards` (the SQLite store `boards.db` and `blobs/`) |
+| `export_dir` | `AGENT_BOARDS_EXPORT_DIR` | none (mirror off). When set, the store-backed engine also writes each board one way to `<export_dir>/<board>.excalidraw` about a second after a commit (atomic writes). The folder is never read back. |
 | `viewer_dir` | `AGENT_BOARDS_VIEWER_DIR` | `<repo>/mobile/dist` |
 | `gateway_port` (legacy) | `AGENT_BOARDS_GATEWAY_PORT` | `9443` |
 | `gateway_origin` (legacy) | `AGENT_BOARDS_ORIGIN` | the old Mac tailnet origin |
