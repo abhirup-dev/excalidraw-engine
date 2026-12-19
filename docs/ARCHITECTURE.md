@@ -145,3 +145,18 @@ uses `?reviews` and carries no scene subscription or drawing operations.
 | v1 Writer history alongside per-session v2 undo | Legacy mod clients | eng-2xt.18.1 |
 | Shorthand REST projection and inline image frames alongside canonical elements and blobs | CLI and v1 subscribers, using the shared helpers in `src/core/media.ts` | eng-2xt.18.1 |
 | Legacy board files alongside SQLite | First-open import and offline repair | eng-2xt.18.2 |
+
+### Package entry points
+
+Use the installed `board` executable for automation, or import `runBoard` from
+`@abhirup-dev/excalidraw-engine/cli` for an in-process Bun command. The package root and
+`/protocol` expose wire types and validators. Browser clients can import `/session`,
+`/board-address`, `/outbox`, `/outbox-idb`, `/contents` and `/excalidraw-binding`.
+File-backed outboxes use `/outbox-file` in Bun. The engine owns storage and mutation handlers.
+
+The compatibility inventory comes from the Herdr checkout's source and tests. It still uses
+`/canvas/{camera,color,edit,editor,motion,protocol,scene,types}.ts`, `/sidecar/{boards,main,save}.ts`,
+`/board/cli.ts` and `/board/media.ts`. The media alias now resolves to the shared implementation.
+Existing web and experimental client imports under `/client` remain available by their exact filenames,
+including sync.js and annotations. These existing paths are migration aids. New integrations use the
+public entry points above. Package exports deliberately exclude SQLite, internal handlers and test modules.
