@@ -1,31 +1,55 @@
 #!/usr/bin/env bash
+# Two real packages, a private state directory, no supervisor changes or publication.
 set -euo pipefail
 tag=$1
 dir=$(cd "$2" && pwd)
 home=$(mktemp -d)
+other=v0.0.0-rollback-probe
+[[ $tag != "$other" ]] || other=v0.0.0-rollback-probe2
 export AGENT_BOARDS_INSTALL_DIR="$home/app" AGENT_BOARDS_NO_SERVICE=1
-trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi; rm -rf "$home"' EXIT
+export AGENT_BOARDS_CONFIG="$home/config.toml" AGENT_BOARDS_STATE_DIR="$home/state" AGENT_BOARDS_STORE_DIR="$home/store" AGENT_BOARDS_LISTEN=127.0.0.1 AGENT_BOARDS_PORT=0
+stop_engine() {
+  if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; unset pid; fi
+}
+trap 'stop_engine; rm -rf "$home"' EXIT
+"$(dirname "$0")/release.sh" "$other" "$home/other"
 cd "$home"
-"$dir/install-release.sh" install "$tag"
 app="$home/app/current"
-[[ $(bun "$app/cli/board.ts" --version) == "${tag#v}" ]]
-export AGENT_BOARDS_CONFIG="$home/config.toml" AGENT_BOARDS_STATE_DIR="$home/state" AGENT_BOARDS_STORE_DIR="$home/store" AGENT_BOARDS_LISTEN=127.0.0.1 CANVAS_SIDECAR_PORT=0
-bun "$app/src/sidecar/main.ts" >"$home/log" 2>&1 &
-pid=$!
-for i in {1..100}; do
-  if ! kill -0 "$pid"; then cat "$home/log"; exit 1; fi
-  if [[ -s "$home/store/.engine.lock" ]]; then
-    port=$(bun -e 'console.log((await Bun.file("store/.engine.lock").json()).port)')
-    if [[ "$port" != 0 ]] && curl -fsS "http://127.0.0.1:$port/health" >/dev/null; then break; fi
-  fi
-  sleep .1
-done
-export BOARD_URL="http://127.0.0.1:$port"
+start_engine() {
+  bun "$app/src/sidecar/main.ts" >"$home/log" 2>&1 &
+  pid=$!
+  for i in {1..100}; do
+    if ! kill -0 "$pid"; then cat "$home/log"; exit 1; fi
+    if [[ -s "$home/store/.engine.lock" ]]; then
+      port=$(bun -e 'console.log((await Bun.file("store/.engine.lock").json()).port)')
+      export BOARD_URL="http://127.0.0.1:$port"
+      if curl -fsS "$BOARD_URL/health" | bun -e 'const h=await Bun.stdin.json(); process.exit(h.version===process.argv[1] && h.pid===Number(process.argv[2])?0:1)' "${1#v}" "$pid"; then return; fi
+    fi
+    sleep .1
+  done
+  cat "$home/log"; exit 1
+}
+"$home/other/install-release.sh" install "$other"
+start_engine "$other"
 bun "$app/cli/board.ts" create --board smoke
-bun "$app/cli/board.ts" add '{"type":"rectangle","x":0,"y":0}' --board smoke
+stop_engine
+"$dir/install-release.sh" install "$tag"
+start_engine "$tag"
+bun "$app/cli/board.ts" add '{"id":"after","type":"rectangle","x":0,"y":0}' --board smoke
 curl -fsS "$BOARD_URL/viewer.js" -o /dev/null
-kill "$pid"; wait "$pid" || true; unset pid
-mv "$app" "$home/previous"
-ln -s "$home" "$app"
-"$dir/install-release.sh" rollback "$tag"
-[[ $(readlink "$app") == "$(readlink "$home/previous")" ]]
+stop_engine
+previous="$home/app/versions/$other"
+cp "$previous/src/core/schema.ts" schema.original
+echo '/* simulated older reader */' >> "$previous/src/core/schema.ts"
+bun -e 'const f=process.argv[1];await Bun.write(f,(await Bun.file(f).text()).replace("SCHEMA_VERSION = MIGRATIONS.length","SCHEMA_VERSION = 1"))' "$previous/src/core/schema.ts"
+if "$dir/install-release.sh" rollback "$other"; then echo "Accepted incompatible reader" >&2; exit 1; fi
+[[ $(readlink "$app") == "$home/app/versions/$tag" ]]
+cp schema.original "$previous/src/core/schema.ts"
+mv "$previous/src/sidecar/main.ts" main.original
+echo 'throw Error("startup probe failure")' > "$previous/src/sidecar/main.ts"
+if "$dir/install-release.sh" rollback "$other"; then echo "Accepted broken engine" >&2; exit 1; fi
+[[ $(readlink "$app") == "$home/app/versions/$tag" ]]
+mv main.original "$previous/src/sidecar/main.ts"
+"$dir/install-release.sh" rollback "$other"
+start_engine "$other"
+bun "$app/cli/board.ts" get after --board smoke --json
