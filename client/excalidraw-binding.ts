@@ -75,8 +75,25 @@ export interface BindingOptions {
   readonly files?: FileTransport;
   /** Element types the editor shows; others stay on the board untouched. Default: every type but `selection`. */
   readonly types?: readonly string[];
+  /**
+   * Editor changes within this window become one transaction, with each element's changes merged into one op (a
+   * slider or a drag's rerouted arrows send ~10 transactions a second, not one per frame). Default 100 ms; 0 sends
+   * every change at once.
+   */
+  readonly coalesceMs?: number;
+  readonly timers?: BindingTimers;
   onError?(error: unknown): void;
 }
+
+export interface BindingTimers {
+  set(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const realTimers: BindingTimers = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
 
 /** Fields never sent in a `set`: identity, clocks, tombstone state, server bookkeeping, and `updated`. */
 const NOT_SET: ReadonlySet<string> = new Set([...PROTECTED_FIELDS, ...SHORTHAND_FIELDS, "updated"]);
@@ -249,6 +266,8 @@ export class ExcalidrawBinding {
   private queued = 0;
   /** Element ids of each transaction sent and not yet acknowledged, by tx id: what a nack reverts. */
   private readonly unacked = new Map<string, string[]>();
+  /** The pending coalesced capture, if any. */
+  private timer: unknown = null;
 
   constructor(private readonly opts: BindingOptions) {
     this.editor = opts.editor;
@@ -281,7 +300,7 @@ export class ExcalidrawBinding {
   }
 
   stop(): void {
-    this.capture();
+    this.capture(); // flushes a coalesced capture
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.session = null;
@@ -294,7 +313,9 @@ export class ExcalidrawBinding {
   private changed(): void {
     if (this.applying || !this.session) return;
     try {
-      this.capture();
+      const ms = this.opts.coalesceMs ?? 100;
+      if (ms <= 0) this.capture();
+      else if (this.timer === null) this.timer = (this.opts.timers ?? realTimers).set(() => this.flush(), ms);
       if (this.held.size) {
         const active = activeIds(this.editor.getAppState());
         if ([...this.held].some((id) => !active.has(id))) this.apply([]);
@@ -304,8 +325,20 @@ export class ExcalidrawBinding {
     }
   }
 
+  private flush(): void {
+    try {
+      this.capture();
+    } catch (e) {
+      this.opts.onError?.(e);
+    }
+  }
+
   /** Turns editor changes since the baseline into one transaction (elements mid-gesture wait). */
   private capture(): void {
+    if (this.timer !== null) {
+      (this.opts.timers ?? realTimers).clear(this.timer);
+      this.timer = null;
+    }
     if (!this.session) return;
     const current = this.read();
     const active = activeIds(this.editor.getAppState());
