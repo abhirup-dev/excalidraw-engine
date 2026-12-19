@@ -1,1 +1,1 @@
-{"extends":"./tsconfig.base.json","compilerOptions":{"lib":["es2023"],"types":["bun"],"allowJs":true},"include":["src","test","cli"]}
+{"extends":"./tsconfig.base.json","compilerOptions":{"lib":["es2023"],"types":["bun"],"allowJs":true},"include":["src","test","cli","client/session.ts"]}

@@ -177,3 +177,32 @@ The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_requi
 | Ping interval | 15 s |
 | Id length | 128 characters |
 | Resend dedupe window | 7 days (configurable) |
+
+## Client session
+
+`client/session.ts` is the one client for this protocol; surfaces use it instead of writing socket code.
+`new Session({url, board, client, since?, outbox?, ...callbacks}).start()` does:
+
+- hello, then sub with `since` whenever it holds an epoch and revision
+- chunked snapshots, applied once when every part has arrived
+- resume deltas
+- gap detection: a live delta or non-duplicate ack that does not start at the client's revision triggers a resubscribe from that revision, and live deltas are dropped until the answer arrives
+- pong replies, and a reconnect after two ping intervals of silence
+- reconnect with exponential backoff and jitter (500 ms doubling to 15 s by default), reset after each successful sync
+- queued transactions resent in order with their original ids after every sync
+
+`invalid_board` and `unauthorized` halt the session, and `protocol_unsupported` makes it `incompatible`; none of these retry.
+
+`session.status` is the standard status object:
+
+- `state`: `connecting`, `syncing`, `live`, `pending`, `offline`, `conflict`, `read-only` or `incompatible`
+- `board`, `epoch`, `rev`
+- `pending`: the outbox size
+- `role` and `server`
+- `detail`: the reason for offline, incompatible or conflict
+- `retryInMs`
+
+The session is `live` only when the outbox is empty. Roles `view` and `comment` are `read-only`.
+A non-retryable `precondition_failed` or `forbidden` nack is a `conflict` until `resolveConflict()`.
+A retryable nack keeps the transaction queued and reconnects.
+WebSocket, timers and randomness are injectable for tests.

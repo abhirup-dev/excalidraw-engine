@@ -1,0 +1,475 @@
+// The shared v2 client session (docs/PLATFORM-PROPOSAL.md section 3.1, docs/PROTOCOL-v2.md): one board over one
+// socket. It owns hello, subscribe (with `since` when it has a revision), chunked snapshots, resume, gap detection,
+// reconnect with backoff, sending transactions and matching their acks, and the standard status object. Surfaces
+// (web viewer, Herdr, CLI) never write their own WebSocket code. Runs in browsers and Bun: the WebSocket constructor
+// and timers are injectable (tests drive a fake socket and fake time).
+import {
+  type Cap,
+  type ClientInfo,
+  type DiagramBlock,
+  type FileInfo,
+  type Op,
+  PING_INTERVAL_MS,
+  PROTOCOL_VERSION,
+  type Role,
+  type ServerMessage,
+  serverMessageProblems,
+} from "../src/protocol/index.ts";
+
+export type SessionState =
+  | "connecting"
+  | "syncing"
+  | "live"
+  | "pending"
+  | "offline"
+  | "conflict"
+  | "read-only"
+  | "incompatible";
+
+/** The standard status every surface shows (section 3.2 item 9). "live" only when nothing is waiting for an ack. */
+export interface SessionStatus {
+  readonly state: SessionState;
+  readonly board: string;
+  readonly epoch: string | null;
+  readonly rev: number | null;
+  /** Transactions sent or queued and not yet acknowledged. */
+  readonly pending: number;
+  readonly role: Role | null;
+  readonly server: { readonly version: string; readonly instance: string } | null;
+  /** Human-readable reason for offline, incompatible or conflict states. */
+  readonly detail: string | null;
+  /** When offline: how long until the next connection attempt. */
+  readonly retryInMs: number | null;
+}
+
+export type Snapshot = Extract<ServerMessage, { type: "snapshot" }>;
+export type Delta = Extract<ServerMessage, { type: "delta" }>;
+export type Ack = Extract<ServerMessage, { type: "ack" }>;
+export type Nack = Extract<ServerMessage, { type: "nack" }>;
+
+/** A whole board state: what a snapshot (all parts) carries. */
+export interface BoardState {
+  readonly epoch: string;
+  readonly rev: number;
+  readonly elements: Snapshot["elements"];
+  readonly blocks: readonly DiagramBlock[];
+  readonly files: Readonly<Record<string, FileInfo>>;
+  readonly comments: readonly unknown[];
+}
+
+/** A transaction waiting for its ack, in send order. */
+export interface PendingTx {
+  readonly id: string;
+  readonly ops: readonly Op[];
+  readonly ifRev?: number;
+  readonly undoGroup?: string;
+}
+
+/** Where unacknowledged transactions live. The memory one is the default; durable stores come with the outbox. */
+export interface Outbox {
+  list(): readonly PendingTx[];
+  add(tx: PendingTx): void;
+  remove(id: string): void;
+}
+
+export class MemoryOutbox implements Outbox {
+  private readonly items: PendingTx[] = [];
+  list(): readonly PendingTx[] {
+    return this.items;
+  }
+  add(tx: PendingTx): void {
+    this.items.push(tx);
+  }
+  remove(id: string): void {
+    const i = this.items.findIndex((t) => t.id === id);
+    if (i >= 0) this.items.splice(i, 1);
+  }
+}
+
+/** The part of the WebSocket API the session uses. */
+export interface SocketLike {
+  readonly readyState: number;
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: { code: number; reason?: string }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface Timers {
+  set(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+export interface Backoff {
+  readonly initialMs: number;
+  readonly maxMs: number;
+  readonly factor: number;
+  /** 0..1: each delay is scaled by a random factor in [1 - jitter, 1 + jitter]. */
+  readonly jitter: number;
+}
+
+export interface SessionOptions {
+  /** The engine's v2 endpoint, e.g. ws://host:3077/v2. */
+  readonly url: string;
+  readonly board: string;
+  readonly client: ClientInfo;
+  readonly token?: string;
+  readonly caps?: readonly Cap[];
+  /** Where the client's copy stands (from a cache): subscribe resumes from here. */
+  readonly since?: { readonly epoch: string; readonly rev: number } | null;
+  readonly outbox?: Outbox;
+  readonly socket?: (url: string) => SocketLike;
+  readonly timers?: Timers;
+  readonly backoff?: Partial<Backoff>;
+  readonly random?: () => number;
+  /** A whole new state replaces the client's copy (first sync, or resume was not possible). */
+  onSnapshot?(state: BoardState, info: { readonly epochChanged: boolean }): void;
+  /** Changes by others: live deltas and resume deltas (tx null). Apply outside local undo. */
+  onDelta?(delta: Delta): void;
+  onAck?(ack: Ack): void;
+  onNack?(nack: Nack): void;
+  onStatus?(status: SessionStatus): void;
+  /** Presence, camera, history and other board messages the session does not interpret. */
+  onMessage?(msg: ServerMessage): void;
+}
+
+const DEFAULT_BACKOFF: Backoff = { initialMs: 500, maxMs: 15_000, factor: 2, jitter: 0.2 };
+const realTimers: Timers = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
+const OPEN = 1;
+
+export class Session {
+  private readonly opts: SessionOptions;
+  private readonly outbox: Outbox;
+  private readonly timers: Timers;
+  private readonly backoff: Backoff;
+  private ws: SocketLike | null = null;
+  private stopped = true;
+  private attempt = 0;
+  private retryTimer: unknown = null;
+  private idleTimer: unknown = null;
+  private epoch: string | null;
+  private rev: number | null;
+  private role: Role | null = null;
+  private server: SessionStatus["server"] = null;
+  private state: SessionState = "offline";
+  private detail: string | null = null;
+  private retryInMs: number | null = null;
+  /** Between sub and its answer (snapshot or resume delta): live deltas are covered by the answer and dropped. */
+  private syncing = false;
+  private parts: Snapshot[] = [];
+  /** Sent on this connection and not yet answered. */
+  private readonly inFlight = new Set<string>();
+
+  constructor(opts: SessionOptions) {
+    this.opts = opts;
+    this.outbox = opts.outbox ?? new MemoryOutbox();
+    this.timers = opts.timers ?? realTimers;
+    this.backoff = { ...DEFAULT_BACKOFF, ...opts.backoff };
+    this.epoch = opts.since?.epoch ?? null;
+    this.rev = opts.since?.rev ?? null;
+  }
+
+  get status(): SessionStatus {
+    return {
+      state: this.state,
+      board: this.opts.board,
+      epoch: this.epoch,
+      rev: this.rev,
+      pending: this.outbox.list().length,
+      role: this.role,
+      server: this.server,
+      detail: this.detail,
+      retryInMs: this.retryInMs,
+    };
+  }
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.timers.clear(this.retryTimer);
+    this.timers.clear(this.idleTimer);
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onclose = null;
+      ws.close(1000, "stopped");
+    }
+    this.setState("offline", "stopped");
+  }
+
+  /**
+   * Queues one transaction and sends it when the session is synced. Returns its id (generated unless given; reuse
+   * an id only to resend the same transaction). Throws in read-only and incompatible states.
+   */
+  transact(ops: readonly Op[], opt: { id?: string; ifRev?: number; undoGroup?: string } = {}): string {
+    if (this.state === "read-only") throw new Error("This board is read-only for this session");
+    if (this.state === "incompatible") throw new Error(this.detail ?? "Incompatible engine");
+    const tx: PendingTx = {
+      id: opt.id ?? crypto.randomUUID(),
+      ops,
+      ...(opt.ifRev === undefined ? {} : { ifRev: opt.ifRev }),
+      ...(opt.undoGroup === undefined ? {} : { undoGroup: opt.undoGroup }),
+    };
+    this.outbox.add(tx);
+    if (this.isSynced()) this.sendTx(tx);
+    this.refresh();
+    return tx.id;
+  }
+
+  /** Sends a board message the session does not manage (presence, undo, redo). Dropped when not synced. */
+  sendBoardMessage(msg: { type: "presence" | "undo" | "redo"; [k: string]: unknown }): void {
+    if (this.isSynced()) this.raw({ ...msg, board: this.opts.board });
+  }
+
+  private isSynced(): boolean {
+    return !!this.ws && this.ws.readyState === OPEN && this.role !== null && !this.syncing && this.rev !== null;
+  }
+
+  private connect(): void {
+    if (this.stopped) return;
+    this.retryInMs = null;
+    this.setState("connecting", null);
+    let ws: SocketLike;
+    try {
+      ws = this.opts.socket ? this.opts.socket(this.opts.url) : (new WebSocket(this.opts.url) as unknown as SocketLike);
+    } catch (e) {
+      this.lost(String(e));
+      return;
+    }
+    this.ws = ws;
+    this.role = null;
+    this.syncing = false;
+    this.parts = [];
+    this.inFlight.clear();
+    ws.onopen = () => {
+      this.raw({
+        type: "hello",
+        protocol: PROTOCOL_VERSION,
+        client: this.opts.client,
+        ...(this.opts.token ? { token: this.opts.token } : {}),
+        ...(this.opts.caps?.length ? { caps: this.opts.caps } : {}),
+      });
+      this.touch();
+    };
+    ws.onmessage = (ev) => this.receive(ev.data);
+    ws.onerror = () => {};
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.lost(ev.reason || `connection closed (${ev.code})`);
+    };
+  }
+
+  /** The connection is gone: offline, and (unless stopped or incompatible) a retry after the backoff delay. */
+  private lost(detail: string): void {
+    this.timers.clear(this.idleTimer);
+    this.role = null;
+    this.syncing = false;
+    this.inFlight.clear();
+    if (this.stopped || this.state === "incompatible") return;
+    const b = this.backoff;
+    const base = Math.min(b.maxMs, b.initialMs * b.factor ** this.attempt);
+    const jitter = 1 + (((this.opts.random ?? Math.random)() * 2 - 1) * b.jitter);
+    const delay = Math.round(base * jitter);
+    this.attempt++;
+    this.retryInMs = delay;
+    this.setState("offline", detail);
+    this.retryTimer = this.timers.set(() => this.connect(), delay);
+  }
+
+  /** No message for two ping intervals: the connection is dead even if the socket has not noticed. */
+  private touch(): void {
+    this.timers.clear(this.idleTimer);
+    this.idleTimer = this.timers.set(() => this.ws?.close(4000, "no messages from the engine"), PING_INTERVAL_MS * 2);
+  }
+
+  private raw(msg: object): void {
+    if (this.ws?.readyState === OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  private sendTx(tx: PendingTx): void {
+    if (this.inFlight.has(tx.id)) return;
+    this.inFlight.add(tx.id);
+    this.raw({ type: "tx", board: this.opts.board, ...tx });
+  }
+
+  private subscribe(): void {
+    this.syncing = true;
+    this.parts = [];
+    this.setState("syncing", null);
+    const since = this.epoch !== null && this.rev !== null ? { epoch: this.epoch, rev: this.rev } : undefined;
+    this.raw({ type: "sub", board: this.opts.board, ...(since ? { since } : {}) });
+  }
+
+  /** The board is in step with the engine: resend the outbox in order (original ids), then report status. */
+  private synced(): void {
+    this.syncing = false;
+    this.attempt = 0;
+    if (this.role === "view" || this.role === "comment") {
+      this.setState("read-only", null);
+      return;
+    }
+    for (const tx of this.outbox.list()) this.sendTx(tx);
+    this.refresh();
+  }
+
+  /** A gap or an invalid message: resubscribe from the last applied revision. */
+  private resync(why: string): void {
+    this.detail = why;
+    this.inFlight.clear();
+    this.subscribe();
+  }
+
+  private receive(data: unknown): void {
+    this.touch();
+    let msg: ServerMessage;
+    try {
+      msg = JSON.parse(String(data)) as ServerMessage;
+    } catch {
+      return this.resync("unreadable message from the engine");
+    }
+    if (serverMessageProblems(msg).length) {
+      if (this.role !== null) this.resync("invalid message from the engine");
+      return;
+    }
+    if ("board" in msg && msg.board !== this.opts.board) return;
+    switch (msg.type) {
+      case "welcome":
+        this.role = msg.role;
+        this.server = msg.server;
+        return this.subscribe();
+      case "error":
+        if (msg.code === "protocol_unsupported") {
+          const older = PROTOCOL_VERSION < (msg.min ?? PROTOCOL_VERSION) ? "this app" : "the engine";
+          this.setState(
+            "incompatible",
+            `Protocol mismatch: this app speaks ${PROTOCOL_VERSION}, the engine ${msg.min}-${msg.max}. Update ${older}.`,
+          );
+          this.ws?.close();
+          return;
+        }
+        if (msg.code === "invalid_board" || msg.code === "unauthorized") {
+          // Retrying cannot help: halt until the surface calls start() again (new token, other board).
+          this.stopped = true;
+          this.timers.clear(this.idleTimer);
+          this.setState("offline", `${msg.code}: ${msg.message}`);
+          this.ws?.close();
+          return;
+        }
+        this.detail = `${msg.code}: ${msg.message}`;
+        return;
+      case "snapshot":
+        return this.snapshotPart(msg);
+      case "delta":
+        return this.delta(msg);
+      case "ack":
+        return this.ack(msg);
+      case "nack":
+        this.inFlight.delete(msg.id);
+        if (msg.retryable) {
+          // Nothing was applied; the transaction stays queued and is resent (same id) after a reconnect.
+          this.ws?.close(4000, "engine asked to retry");
+          return;
+        }
+        this.outbox.remove(msg.id);
+        this.opts.onNack?.(msg);
+        if (msg.code === "precondition_failed" || msg.code === "forbidden") this.setState("conflict", msg.message);
+        else this.refresh();
+        return;
+      case "ping":
+        this.raw({ type: "pong", ...(msg.t === undefined ? {} : { t: msg.t }) });
+        return;
+      case "pong":
+        return;
+      default:
+        this.opts.onMessage?.(msg);
+    }
+  }
+
+  private snapshotPart(msg: Snapshot): void {
+    if (msg.part === 1) this.parts = [];
+    if (this.parts.length !== msg.part - 1) return this.resync("snapshot parts out of order");
+    this.parts.push(msg);
+    if (msg.part < msg.parts) return;
+    const first = this.parts[0] as Snapshot;
+    const state: BoardState = {
+      epoch: first.epoch,
+      rev: first.rev,
+      elements: this.parts.flatMap((p) => p.elements),
+      blocks: first.blocks,
+      files: first.files,
+      comments: first.comments,
+    };
+    this.parts = [];
+    const epochChanged = this.epoch !== null && this.epoch !== state.epoch;
+    this.epoch = state.epoch;
+    this.rev = state.rev;
+    this.opts.onSnapshot?.(state, { epochChanged });
+    this.synced();
+  }
+
+  private delta(msg: Delta): void {
+    if (msg.tx === null) {
+      // A resume answer: everything after `from`, as current states. Applicable whenever it starts at or before us.
+      if (this.rev === null || msg.from > this.rev) return this.resync("resume delta from the future");
+      this.rev = msg.rev;
+      this.opts.onDelta?.(msg);
+      if (this.syncing) this.synced();
+      return;
+    }
+    if (this.syncing || this.rev === null) return;
+    if (msg.from < this.rev) return; // already covered
+    if (msg.from > this.rev) return this.resync(`missed revisions ${this.rev + 1}-${msg.from}`);
+    this.rev = msg.rev;
+    this.opts.onDelta?.(msg);
+  }
+
+  private ack(msg: Ack): void {
+    this.inFlight.delete(msg.id);
+    this.outbox.remove(msg.id);
+    this.opts.onAck?.(msg);
+    if (!msg.duplicate && !this.syncing && this.rev !== null) {
+      if (msg.rev - 1 === this.rev) this.rev = msg.rev;
+      else if (msg.rev - 1 > this.rev) return this.resync(`missed revisions ${this.rev + 1}-${msg.rev - 1}`);
+    }
+    this.refresh();
+  }
+
+  /** live, pending or read-only, from the outbox (when connected and synced). */
+  private refresh(): void {
+    if (!this.isSynced() || this.state === "conflict") {
+      this.emit();
+      return;
+    }
+    if (this.role === "view" || this.role === "comment") return this.setState("read-only", null);
+    this.setState(this.outbox.list().length ? "pending" : "live", null);
+  }
+
+  /** Leaves the conflict state once the surface has dealt with the nack. */
+  resolveConflict(): void {
+    if (this.state !== "conflict") return;
+    this.state = "live";
+    this.refresh();
+  }
+
+  private setState(state: SessionState, detail: string | null): void {
+    this.state = state;
+    this.detail = detail;
+    if (state !== "offline") this.retryInMs = null;
+    this.emit();
+  }
+
+  private emit(): void {
+    this.opts.onStatus?.(this.status);
+  }
+}
