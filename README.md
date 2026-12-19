@@ -13,56 +13,74 @@ work is tracked in Beads (`bd ready`, prefix `eng`). To get the issue database o
 | Path | What |
 |---|---|
 | `src/board`, `src/canvas` | Element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
-| `src/sidecar` | Sync server on `127.0.0.1:3077` (REST + WebSocket), board persistence |
+| `src/sidecar` | The engine: REST + WebSocket + web viewer on 127.0.0.1 and the Tailscale IP (`:3077`), persistence, lock |
+| `src/daemon` | systemd/launchd units and `excalidraw doctor` |
+| `src/config.ts` | Config file + env (see Configuration) |
 | `src/sharing` | Share links and the gateway on `:9443` (sqlite grants), serves `mobile/dist` |
 | `client/` | Browser sync client and comments, used by the Mac app and the web viewer |
-| `cli/excalidraw.ts` | Agent CLI (`excalidraw canvas ...`) |
+| `cli/excalidraw.ts` | CLI: board commands, `daemon`, `doctor`, `link`, `backup`, `restore` |
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
-| `mobile/` | Web viewer and Android (Capacitor) shell. WIP, not on the desktop path |
+| `mobile/` | Web viewer (served by the engine at `/b/<board>`) and the Android (Capacitor) shell |
 | `experiments/` | Archived prototypes, excluded from tests |
 | `docs/` | Design and plan; [BEADS.md](docs/BEADS.md) for issue tracking across machines |
 
-## Set up (Linux or macOS)
+## Quick start (Linux, verified on omarchy)
 
-Requires Bun 1.4+ (on omarchy it comes from mise) and, for the viewer tests, a Chromium: `$CHROMIUM_EXECUTABLE`,
-else `/usr/bin/chromium` / `google-chrome`, else Playwright's cache (`bunx playwright install chromium-headless-shell`).
+Needs git, Bun 1.4+ (the pinned version is in `.bun-version`; on omarchy it comes from mise), and a Chromium for
+the viewer tests (`$CHROMIUM_EXECUTABLE`, else `/usr/bin/chromium` / `google-chrome`, else Playwright's cache).
+Tailscale is optional: without it the engine serves only `localhost`.
 
 ```sh
-bun install                 # also installs mobile/ (postinstall)
-bun run check               # tsc + all tests; the viewer test builds its own bundle into a temp dir
-bun run ci                  # what CI runs: frozen install, biome lint, check
-(cd mobile && bun run build) # only needed to serve the viewer from mobile/dist
+git clone https://github.com/abhirup-dev/excalidraw-engine.git && cd excalidraw-engine
+git switch abhirup/base-platform      # the integration branch during the base-platform work
+bun install                           # also installs mobile/ (postinstall)
+bun run check                         # tsc + all tests (the viewer and e2e tests build their own bundle)
+(cd mobile && bun run build)          # the web viewer the engine serves at /b/<board>
 ln -sfn "$PWD/cli/excalidraw.ts" ~/.local/bin/excalidraw
+excalidraw daemon install             # ~/.config/systemd/user/agent-boards.service, absolute paths
+excalidraw daemon start               # systemctl --user enable --now agent-boards
+excalidraw doctor                     # service, one engine, versions, port owner
+excalidraw link my-board              # http://<machine>.<tailnet>.ts.net:3077/b/my-board
 ```
 
-Run the engine in the foreground (one per state dir: a second start exits with code 3 and names the running pid
-and version; a lock left by a dead engine is taken over):
+Then open `http://<machine>:3077/` in a browser on any tailnet device for the board list. `bun run ci` runs what CI
+runs (frozen install, biome lint, check).
+
+For a throwaway engine (tests, experiments) run it in the foreground on another port and state dir; it never
+touches the service's state:
 
 ```sh
-excalidraw daemon run        # CANVAS_SIDECAR_PORT, HERDR_DRAW_BOARDS pick the port and state dir
+CANVAS_SIDECAR_PORT=4077 AGENT_BOARDS_STATE_DIR=/tmp/boards-try excalidraw daemon run
 ```
 
-Supervised (the normal way; the CLI never spawns the engine itself):
+One engine runs per state dir: a second start exits with code 3 and names the running pid and version; a lock
+left by a dead engine is taken over.
+
+## macOS (untested in the base-platform run)
+
+The same steps apply; `daemon install` writes a launchd agent (`~/Library/LaunchAgents/dev.abhirup.agent-boards.plist`)
+instead of a systemd unit and `daemon start` bootstraps it. The plist is unit-tested only; nothing was run on a Mac
+in this phase. `canvas open` opens the Agent Boards Mac app there and the browser elsewhere.
+
+## Running the engine
 
 ```sh
-excalidraw daemon install    # writes ~/.config/systemd/user/agent-boards.service (macOS: a launchd agent)
-excalidraw daemon start      # systemctl --user enable --now agent-boards
 excalidraw daemon status     # also: stop, restart; logs: journalctl --user -u agent-boards
+excalidraw doctor            # exit 1 if the service, process count, versions or port owner are wrong
 ```
 
-`excalidraw doctor` checks the service, that exactly one engine runs, CLI vs engine version, and who owns the
-port; it exits 1 if anything fails.
+The unit runs the Bun that ran `install` (absolute path) on this checkout, with `Restart=on-failure`; after a kill
+it is back within about 2 s. Re-run `daemon install` after moving the checkout or changing Bun, and
+`daemon restart` after pulling new engine code (`doctor` flags a version mismatch). The CLI never spawns the
+engine itself: board commands ask the service to start, or print the install command.
 
-The unit runs the Bun that ran `install` (absolute path) on this checkout, with `Restart=on-failure`. Re-run
-`daemon install` after moving the checkout or changing Bun.
-
-Smoke test:
+Agent smoke test:
 
 ```sh
 export EXCALIDRAW_BOARD=smoke
-excalidraw canvas start
 excalidraw canvas add --one '{"id":"hello","type":"rectangle","x":0,"y":0,"width":240,"height":100,"label":{"text":"hi"}}'
 excalidraw canvas screenshot --out /tmp/smoke.png
+excalidraw link smoke
 ```
 
 ## Opening boards (plain Tailscale addresses)
@@ -130,7 +148,9 @@ strict restart mode (`test/e2e/smoke.test.ts`).
 
 ## Known gaps (tracked)
 
-- `canvas open` only knows the macOS app; `canvas share` prints a hard-coded tailnet origin unless
-  `AGENT_BOARDS_ORIGIN` is set, and doesn't start the gateway (`bun src/sharing/gateway.ts`).
-- Herdr consumes this package as a vendored tarball; the Mac app bundles `client/` at build time.
-  Keep them in step until releases are pinned (Phase 0).
+- The share gateway on `:9443` and `links.sqlite` grants are legacy; the engine's own `/b/<board>` pages replace
+  them, and the gateway is retired in Phase 3. `canvas share` still mints gateway links.
+- Herdr consumes this package as a vendored tarball; the Mac app bundles `client/` at build time. Keep them in
+  step until releases are pinned.
+- CI: the GitHub workflow waits in `ci/` for a token with the `workflow` scope (see `ci/README.md`); run
+  `bun run ci` locally meanwhile.
