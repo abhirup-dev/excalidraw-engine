@@ -96,3 +96,25 @@ describe("sidecar diff", () => {
     expect(b?.seed).toBe(7);
   });
 });
+
+describe("build identity", () => {
+  const boards = new Registry(async (raw) => raw as unknown as CanvasElement[]);
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: sidecarFetch(boards, "", () => {}),
+    websocket: { message() {} },
+  });
+  afterAll(() => server.stop(true));
+
+  test("/health and board health report version, git sha and start time", async () => {
+    const pkg = (await Bun.file(new URL("../package.json", import.meta.url)).json()) as { version: string };
+    expect(pkg.version).not.toBe("0.1.0");
+    for (const path of ["/health", "/b/identity/health"]) {
+      const body = (await (await fetch(new URL(path, server.url))).json()) as Record<string, string>;
+      expect(body.version).toBe(pkg.version);
+      expect(body.git).toMatch(/^([0-9a-f]{7,}(-dirty)?|unknown)$/);
+      expect(Number.isNaN(Date.parse(body.startedAt ?? ""))).toBe(false);
+    }
+  });
+});
