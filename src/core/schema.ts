@@ -126,6 +126,9 @@ export const MIGRATIONS: readonly string[] = [
     last_used_at INTEGER
   );
   `,
+  // 2: resume horizon. The highest changed_rev of any tombstone garbage collection removed; a client resuming from
+  // an older revision may have missed that delete and needs a full snapshot.
+  `ALTER TABLE boards ADD COLUMN gc_rev INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

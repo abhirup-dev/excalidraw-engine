@@ -14,6 +14,8 @@ export interface BoardRow {
   readonly updatedAt: number;
   readonly archived: boolean;
   readonly gcHorizonMs: number;
+  /** Highest changed_rev of a tombstone removed by garbage collection; resuming from below it needs a snapshot. */
+  readonly gcRev: number;
 }
 
 /** An element plus the server metadata kept beside it (never inside it). */
@@ -54,6 +56,11 @@ export interface Store {
   putElement(board: string, element: CanonicalElement, meta: { rev: number; by: string; now: number }): void;
   findTx(board: string, client: string, txId: string): TxRecord | null;
   recordTx(record: TxRecord): void;
+  /** Removes tombstones that became tombstones before `deletedBefore`; returns their ids and highest changed_rev. */
+  purgeTombstones(board: string, deletedBefore: number): { ids: string[]; maxRev: number };
+  setGcRev(board: string, rev: number): void;
+  /** Drops tx rows older than `before`; returns how many. */
+  trimTx(board: string, before: number): number;
 }
 
 interface BoardSql {
@@ -65,6 +72,7 @@ interface BoardSql {
   updated_at: number;
   archived: number;
   gc_horizon_ms: number;
+  gc_rev: number;
 }
 interface ElementSql {
   json: string;
@@ -93,6 +101,7 @@ const boardRow = (r: BoardSql): BoardRow => ({
   updatedAt: r.updated_at,
   archived: r.archived !== 0,
   gcHorizonMs: r.gc_horizon_ms,
+  gcRev: r.gc_rev,
 });
 const storedElement = (r: ElementSql): StoredElement => ({
   element: JSON.parse(r.json) as CanonicalElement,
@@ -205,5 +214,22 @@ export class SqliteStore implements Store {
         JSON.stringify(t.summary ?? {}),
         JSON.stringify(t.ack ?? {}),
       );
+  }
+
+  purgeTombstones(board: string, deletedBefore: number): { ids: string[]; maxRev: number } {
+    const rows = this.db
+      .query(
+        "DELETE FROM elements WHERE board = ? AND deleted = 1 AND deleted_at < ? RETURNING id, changed_rev",
+      )
+      .all(board, deletedBefore) as { id: string; changed_rev: number }[];
+    return { ids: rows.map((r) => r.id).sort(), maxRev: Math.max(0, ...rows.map((r) => r.changed_rev)) };
+  }
+
+  setGcRev(board: string, rev: number): void {
+    this.db.query("UPDATE boards SET gc_rev = max(gc_rev, ?) WHERE id = ?").run(rev, board);
+  }
+
+  trimTx(board: string, before: number): number {
+    return this.db.query("DELETE FROM tx WHERE board = ? AND at < ?").run(board, before).changes;
   }
 }

@@ -84,3 +84,14 @@ test("a database from a newer engine is refused with a clear error and not modif
   expect(tables(check)).toEqual([]);
   check.close();
 });
+
+test("migration 2 adds the resume horizon to existing boards", () => {
+  const path = join(dir, "v1-to-v2.db");
+  const v1 = openDatabase(path, MIGRATIONS.slice(0, 1));
+  v1.query("INSERT INTO boards (id, epoch, created_at, updated_at, gc_horizon_ms) VALUES ('b', 'e1', 1, 1, 9)").run();
+  v1.close();
+  const db = openDatabase(path);
+  expect(userVersion(db)).toBe(SCHEMA_VERSION);
+  expect(db.query("SELECT gc_rev FROM boards WHERE id = 'b'").get()).toEqual({ gc_rev: 0 });
+  db.close();
+});
