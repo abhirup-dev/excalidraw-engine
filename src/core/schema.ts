@@ -6,7 +6,8 @@ import { dirname } from "node:path";
 
 /** Migration n (1-based) brings user_version from n-1 to n. Append only; never edit a shipped migration. */
 export const MIGRATIONS: readonly string[] = [
-  // 1: the canonical store.
+  // 1: the canonical store. threads and messages (comments, eng-2xt.4.5), clients and grants (Phase 3 roles) are
+  // reserved: created here, used by nothing yet (docs/ARCHITECTURE.md, "Persistence").
   `
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE boards (

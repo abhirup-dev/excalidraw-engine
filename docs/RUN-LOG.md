@@ -126,3 +126,50 @@ Next, in the orchestrator's order: 3.32-3.34 (before 3.8), then 3.26, 3.21, 3.22
 rest of the findings.
 
 Open blockers: none.
+
+## 2026-12-19 correction: what earlier entries overstated (eng-2xt.3.29)
+
+The Fable audit found that several earlier entries claim more than the evidence showed. Each claim is listed below with its status now.
+
+| Entry | What it claimed | What was missing | Status now |
+|---|---|---|---|
+| Phase 1 gate, eng-2xt.2.11 (v1 adapter) | v1 boards run on the store | REST answered before the commit. A background diff loop could overwrite v2 commits. Failed ops were dropped silently. Shorthand broke after a restart. | Fixed: 3.19, 3.20, 3.31, 3.30 |
+| Phase 1 gate (migration) | Board data migrates | `links.sqlite` (comments, share links) is deliberately not imported. Comments come in with 4.5. | As intended; see the correction above |
+| eng-2xt.2.8 (blob store) | Images live in blobs | Blob GC exists (`BlobStore.gc`) but nothing schedules it, and references aren't counted across snapshots | Open: 5.9 |
+| eng-2xt.1.8 (restore) | Restore works | No epoch rule: clients could resume across a restore | Fixed: 3.21 (restore rotates epochs) |
+| Import (2.x) | Imports verified | Verification compared counts only. The engine's first open used a separate lenient path. | Fixed: 3.25 (one atomic path; compares ids, types and geometry) |
+| eng-2xt.3.6 (outbox) | Epoch recovery | Tested only with fabricated epochs. A real epoch change (restore) was never exercised. | Real epochs exist since 3.21. An end-to-end check belongs in 3.11/3.12. |
+| eng-2xt.3.5, 3.7 (Session, binding) | Reference client works | Nothing in the product uses it yet. Tests use a fake editor. Ids needed a secure context (`crypto.randomUUID`). | Ids fixed in 3.32 (`getRandomValues`). The real consumer and real-Excalidraw e2e are 3.8. |
+
+Phase gates from here on name the evidence (command and result) for each claim, and list anything still open.
+
+
+## 2026-12-19 19:15 IST progress: Phase 2 audit findings, continued
+
+Landed on `abhirup/base-platform` since the 18:20 entry:
+
+| Item | What | Merge |
+|---|---|---|
+| eng-2xt.3.32 | The v2 client uses no secure-context APIs (the tailnet viewer is plain HTTP) | 254aa6a |
+| eng-2xt.3.33 | The binding reverts edits that were refused or could not be sent | 4cad261 |
+| eng-2xt.3.34 | The binding coalesces editor changes (100 ms) | 231c96b |
+| eng-2xt.3.26 | Hermetic tests: a preload and one engine-process helper | 5126133 |
+| eng-2xt.3.21 | Restore rotates epochs; a store-less backup over a store imports | 8f743bb |
+| eng-2xt.3.22 | The single-instance lock lives in the store dir; a reused pid is stale | 4bcdb1f |
+| eng-2xt.3.23 | File revisions; deltas name changed files; only hash-keyed file URLs are immutable | aeb2b89 |
+| eng-2xt.3.27 | `src/core` and `src/protocol` stand alone (import-boundary test) | 243d488 |
+| eng-2xt.3.24 | CLI reads open the store read-only and never migrate | 4d78f53 |
+| eng-2xt.3.25 | One atomic import path for legacy data; imports verify content | 28843ae |
+
+`bun run ci` was green at each merge (421 → 443 pass, 0 fail).
+- After 3.32, 3.26, 3.22, 3.23, 3.27 and 3.25, the service was restarted and the strict browser smoke passed over the tailnet address.
+- 3.23 applied migration 4 to the live store.
+- CI on the branch is green through 28843ae.
+
+Filed: eng-2xt.3.41 (the binding does not re-download a file id that points at new bytes).
+
+The Mac orchestrator was unreachable at 19:07 IST. The 3.25 note (the first open of a legacy board is now atomic, and a bad element blocks that board's import) will be resent.
+
+Next: 3.35-3.38, 4.15-4.18, 5.9, 3.17, 3.18, then 3.8.
+
+Open blockers: none.
