@@ -1,3 +1,4 @@
+import { fractionalIndex, byIndex } from "../src/protocol/order.ts";
 // excalidraw-binding (docs/PLATFORM-PROPOSAL.md section 3.1, B2-07): binds an Excalidraw editor, through its public
 // imperative API only, to a client session. Local editor changes become ops (one transaction per capture); an
 // element being drawn, dragged, resized or text-edited is deferred until the gesture ends, and remote changes to it
@@ -20,6 +21,7 @@ import type { Ack, BoardState, Delta, Nack, PendingTx, SessionOptions } from "./
 
 /** An element as the editor holds it (a complete upstream element, as canonical elements are). */
 export interface EditorElement {
+  readonly index?: unknown;
   readonly id: string;
   readonly type: string;
   readonly version: number;
@@ -163,13 +165,8 @@ function editorElement(el: CanonicalElement): EditorElement {
  * from array order, so the array must already be in board order.
  */
 export function orderedForRestore(elements: readonly EditorElement[]): EditorElement[] {
-  const indexed = (el: EditorElement) =>
-    !el.isDeleted && typeof el.index === "string" && /^[A-Za-z][A-Za-z0-9]+$/.test(el.index);
-  const sorted = elements.filter(indexed).sort((a, b) => {
-    const x = a.index as string;
-    const y = b.index as string;
-    return x < y ? -1 : x > y ? 1 : 0;
-  });
+  const indexed = (el: EditorElement) => !el.isDeleted && fractionalIndex(el.index) !== null;
+  const sorted = elements.filter(indexed).sort(byIndex);
   let cursor = 0;
   return elements.map((el) => (indexed(el) ? (sorted[cursor++] as EditorElement) : el));
 }

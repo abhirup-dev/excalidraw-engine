@@ -9,6 +9,8 @@
 // After ingest nothing in the store carries shorthand.
 import { syncInvalidIndices } from "@excalidraw/element";
 import { type CanonicalElement, isLinearType, newNonce, SERVER_FIELDS, SHORTHAND_FIELDS } from "../protocol/index.ts";
+import { byIndex, fractionalIndex as validIndex } from "../protocol/order.ts";
+import { same } from "./same.ts";
 import type { Op } from "./tx.ts";
 
 /** An element of the raw model: agent shorthand or a complete element. */
@@ -57,7 +59,6 @@ const fnv1a = (s: string): number => {
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const int = (v: unknown): v is number => Number.isSafeInteger(v);
 const str = (v: unknown): v is string => typeof v === "string";
-const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** A key strictly between `a` and `b` (either may be null for an open end), as the SDK would assign. */
 export function indexBetween(a: string | null, b: string | null): string {
@@ -145,8 +146,6 @@ const bindingTarget = (e: Readonly<Record<string, unknown>>, end: "start" | "end
   const id = (e[`${end}Binding`] as { elementId?: unknown } | null | undefined)?.elementId;
   return str(id) && id ? id : undefined;
 };
-
-const validIndex = (v: unknown): string | null => (str(v) && /^[A-Za-z][0-9A-Za-z]*$/.test(v) ? v : null);
 
 /** Changes to the raw model -> ops on canonical elements. Pure apart from the injected SDK step. */
 const hasLabelShorthand = (e: Raw | undefined): boolean => {
@@ -304,9 +303,7 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
   const ops: Op[] = [];
   const gone = [...removed].filter((id) => canonical.has(id));
   if (gone.length) ops.push({ op: "delete", ids: gone });
-  const writes = [...next.values()].sort(
-    (a, b) => Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? "")),
-  );
+  const writes = [...next.values()].sort(byIndex);
   for (const e of writes) {
     const old = canonical.get(e.id);
     if (!old || old.type !== e.type) {

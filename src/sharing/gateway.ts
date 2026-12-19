@@ -1,15 +1,15 @@
-import { loadConfig } from "../config";
-import { openStore } from "./store";
-import { publicOrigin } from "./public-origin";
-import { parseClientFrame, isLocalBoardId } from "../canvas/protocol";
-import { readReview } from "../../client/annotations/model";
 import { join } from "node:path";
+import { readReview } from "../../client/annotations/model";
+import { isLocalBoardId, parseClientFrame } from "../canvas/protocol";
+import { loadConfig } from "../config";
+import { MAX_OPS, MAX_REVIEW } from "../protocol/ops.ts";
+import { publicOrigin } from "./public-origin";
+import { openStore } from "./store";
+
 type Session = { board: string; token?: string; up?: WebSocket; timer?: ReturnType<typeof setTimeout> };
 type Options = { root?: string; sweepMs?: number; authMs?: number };
 const OPS = new Set(["create", "update", "remove", "label"]);
-const MAX_OPS = 2000,
-  MAX_REVIEW = 500000,
-  MAX_AUTH = 1024;
+const MAX_AUTH = 1024;
 function validOps(ops: unknown) {
   return (
     Array.isArray(ops) &&
@@ -160,8 +160,7 @@ export function gateway(
             state.up.send(data);
           } else {
             const { version, value } = JSON.parse(data);
-            if (typeof value !== "string" || value.length > MAX_REVIEW || !Number.isSafeInteger(version))
-              throw Error();
+            if (typeof value !== "string" || value.length > MAX_REVIEW || !Number.isSafeInteger(version)) throw Error();
             readReview(value);
             const ok = store.write(board, version, value);
             const reply = JSON.stringify({ review: store.read(board), conflict: !ok });
@@ -181,8 +180,7 @@ export function gateway(
   });
   // Links can be revoked (by share.ts, another process) or expire while a socket is idle.
   const sweep = setInterval(() => {
-    for (const ws of live)
-      if (!store.allowed(ws.data.board, ws.data.token!)) ws.close(4003, "Link expired or revoked");
+    for (const ws of live) if (!store.allowed(ws.data.board, ws.data.token!)) ws.close(4003, "Link expired or revoked");
   }, opts.sweepMs ?? 2000);
   sweep.unref();
   const stop = server.stop.bind(server);

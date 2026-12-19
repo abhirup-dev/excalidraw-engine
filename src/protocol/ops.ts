@@ -5,6 +5,7 @@ import { type CanonicalElement, type Clock, elementProblems, SERVER_FIELDS } fro
 
 /** Upper bound on ops per transaction. */
 export const MAX_OPS = 2000;
+export const MAX_REVIEW = 500_000;
 
 export type Op =
   /** A complete element. Fails with `exists` if the id is live. */

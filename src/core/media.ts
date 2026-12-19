@@ -163,3 +163,14 @@ export function portable(el: object) {
   const { agentFile: _file, ...customData } = item.customData!;
   return { ...el, customData };
 }
+
+/** fileId -> inline attachment, from the raw elements and the scene's `files` (fallback for detachMedia). */
+export function inlineFilesOf(raw: Iterable<object>, files?: object): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(files ?? {}) };
+  for (const el of raw) {
+    const m = el as Media;
+    const file = m.customData?.agentFile;
+    if (m.type === "image" && typeof m.fileId === "string" && file && typeof file === "object") out[m.fileId] = file;
+  }
+  return out;
+}

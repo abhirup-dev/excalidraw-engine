@@ -4,6 +4,11 @@
 // then ingest with the SDK step), images move into blobs, and everything for one board commits atomically.
 // The source files are only read; rollback is "keep using the old files" (docs/IMPORT.md).
 import { Board, type BoardState, type Snapshot } from "../board/store.ts";
+import { BlobError, type BlobStore } from "../core/blobs.ts";
+import { ingest, type PrepareFn, type Raw } from "../core/ingest.ts";
+import { detachMedia, inlineFilesOf, withoutAgentFile } from "../core/media.ts";
+import type { Store } from "../core/store.ts";
+import { type Actor, applyChunked, type Op } from "../core/tx.ts";
 import {
   type CanonicalElement,
   type DiagramBlock,
@@ -11,11 +16,7 @@ import {
   isBoardId,
   SHORTHAND_FIELDS,
 } from "../protocol/index.ts";
-import { BlobError, type BlobStore } from "../core/blobs.ts";
-import { ingest, type PrepareFn, type Raw } from "../core/ingest.ts";
-import { detachMedia, withoutAgentFile } from "../core/media.ts";
-import type { Store } from "../core/store.ts";
-import { type Actor, applyChunked, type Op } from "../core/tx.ts";
+import { byIndex } from "../protocol/order.ts";
 
 /** A board as the v1 engine saved it (`SavedBoard` from src/sidecar/save.ts, without depending on the sidecar). */
 export interface LegacyBoard extends BoardState {
@@ -52,20 +53,6 @@ const ACTOR: Actor = { kind: "import" };
 const CLIENT = "import";
 
 type Media = { type?: unknown; fileId?: unknown; customData?: { agentFile?: { id?: unknown } } };
-
-/** fileId -> inline attachment, from the raw elements and the scene's `files` (fallback for detachMedia). */
-function filesOf(raw: Iterable<object>, files?: object): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...(files ?? {}) };
-  for (const el of raw) {
-    const m = el as Media;
-    const file = m.customData?.agentFile;
-    if (m.type === "image" && typeof m.fileId === "string" && file && typeof file === "object") out[m.fileId] = file;
-  }
-  return out;
-}
-
-const byIndex = (a: CanonicalElement, b: CanonicalElement) =>
-  Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? ""));
 
 /** The canonical elements a fresh ingest of `board`'s raw elements creates (no tombstones), in z-order. */
 async function convertBoard(board: Board, prepare: PrepareFn, now: number): Promise<CanonicalElement[]> {
@@ -105,7 +92,7 @@ export async function convertRawElements(
   const elements = await convertBoard(scratch, prepare, opts.now ?? Date.now());
   const { blobs, board } = opts;
   if (!blobs || !board) return elements;
-  const files = filesOf(raw, opts.files);
+  const files = inlineFilesOf(raw, opts.files);
   return elements.map((e) => detachMedia(e, blobs, board, { files }));
 }
 
@@ -194,7 +181,7 @@ export async function importSavedBoard(
   for (const snap of saved.snapshots)
     snapshots.push({ snap, elements: await convertRawElements(snap.elements, prepare, { now: at }) });
 
-  const files = filesOf(saved.elements, saved.extras?.files);
+  const files = inlineFilesOf(saved.elements, saved.extras?.files);
   const random = `${board}-${crypto.randomUUID()}`;
   store.atomic(() => {
     if (!store.board(board)) store.createBoard(board, { now: at });
@@ -209,7 +196,7 @@ export async function importSavedBoard(
     if (nack) throw new Error(`Import of ${board} refused (${nack.code}): ${nack.message}`);
     const rev = store.board(board)?.rev ?? 0;
     for (const { snap, elements: content } of snapshots) {
-      const snapFiles = filesOf(snap.elements, saved.extras?.files);
+      const snapFiles = inlineFilesOf(snap.elements, saved.extras?.files);
       store.putSnapshot(board, {
         name: snap.name,
         rev,

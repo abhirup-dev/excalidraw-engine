@@ -1,3 +1,4 @@
+import { byIndex } from "../protocol/order.ts";
 // The v1 adapter: every board this sidecar owns, served over the v1 WebSocket and REST surface from the canonical
 // store (src/core). Each live board keeps a raw model (the v1 board model agents and mods edit, src/board/store.ts),
 // the canonical elements derived from it (what the mods see), its undo history, and the mod sockets subscribed to it.
@@ -19,6 +20,7 @@
 
 import type { BoardInfo, Boards } from "../board/http.ts";
 import { PaintCache } from "../board/paint-cache.ts";
+import { rawView, viewDependents } from "../board/shorthand.ts";
 import { cameraShot } from "../board/shot.ts";
 import {
   Board,
@@ -31,13 +33,12 @@ import {
 import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoard } from "../canvas/protocol.ts";
 import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
-import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { resumable } from "../core/gc.ts";
+import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { attachMedia, detachMedia, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyChunked, applyTx, type Op } from "../core/tx.ts";
-import { type Rejection, writeRejected } from "./save.ts";
 import { importSavedBoard } from "../legacy/convert.ts";
 import { logger } from "../log/log.mjs";
 import {
@@ -50,13 +51,13 @@ import {
   type NackCode as NackCodeV2,
   RETRYABLE_NACKS,
   type ServerMessage as ServerMessageV2,
-  SNAPSHOT_PART_ELEMENTS,
   type Since,
+  SNAPSHOT_PART_ELEMENTS,
   snapshotParts,
   tooManyOps,
 } from "../protocol/index.ts";
-import { rawView, viewDependents } from "../board/shorthand.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
+import { type Rejection, writeRejected } from "./save.ts";
 import type { RawElement } from "./seeds.ts";
 import { BoardUndo } from "./undo.ts";
 import { ENGINE, Writer } from "./writer.ts";
@@ -116,9 +117,6 @@ const rawSnapshot = (s: SnapshotRow, inline: (e: CanonicalElement) => BoardEleme
   elements: s.elements.map(inline),
   ...(s.blocks.length ? { blocks: s.blocks } : {}),
 });
-
-const byIndex = (a: CanonicalElement, b: CanonicalElement) =>
-  Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? ""));
 
 class Live {
   importError: string | undefined;
