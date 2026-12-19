@@ -282,3 +282,56 @@ test("restore without legacy comments cannot migrate newer destination reviews",
   expect(existsSync(target.linksDb)).toBe(false);
   expect(summary({ ...target, linksDb: result.previous.linksDb! }).review).toEqual(original);
 });
+
+for (const failure of ["migration", "import"])
+  test("failed " + failure + " preserves the complete live store and legacy state", async () => {
+    const { openDatabase } = await import("../src/core/schema.ts");
+    const { SqliteStore } = await import("../src/core/store.ts");
+    const { BlobStore } = await import("../src/core/blobs.ts");
+    const root = join(scratch, "fail-" + failure);
+    const target = { ...seed(root), storeDir: join(root, "store") };
+    const original = summary(target);
+    const db = openDatabase(join(target.storeDir, "boards.db"));
+    new SqliteStore(db).createBoard("original", { now: 1 });
+    const blobs = new BlobStore(db, join(target.storeDir, "blobs"));
+    const data = new Uint8Array([1, 2, 3]);
+    const { hash } = blobs.put(data, "image/png");
+    blobs.attach("original", "photo", hash);
+    db.close();
+    const source = { ...seed(root + "-incoming"), storeDir: join(root + "-incoming", "store") };
+    rmSync(source.linksDb);
+    if (failure === "migration") {
+      const newer = openDatabase(join(source.storeDir, "boards.db"));
+      newer.exec("PRAGMA user_version=9999");
+      newer.close();
+    } else writeFileSync(join(source.boardsDir, "invalid.excalidraw"), "{");
+    const file = root + ".tar.gz";
+    backup(file, source);
+    await expect(restore(file, target)).rejects.toThrow();
+    expect(summary(target)).toEqual(original);
+    const back = openDatabase(join(target.storeDir, "boards.db"));
+    try {
+      expect(new SqliteStore(back).board("original")).not.toBeNull();
+      expect([...new BlobStore(back, join(target.storeDir, "blobs")).get(hash)!]).toEqual([...data]);
+    } finally {
+      back.close();
+    }
+  });
+
+test("a late swap collision rolls back boards and reviews without overwriting the saved store", async () => {
+  const root = join(scratch, "collision");
+  const target = { ...seed(root), storeDir: join(root, "store") };
+  const before = summary(target);
+  mkdirSync(target.storeDir);
+  const now = new Date("2026-12-19T12:00:00Z");
+  const saved = target.storeDir + ".pre-restore-2026-12-19T12-00-00-000Z";
+  writeFileSync(saved, "keep");
+  const incoming = seed(root + "-source");
+  rmSync(incoming.linksDb);
+  rmSync(join(incoming.boardsDir, "with-snapshot.excalidraw"));
+  const file = root + ".tar.gz";
+  backup(file, incoming);
+  await expect(restore(file, target, now)).rejects.toThrow(/already exists/);
+  expect(summary(target)).toEqual(before);
+  expect(readFileSync(saved, "utf8")).toBe("keep");
+});

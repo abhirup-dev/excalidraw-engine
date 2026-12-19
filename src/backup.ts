@@ -199,18 +199,13 @@ function rotateEpochs(storeDir: string): string[] {
 export async function restore(file: string, paths: Paths, now = new Date()): Promise<RestoreResult> {
   const release = paths.storeDir ? guardStore(lockPath(paths.storeDir)) : undefined;
   try {
-    return await restoreOwned(file, paths, now, release);
+    return await restoreOwned(file, paths, now);
   } finally {
     release?.();
   }
 }
 
-async function restoreOwned(
-  file: string,
-  paths: Paths,
-  now: Date,
-  guard?: ReturnType<typeof guardStore>,
-): Promise<RestoreResult> {
+async function restoreOwned(file: string, paths: Paths, now: Date): Promise<RestoreResult> {
   const owner = paths.storeDir ? liveLockOwner(lockPath(paths.storeDir)) : null;
   if (owner)
     throw new Error(
@@ -219,48 +214,67 @@ async function restoreOwned(
   const { dir, manifest } = readBackup(file);
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   const previous: { boardsDir?: string; linksDb?: string; storeDir?: string } = {};
+  const undo: Array<() => void> = [];
   try {
-    if (existsSync(paths.boardsDir)) {
-      previous.boardsDir = `${paths.boardsDir}.pre-restore-${stamp}`;
-      renameSync(paths.boardsDir, previous.boardsDir);
-    }
-    mkdirSync(dirname(paths.boardsDir), { recursive: true });
-    // Store-only archives omit the empty legacy directory.
-    if (!manifest.boards.length) mkdirSync(join(dir, "boards"), { recursive: true });
-    cpSync(join(dir, "boards"), paths.boardsDir, { recursive: true });
-    // Absence is part of the backup. A newer review database would otherwise
-    // be imported lazily into the restored board on first open.
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-      const path = paths.linksDb + suffix;
-      if (!existsSync(path)) continue;
-      const saved = paths.linksDb + ".pre-restore-" + stamp;
-      if (existsSync(saved + suffix)) throw new Error("Previous restore already exists: " + saved + suffix);
-      renameSync(path, saved + suffix);
-      if (!suffix) previous.linksDb = saved;
-    }
-    if (manifest.linksDb) {
-      mkdirSync(dirname(paths.linksDb), { recursive: true, mode: 0o700 });
-      cpSync(join(dir, "links.sqlite"), paths.linksDb);
-    }
+    // Prepare the complete replacement in the extracted archive. The live
+    // store stays guarded and untouched through migration and async import.
+    const boards = join(dir, "boards"),
+      store = join(dir, "store");
+    if (!manifest.boards.length) mkdirSync(boards, { recursive: true });
+    const replaceStore = paths.storeDir && (manifest.store || existsSync(paths.storeDir));
     let rotated: string[] = [];
     let imported: ImportReport | undefined;
-    if (paths.storeDir && (manifest.store || existsSync(paths.storeDir))) {
-      if (existsSync(paths.storeDir)) {
-        previous.storeDir = `${paths.storeDir}.pre-restore-${stamp}`;
-        renameSync(paths.storeDir, previous.storeDir);
-      }
-      mkdirSync(dirname(paths.storeDir), { recursive: true });
+    if (replaceStore) {
       if (manifest.store) {
-        cpSync(join(dir, "store"), paths.storeDir, { recursive: true });
-        if (existsSync(join(paths.storeDir, "boards.db"))) rotated = rotateEpochs(paths.storeDir);
+        if (!existsSync(join(store, "boards.db"))) throw Error("Missing backup database");
+        rotated = rotateEpochs(store);
       } else {
         const { runImport } = await import("./legacy-import.ts");
-        const args = { from: paths.boardsDir, store: paths.storeDir, replace: false, dryRun: false, json: false };
-        imported = await runImport(args, { storeDir: paths.storeDir, boardsDir: paths.boardsDir }, undefined, guard);
-        if (!imported.ok) throw new Error(`Restored the boards, but importing them into the store failed (see report)`);
+        const args = { from: boards, store, replace: false, dryRun: false, json: false };
+        imported = await runImport(args, { storeDir: store, boardsDir: boards });
+        if (!imported.ok) throw Error("Importing restored boards failed. Original state retained.");
       }
     }
+    function swap(path: string, source?: string, saved = path + ".pre-restore-" + stamp) {
+      const existed = existsSync(path);
+      if (existed) {
+        if (existsSync(saved)) throw Error("Previous restore already exists: " + saved);
+        renameSync(path, saved);
+        undo.push(() => renameSync(saved, path));
+      }
+      if (source) {
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        undo.push(() => rmSync(path, { recursive: true, force: true }));
+        cpSync(source, path, { recursive: true });
+      }
+      return existed ? saved : undefined;
+    }
+    const priorBoards = swap(paths.boardsDir, boards);
+    if (priorBoards) previous.boardsDir = priorBoards;
+    // An absent review source must also replace the destination's WAL family.
+    const priorLinks = swap(paths.linksDb, manifest.linksDb ? join(dir, "links.sqlite") : undefined);
+    if (priorLinks) previous.linksDb = priorLinks;
+    for (const suffix of ["-wal", "-shm", "-journal"])
+      swap(paths.linksDb + suffix, undefined, paths.linksDb + ".pre-restore-" + stamp + suffix);
+    if (paths.storeDir && replaceStore) {
+      const priorStore = swap(paths.storeDir, store);
+      if (priorStore) previous.storeDir = priorStore;
+    }
     return { manifest, previous, rotated, ...(imported ? { imported } : {}) };
+  } catch (error) {
+    const failures: unknown[] = [];
+    for (const revert of undo.reverse())
+      try {
+        revert();
+      } catch (e) {
+        failures.push(e);
+      }
+    if (failures.length)
+      throw new AggregateError(
+        [error, ...failures],
+        "Restore failed and rollback was incomplete. Check pre-restore paths.",
+      );
+    throw error;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
