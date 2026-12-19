@@ -5,6 +5,7 @@
 import { Database } from "bun:sqlite";
 import {
   closeSync,
+  existsSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -37,6 +38,7 @@ export class LockHeld extends Error {
   }
 }
 
+export const restoreJournal = (store: string) => resolve(store) + ".restore-pending.json";
 export const lockPath = (storeDir: string): string => join(storeDir, ".engine.lock");
 
 function alive(pid: number): boolean {
@@ -112,6 +114,13 @@ export function guardStore(path: string) {
   const guard = new Database(store + ".ownership.sqlite");
   try {
     guard.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+    const journal = restoreJournal(store);
+    if (existsSync(journal))
+      throw Error(
+        "Interrupted restore. Keep the engine stopped. Inspect " +
+          journal +
+          " and recover the pre-restore paths per docs/IMPORT.md before removing the journal.",
+      );
   } catch (error) {
     guard.close();
     if ((error as { code?: string }).code === "SQLITE_BUSY") {

@@ -435,3 +435,39 @@ test("overlapping restore destinations are rejected before moving original state
     expect(existsSync(paths.linksDb)).toBe(true);
   }
 });
+
+test("SIGKILL between swaps prevents a fresh engine opening mixed state", async () => {
+  const { engineEnv } = await import("./support/engine-process.ts");
+  const archive = join(scratch, "interrupt.tar.gz");
+  backup(archive, seed(join(scratch, "interrupt-src")));
+  const root = join(scratch, "interrupt-target");
+  const paths = { ...seed(root), storeDir: join(root, "store") };
+  const env = engineEnv(root, { AGENT_BOARDS_LINKS_DB: paths.linksDb });
+  const killed = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `
+   import fs from "node:fs";
+   import {mock} from "bun:test";
+   const original={...fs};
+   const paths=JSON.parse(process.argv[2]);
+   mock.module("node:fs",()=>({...original,renameSync(a,b){
+     original.renameSync(a,b);
+     if(a===paths.boardsDir) process.kill(process.pid,"SIGKILL");
+   }}));
+   const {restore}=await import("./src/backup.ts");
+   await restore(process.argv[1],paths);
+ `,
+      archive,
+      JSON.stringify(paths),
+    ],
+    { env },
+  );
+  expect(killed.signalCode, killed.stderr.toString()).toBe("SIGKILL");
+  expect(existsSync(paths.boardsDir)).toBe(false);
+  const restart = Bun.spawnSync([process.execPath, "src/sidecar/main.ts"], { env, timeout: 3000 });
+  expect(restart.stderr.toString() + restart.stdout.toString()).toMatch(/Interrupted restore.*pre-restore/i);
+  expect(existsSync(join(paths.storeDir, "boards.db"))).toBe(false);
+  expect(() => acquireLock(lockPath(paths.storeDir), 0)).toThrow(/Interrupted restore/);
+}, 10000);
