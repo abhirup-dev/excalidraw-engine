@@ -16,6 +16,8 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   backup F    Write boards, snapshots, images and comments to F (.tar.gz); safe while the engine runs
   export B [F]  Write board B from the SQLite store (store_dir) as a .excalidraw file to F, or stdout with no F
               (--board B export [--out F] still exports the live engine's board)
+  import --from DIR [--board B] [--replace] [--dry-run] [--store DIR] [--json]
+              Import v1 .excalidraw boards from DIR into the SQLite store (DIR is only read; see docs/IMPORT.md)
   restore F   Replace this machine's board state with backup F (engine stopped; old state kept aside)
   daemon run  Run the board engine in the foreground (one per state dir; a second start exits)
   daemon install|start|stop|restart|status   Manage the supervised engine (systemd user service / launchd)
@@ -186,6 +188,20 @@ async function main() {
       for (const p of Object.values(r.previous)) console.log(`Previous state kept at ${p}`);
     }
     return 0;
+  }
+  if (cmd === "import") {
+    // Only an explicit --board narrows the import (not EXCALIDRAW_BOARD or a Herdr terminal id).
+    const flagged = process.argv.slice(2).some((a) => a === "--board" || a.startsWith("--board="));
+    const { formatReport, parseImportArgs, runImport } = await import("../src/legacy-import.ts");
+    const args = parseImportArgs(argv.slice(1), flagged ? board : undefined);
+    const config = loadConfig();
+    try {
+      const report = await runImport(args, config);
+      console.log(args.json ? JSON.stringify(report, null, 2) : formatReport(report, config.linksDb));
+      return report.ok ? 0 : 1;
+    } finally {
+      (await import("../src/board/render.ts")).renderPool().close();
+    }
   }
   // `export <board> [file]` reads the store; `--board B export [--out f]` (flags only) asks the running engine.
   if (cmd === "export" && argv[1] !== undefined && !argv[1].startsWith("-")) {

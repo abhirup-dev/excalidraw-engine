@@ -44,6 +44,12 @@ function readOwner(path: string): LockOwner | null {
   }
 }
 
+/** The owner of the lock at `path` when it is held by a live process, else null (no lock, stale or unreadable). */
+export function liveLockOwner(path: string): LockOwner | null {
+  const owner = readOwner(path);
+  return owner && alive(owner.pid) ? owner : null;
+}
+
 /** Takes the lock or throws LockHeld. Returns a release function (idempotent, only removes our own lock). */
 export function acquireLock(path: string, port: number): () => void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
