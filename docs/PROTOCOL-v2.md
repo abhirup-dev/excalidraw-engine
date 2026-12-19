@@ -97,7 +97,11 @@ an echo.
 
 - Same epoch, and `rev` at or after the board's garbage-collection horizon: one resume `delta` with every element,
   tombstone and block whose `changedRev > rev` (possibly empty, `from = rev`, `rev` = current).
-- Otherwise (new epoch, too old, or `rev` ahead of the board): a full `snapshot`.
+- Otherwise (new epoch, before the horizon, or `rev` ahead of the board), or when more than one snapshot part (500)
+  of elements changed: a full `snapshot`.
+
+Either way the session is subscribed from that point; live deltas continue from the delta's or snapshot's `rev`.
+Deleted blocks arrive as `{id, block: null}`. The client applies the resume delta before resending its outbox.
 
 ## Errors
 
