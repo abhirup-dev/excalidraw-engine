@@ -1,0 +1,2 @@
+[test]
+pathIgnorePatterns = ["experiments/**", "node_modules/**", "mobile/node_modules/**"]

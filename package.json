@@ -5,6 +5,7 @@
   "type": "module",
   "files": [
     "src",
+    "client",
     "cli",
     "skills"
   ],
@@ -13,6 +14,7 @@
   },
   "exports": {
     "./package.json": "./package.json",
+    "./client/*": "./client/*",
     "./*": "./src/*"
   },
   "scripts": {

@@ -146,7 +146,13 @@ async function eventually(check: () => unknown | Promise<unknown>) {
   await check();
 }
 
-const script = await Bun.file(new URL("../src/excalidrawz/sync.js", import.meta.url)).text();
+const bundle = await Bun.build({
+  entrypoints: [new URL("../src/excalidrawz/sync.js", import.meta.url).pathname],
+  target: "browser",
+  format: "iife",
+});
+if (!bundle.success) throw new AggregateError(bundle.logs);
+const script = await bundle.outputs[0]!.text();
 
 type EditorConfig = { url: string; board: string; allowedBoards: string[]; badge: boolean };
 type Storage = {

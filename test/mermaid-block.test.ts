@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { prepareEditorScene } from "../src/board/editor-scene.ts";
 import { compileMermaidBlock } from "../src/board/mermaid-block.ts";
 import { withPaints } from "../src/board/paints.ts";
-import { prepare } from "../src/board/render.ts";
+import { prepare, render } from "../src/board/render.ts";
 import { sceneFile } from "../src/board/scene-file.ts";
 import { isCanvasElement, type LinearElement } from "../src/canvas/types.ts";
 
@@ -67,12 +67,61 @@ describe("Mermaid blocks", () => {
     }
     expect(live.some((e) => e.type === "text" && e.text === "Cache 60")).toBe(true);
   });
+});
 
-  test("reports invalid syntax, circular flows, uneditable output and oversized source", async () => {
+describe("Mermaid charts", () => {
+  test("keeps native pie slices closed, including a full circle", async () => {
+    for (const count of [1, 2]) {
+      const source = `pie showData\n title Traffic\n "API" : 42${count === 2 ? '\n "DB" : 58' : ""}`;
+      const elements = await compileMermaidBlock(source, "chart");
+      const live = withPaints(await prepareCanvas(elements));
+      const exported = await render(elements, { format: "svg" });
+      expect(exported.height).toBeGreaterThan(240);
+      const slices = live.filter((e): e is LinearElement => e.type === "line");
+      expect(slices).toHaveLength(count);
+      for (const slice of slices) {
+        expect(slice.points[0]).toEqual(slice.points.at(-1));
+        expect(slice.paints?.map((p) => p.kind)).toContain("fill");
+      }
+      expect(live.filter((e) => e.type === "text").map((e) => e.text)).toEqual(
+        expect.arrayContaining(["Traffic", "API [42]", count === 1 ? "100%" : "42%"]),
+      );
+      expect((await prepareEditorScene(elements)).filter((e) => "polygon" in e && e.polygon)).toHaveLength(count);
+    }
+  });
+
+  test("keeps mindmap branch shapes and labels together with separate curves", async () => {
+    const elements = await compileMermaidBlock(
+      "mindmap\n  root((Start))\n    a[First]\n      Leaf\n    b{{Last}}",
+      "tree",
+    );
+    const live = await prepareCanvas(elements);
+    const node = live.find((e) => e.id === "tree:anchor:mindmap:a");
+    expect(node?.type).toBe("rectangle");
+    expect(live.find((e) => e.type === "text" && e.text === "First")?.groupIds).toEqual(node?.groupIds);
+    expect(live.find((e) => e.id === "tree:anchor:mindmap:root")?.type).toBe("ellipse");
+    expect(live.filter((e) => e.type === "line")).toHaveLength(4);
+    expect(elements.filter((e) => e.polygon)).toHaveLength(1);
+  });
+
+  test("keeps XY bars, series, points and rotated axis title editable", async () => {
+    const source =
+      'xychart-beta\n title "Usage"\n x-axis [Mon, Tue, Wed]\n y-axis "Users" 0 --> 100\n bar [10, 20, 30]\n line [40, 60, 50]';
+    const live = await prepareCanvas(await compileMermaidBlock(source, "stats"));
+    const bars = live.filter((e) => e.type === "rectangle");
+    expect(bars).toHaveLength(3);
+    expect(bars[2]?.height).toBeCloseTo(3 * (bars[0]?.height ?? 0), 1);
+    expect(live.filter((e) => e.type === "ellipse")).toHaveLength(3);
+    expect(live.filter((e) => e.type === "line" && e.points.length === 3)).toHaveLength(1);
+    expect(live.find((e) => e.type === "text" && e.text === "Users")?.angle).toBeCloseTo(-Math.PI / 2);
+    expect(live.every((e) => e.x >= 0 && e.y >= 0)).toBe(true);
+  });
+
+  test("reports invalid syntax, circular flows, zero totals and oversized source", async () => {
     await expect(compileMermaidBlock("sequenceDiagram\nA ! B: nope", "bad")).rejects.toThrow("Parse error");
     await expect(compileMermaidBlock("sankey-beta\nA,B,3\nB,A,2", "bad")).rejects.toThrow("circular");
     await expect(compileMermaidBlock("sankey-beta\nA,B,-2", "bad")).rejects.toThrow("non-negative");
-    await expect(compileMermaidBlock('pie\n"A" : 42', "pie")).rejects.toThrow("did not produce editable");
+    await expect(compileMermaidBlock('pie\n"A" : 0', "pie")).rejects.toThrow("positive total");
     await expect(compileMermaidBlock("A".repeat(25_001), "large")).rejects.toThrow("exceeds");
   });
 });

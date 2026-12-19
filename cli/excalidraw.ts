@@ -8,6 +8,7 @@ import { logDir } from "../src/log/log.mjs";
 
 const usage = `excalidraw canvas <command> --board <name> [options]
   open        Open this board in Agent Boards on macOS
+  share       Create a 7-day mobile edit link, or revoke all links with --revoke
   status      Show board and viewer counts
   list        List live and saved boards
   help        List shared drawing commands
@@ -21,7 +22,8 @@ export function target(args: string[], env = process.env) {
   if (at >= 0) {
     const [flag, value] = argv.splice(at, argv[at] === "--board" ? 2 : 1);
     board = flag === "--board" ? value : flag?.slice(8);
-    if (!board || argv.some((a) => a === "--board" || a.startsWith("--board="))) throw Error("Supply one --board name");
+    if (!board || argv.some((a) => a === "--board" || a.startsWith("--board=")))
+      throw Error("Supply one --board name");
   }
   if (board && !isLocalBoardId(board))
     throw Error(
@@ -48,7 +50,8 @@ export function launchFile(home: string, port: number, board: string) {
   try {
     writeFileSync(path, content, { flag: "wx", mode: 0o600 });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(path, "utf8") !== content) throw error;
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(path, "utf8") !== content)
+      throw error;
   }
   return path;
 }
@@ -56,7 +59,9 @@ export function launchFile(home: string, port: number, board: string) {
 async function ensure(port: number) {
   const base = "http://127.0.0.1:" + port;
   async function ready() {
-    const r = await fetch(base + "/health", { signal: AbortSignal.timeout(2000), redirect: "error" }).catch(() => null);
+    const r = await fetch(base + "/health", { signal: AbortSignal.timeout(2000), redirect: "error" }).catch(
+      () => null,
+    );
     if (!r) return false;
     if (((await r.json()) as { service?: string }).service !== "herdr-draw-sidecar")
       throw Error("A different service is using port " + port);
@@ -98,6 +103,13 @@ async function main() {
     return run(["help", ...argv.slice(1)], { url: "" });
   }
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
+  if (cmd === "share" && board) {
+    if (port !== SIDECAR_PORT || argv.length > 2 || (argv[1] && argv[1] !== "--revoke"))
+      throw Error("Use canvas share --board NAME [--revoke] on the default engine");
+    const { shareBoard } = await import("../src/sharing/share.ts");
+    console.log(await shareBoard(board, argv[1] === "--revoke"));
+    return 0;
+  }
   const base = await ensure(port);
   if (cmd === "list") {
     console.log(await (await fetch(base + "/boards")).text());

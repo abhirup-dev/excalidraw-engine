@@ -13,9 +13,13 @@ Use the installed `excalidraw` CLI. Choose a short unique board name per task, o
 
 For a file to share, use `excalidraw canvas export --board architecture --out architecture.excalidraw`. Files in the private links directory only open a session. Never edit or distribute those empty launch references.
 
+## Phone and tablet links
+
+When the user requests a mobile edit link, use `excalidraw canvas share --board NAME` on the default engine. Verify the gateway is deployed on the tailnet before claiming the link works. Provide the complete URL including its fragment directly to the user. Anyone with the link and network access can edit this board for seven days. Keep it out of logs and public messages. Use `excalidraw canvas share --board NAME --revoke` only when the user requests revocation of all links for that board. Mobile comments are separate from drawing exports and local Mac comments.
+
 ## Native diagrams and media
 
-Both viewers use `@abhirup-dev/excalidraw-engine`. Use `excalidraw canvas block put traffic traffic.mmd --board NAME` for **editable** Sankey, Gantt, sequence and state diagrams. Never substitute a screenshot of a diagram. Verify that the exported Sankey uses closed polygon lines, rectangles and text, with no image layer.
+Both viewers use `@abhirup-dev/excalidraw-engine`. Use `excalidraw canvas block put traffic traffic.mmd --board NAME` for **editable** Sankey, Gantt, sequence, state, pie, mindmap and xychart-beta diagrams. Never substitute a screenshot of a diagram. Verify that the exported Sankey uses closed polygon lines, rectangles and text, with no image layer.
 
 For a real raster asset use `excalidraw canvas image photo.png --id photo --size 320,180 --at 100,120 --board NAME`. PNG, JPEG, WebP and GIF bytes travel with the board. An opaque background stays opaque. Use transparent assets for dark mode. Herdr displays a local cached copy and doesn't reproduce image cropping or rotation.
 
