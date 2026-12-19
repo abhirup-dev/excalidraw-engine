@@ -111,11 +111,15 @@ test("a batch over MAX_OPS commits atomically in chunks", async () => {
 });
 
 test("one invalid op rejects the whole batch: nothing commits and the caller gets the error", async () => {
-  const boards = new Registry((raw) => prepareElements(raw));
+  let invalidReachedSdk = false;
+  const boards = new Registry((raw) => {
+    if (raw.some((e) => e.id === "broken")) invalidReachedSdk = true;
+    return prepareElements(raw);
+  });
   await boards.write("one-bad", (b) => b.create({ id: "keep", ...rect }), me);
   const live = boards.get("one-bad");
   const rev = live.canon.board("one-bad")?.rev;
-  // Element "keep" already exists in the store: a second raw element that derives to a create of a live id fails.
+  // Non-finite coordinates must fail before invoking SDK layout.
   await expect(
     boards.write(
       "one-bad",
@@ -126,7 +130,7 @@ test("one invalid op rejects the whole batch: nothing commits and the caller get
       },
       me,
     ),
-  ).rejects.toThrow();
+  ).rejects.toThrow("broken.x must be finite");
   expect(live.canon.board("one-bad")?.rev).toBe(rev);
   expect(live.canon.element("one-bad", "fine")).toBeNull();
   expect(
@@ -135,6 +139,9 @@ test("one invalid op rejects the whole batch: nothing commits and the caller get
       .list()
       .map((e) => e.id),
   ).toEqual(["keep"]);
+  await boards.write("one-bad", (b) => b.update("keep", { x: 42 }), me);
+  expect(live.canon.element("one-bad", "keep")?.element.x).toBe(42);
+  expect(invalidReachedSdk).toBe(false);
 });
 
 test("v1 model edits outside a write are refused", () => {

@@ -750,6 +750,17 @@ class Live {
       this.seenSnapshots.get(name) === snap ? [] : [name],
     );
     if (!changed.length && !removed.length && !putBlocks.length && !dropBlocks.length && !saveSnapshots.length) return;
+    // The layout SDK may iterate on coordinates. Reject non-finite values
+    // before conversion so a malformed edit cannot monopolize the board queue.
+    for (const id of changed) {
+      const el = raw.get(id);
+      if (!el) continue;
+      for (const field of ["x", "y", "width", "height", "angle"]) {
+        const value = el[field];
+        if (typeof value === "number" && !Number.isFinite(value))
+          throw new BoardError(`Invalid geometry: ${id}.${field} must be finite`, 400);
+      }
+    }
     const { ops, prepared } =
       changed.length || removed.length
         ? await ingest(
