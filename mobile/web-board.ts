@@ -1,3 +1,4 @@
+import {version} from "../package.json";
 import { restoreElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from "../client/excalidraw-binding";
@@ -107,7 +108,7 @@ export function connectBoard(
     session = new Session({
       url,
       board,
-      client: { id, kind: "web" },
+      client: { id, kind: "web", version: process.env.AGENT_BOARDS_RELEASE_VERSION || version },
       caps: ["presence"],
       outbox: box,
       ...binding.handlers,

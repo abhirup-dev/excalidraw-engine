@@ -100,7 +100,7 @@ export function startEngine(host: Host = {}) {
     });
   }
   // Protocol v2 sessions on /v2 (docs/PROTOCOL-v2.md); `instance` changes on every start.
-  const v2 = new V2Server(boards, { version: BUILD.version, instance: crypto.randomUUID() }, log);
+  const v2 = new V2Server(boards, { version: BUILD.version, instance: boards.instance }, log);
   const socketIds = new WeakMap<Socket, number>();
   let nextSocket = 1;
   /** A short id per websocket, so one mod's frames can be followed in the log. */

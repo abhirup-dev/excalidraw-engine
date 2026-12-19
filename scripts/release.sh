@@ -9,7 +9,7 @@ out=$(cd "$2" && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/mobile"
-(cd mobile && BOARDS_BUILD_DIR="$stage/mobile/dist" bun run build)
+(cd mobile && AGENT_BOARDS_RELEASE_VERSION="${tag#v}" BOARDS_BUILD_DIR="$stage/mobile/dist" bun run build)
 cp -R src client cli skills package.json bun.lock .bun-version "$stage/"
 cp mobile/{package.json,bun.lock} "$stage/mobile/"
 git rev-parse --short HEAD > "$stage/REVISION"

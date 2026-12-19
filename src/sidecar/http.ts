@@ -1,3 +1,5 @@
+import { SCHEMA_VERSION } from "../core/schema.ts";
+import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../protocol/v2.ts";
 import { agentApi } from "./agent-api.ts";
 import { Registry } from "./boards.ts";
 import { BoardError } from "../board/store.ts";
@@ -86,7 +88,19 @@ export function sidecarFetch(
     }
 
     if (req.method === "GET" && boards instanceof Registry) {
-      if (pathname === "/v2/health") return handle(boards, new Request(new URL("/health", req.url).href));
+      if (pathname === "/v2/health")
+        return Response.json({
+          service: "herdr-draw-sidecar",
+          status: "healthy",
+          ...BUILD,
+          engine: BUILD,
+          protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+          schema: SCHEMA_VERSION,
+          instance: boards.instance,
+          pid: process.pid,
+          uptime: process.uptime(),
+          importFailures: boards.importFailures(),
+        });
       if (pathname === "/v2/status") return Response.json({ ...BUILD, boards: boards.status() });
       if (pathname === "/v2/metrics")
         return new Response(boards.prometheus(), {

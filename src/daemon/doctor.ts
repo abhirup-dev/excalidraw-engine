@@ -1,3 +1,8 @@
+import { Database } from "bun:sqlite";
+import { statfsSync } from "node:fs";
+import { boardOrigin, tailnet } from "../sidecar/tailnet.ts";
+import { SCHEMA_VERSION } from "../core/schema.ts";
+import { PROTOCOL_VERSION } from "../protocol/v2.ts";
 // `excalidraw doctor`: is this host's board engine installed, supervised, unique, the expected version, and the
 // owner of its port? `diagnose` is pure (tested with faked inputs); `gather` reads the real machine.
 import { spawnSync } from "node:child_process";
@@ -9,6 +14,8 @@ import { BUILD } from "../version.ts";
 import { SERVICE, unitPath } from "./service.ts";
 
 export interface DoctorInputs {
+  readonly publicListener?: { origin: string; instance: string | null };
+  readonly storage?: { integrity: string; free: number; clients: { id: string; kind: string; version: string }[] };
   readonly platform: NodeJS.Platform;
   readonly port: number;
   readonly cli: { readonly version: string; readonly git: string };
@@ -21,6 +28,9 @@ export interface DoctorInputs {
   readonly lock: { readonly pid: number; readonly alive: boolean } | null;
   /** GET /health on 127.0.0.1:<port>, or null if nothing answered. */
   readonly health: {
+    readonly instance?: string;
+    readonly protocol?: { min: number; max: number };
+    readonly schema?: number;
     readonly importFailures?: { board: string; reason: string }[];
     readonly service?: string;
     readonly version?: string;
@@ -103,6 +113,38 @@ export function diagnose(i: DoctorInputs): Check[] {
       ok: i.lock.alive && (!healthy || i.lock.pid === i.health?.pid),
       detail: `lock held by pid ${i.lock.pid}${i.lock.alive ? "" : " (dead; the next start takes it over)"}`,
     });
+  if (i.publicListener) {
+    const { origin, instance } = i.publicListener;
+    const ok = !!instance && instance === i.health?.instance;
+    checks.push({
+      name: "shared listener",
+      ok,
+      detail:
+        origin + (ok ? " reaches the local instance" : instance ? " answers as another instance" : " is unreachable"),
+    });
+  }
+  if (i.storage) {
+    const { integrity, free, clients } = i.storage;
+    checks.push({ name: "database integrity", ok: integrity === "ok", detail: integrity });
+    checks.push({ name: "disk space", ok: free > 0, detail: Math.floor(free / 1048576) + " MiB available" });
+    const protocol = i.health?.protocol;
+    checks.push({
+      name: "protocol and schema",
+      ok:
+        !!protocol &&
+        protocol.min <= PROTOCOL_VERSION &&
+        protocol.max >= PROTOCOL_VERSION &&
+        i.health?.schema === SCHEMA_VERSION,
+      detail: "protocol " + (protocol?.max ?? "unknown") + ", schema " + (i.health?.schema ?? "unknown"),
+    });
+    for (const c of clients)
+      checks.push({
+        name: "client version",
+        ok: c.version === i.health?.version,
+        info: !c.version,
+        detail: c.kind + " " + c.id + ": " + (c.version || "unreported"),
+      });
+  }
   checks.push({ name: "herdr package", ok: true, info: true, detail: i.herdr ?? "not installed" });
   return checks;
 }
@@ -155,6 +197,26 @@ function listeners(port: number): { pid: number; name: string }[] {
   return found;
 }
 
+export function inspectStorage(dir: string): NonNullable<DoctorInputs["storage"]> {
+  const storage: NonNullable<DoctorInputs["storage"]> = { integrity: "unknown", free: 0, clients: [] };
+  try {
+    const disk = statfsSync(dir);
+    storage.free = disk.bavail * disk.bsize;
+    const db = new Database(join(dir, "boards.db"), { readonly: true });
+    try {
+      storage.integrity = (db.query("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check;
+      storage.clients = db
+        .query("SELECT id,kind,version FROM clients ORDER BY last_seen DESC")
+        .all() as typeof storage.clients;
+    } finally {
+      db.close();
+    }
+  } catch (e) {
+    storage.integrity = String(e);
+  }
+  return storage;
+}
+
 export async function gather(): Promise<DoctorInputs> {
   const config = loadConfig();
   const platform = process.platform;
@@ -171,12 +233,26 @@ export async function gather(): Promise<DoctorInputs> {
   let lock: DoctorInputs["lock"] = null;
   const held = readLock(lockPath(config.storeDir));
   if (held) lock = { pid: held.owner.pid, alive: held.live };
-  const health = await fetch(`http://127.0.0.1:${config.port}/health`, { signal: AbortSignal.timeout(2000) })
+  const health = await fetch(`http://127.0.0.1:${config.port}/v2/health`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(2000),
+  })
     .then((r) => (r.ok ? (r.json() as Promise<NonNullable<DoctorInputs["health"]>>) : { service: `HTTP ${r.status}` }))
     .catch(() => null);
+  const net = config.listen.includes("tailscale") ? tailnet() : null;
+  const origin = boardOrigin(config.port, config.publicOrigin, net);
+  const shared = config.publicOrigin || config.listen.includes("tailscale");
+  const instance =
+    shared && (net || config.publicOrigin)
+      ? await fetch(origin + "/v2/health", { redirect: "error", signal: AbortSignal.timeout(2500) })
+          .then(async (r) => (r.ok ? (((await r.json()) as { instance?: string }).instance ?? null) : null))
+          .catch(() => null)
+      : null;
   const herdrBin = Bun.which("herdr-draw");
   return {
     platform,
+    storage: inspectStorage(config.storeDir),
+    ...(shared ? { publicListener: { origin: net || config.publicOrigin ? origin : "Tailscale", instance } } : {}),
     port: config.port,
     cli: { version: BUILD.version, git: BUILD.git },
     unitInstalled,
