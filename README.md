@@ -61,6 +61,14 @@ excalidraw canvas add --one '{"id":"hello","type":"rectangle","x":0,"y":0,"width
 excalidraw canvas screenshot --out /tmp/smoke.png
 ```
 
+## Backup and restore
+
+```sh
+excalidraw backup ~/agent-boards-$(date +%F).tar.gz   # boards, snapshots, inline images, comments; engine may run
+excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   # old state kept as *.pre-restore-*
+bun scripts/verify-restore.ts <state-dir> <work-dir> .  # restore a copied state dir into a temp dir and compare
+```
+
 ## Configuration
 
 `~/.config/agent-boards/config.toml` (or `$AGENT_BOARDS_CONFIG`), every key optional. Environment beats the file,

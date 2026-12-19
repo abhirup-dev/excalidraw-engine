@@ -11,6 +11,8 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   open        Open this board (Agent Boards app on macOS, the browser elsewhere)
   share       Create a 7-day mobile edit link, or revoke all links with --revoke
   status      Show board and viewer counts, engine version
+  backup F    Write boards, snapshots, images and comments to F (.tar.gz); safe while the engine runs
+  restore F   Replace this machine's board state with backup F (engine stopped; old state kept aside)
   daemon run  Run the board engine in the foreground (one per state dir; a second start exits)
   daemon install|start|stop|restart|status   Manage the supervised engine (systemd user service / launchd)
   list        List live and saved boards
@@ -25,8 +27,7 @@ export function target(args: string[], env = process.env) {
   if (at >= 0) {
     const [flag, value] = argv.splice(at, argv[at] === "--board" ? 2 : 1);
     board = flag === "--board" ? value : flag?.slice(8);
-    if (!board || argv.some((a) => a === "--board" || a.startsWith("--board=")))
-      throw Error("Supply one --board name");
+    if (!board || argv.some((a) => a === "--board" || a.startsWith("--board="))) throw Error("Supply one --board name");
   }
   if (board && !isLocalBoardId(board))
     throw Error(
@@ -52,8 +53,7 @@ export function launchFile(home: string, port: number, board: string) {
   try {
     writeFileSync(path, content, { flag: "wx", mode: 0o600 });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(path, "utf8") !== content)
-      throw error;
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || readFileSync(path, "utf8") !== content) throw error;
   }
   return path;
 }
@@ -61,9 +61,7 @@ export function launchFile(home: string, port: number, board: string) {
 async function ensure(port: number) {
   const base = "http://127.0.0.1:" + port;
   async function ready() {
-    const r = await fetch(base + "/health", { signal: AbortSignal.timeout(2000), redirect: "error" }).catch(
-      () => null,
-    );
+    const r = await fetch(base + "/health", { signal: AbortSignal.timeout(2000), redirect: "error" }).catch(() => null);
     if (!r) return false;
     if (((await r.json()) as { service?: string }).service !== "herdr-draw-sidecar")
       throw Error("A different service is using port " + port);
@@ -124,6 +122,22 @@ async function main() {
     return run(["help", ...argv.slice(1)], { url: "" });
   }
   if (cmd === "daemon") return daemon(argv.slice(1), port);
+  if (cmd === "backup" || cmd === "restore") {
+    if (argv.length !== 2 || !argv[1]) throw Error(`Usage: excalidraw ${cmd} <file.tar.gz>`);
+    const { backup, restore } = await import("../src/backup.ts");
+    const config = loadConfig();
+    if (cmd === "backup") {
+      const m = backup(argv[1], config);
+      console.log(`Backed up ${m.boards.length} board files${m.linksDb ? " and links.sqlite" : ""} to ${argv[1]}`);
+    } else {
+      const r = restore(argv[1], config);
+      console.log(
+        `Restored ${r.manifest.boards.length} board files${r.manifest.linksDb ? " and links.sqlite" : ""} from ${argv[1]} (made ${r.manifest.createdAt})`,
+      );
+      for (const p of Object.values(r.previous)) console.log(`Previous state kept at ${p}`);
+    }
+    return 0;
+  }
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
   if (cmd === "share" && board) {
     if (port !== loadConfig().port || argv.length > 2 || (argv[1] && argv[1] !== "--revoke"))

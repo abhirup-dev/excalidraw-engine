@@ -11,6 +11,7 @@
 //   public_origin = "http://omarchy:3077"  # how other machines reach this one env AGENT_BOARDS_PUBLIC_ORIGIN
 //   gateway_port = 9443                  # legacy share gateway               env AGENT_BOARDS_GATEWAY_PORT
 //   gateway_origin = "https://host:9443" # legacy share-link origin           env AGENT_BOARDS_ORIGIN
+//   links_db = "~/.local/state/agent-boards-mobile/links.sqlite"  # legacy links + comments  env AGENT_BOARDS_LINKS_DB
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +29,8 @@ export interface Config {
   readonly publicOrigin: string | null;
   readonly gatewayPort: number;
   readonly gatewayOrigin: string;
+  /** Legacy share links and comment threads (SQLite). */
+  readonly linksDb: string;
   /** The config file that was read, or null when none exists. */
   readonly file: string | null;
 }
@@ -43,6 +46,7 @@ const KEYS = new Set([
   "public_origin",
   "gateway_port",
   "gateway_origin",
+  "links_db",
 ]);
 
 export const configPath = (env: Env = process.env): string =>
@@ -117,6 +121,9 @@ export function loadConfig(env: Env = process.env): Config {
     publicOrigin: po === undefined ? null : origin(po, where("AGENT_BOARDS_PUBLIC_ORIGIN", "public_origin")),
     gatewayPort: gp === undefined ? DEFAULT_GATEWAY_PORT : port(gp, where("AGENT_BOARDS_GATEWAY_PORT", "gateway_port")),
     gatewayOrigin: go === undefined ? DEFAULT_GATEWAY_ORIGIN : origin(go, where("AGENT_BOARDS_ORIGIN", "gateway_origin")),
+    linksDb:
+      str("AGENT_BOARDS_LINKS_DB", "links_db") ??
+      join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "agent-boards-mobile", "links.sqlite"),
     file: raw ? path : null,
   };
 }
