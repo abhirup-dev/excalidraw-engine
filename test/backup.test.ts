@@ -352,3 +352,50 @@ test("a late swap collision rolls back boards and reviews without overwriting th
   expect(summary(target)).toEqual(before);
   expect(readFileSync(saved, "utf8")).toBe("keep");
 });
+
+test("online capture excludes concurrent GC and refuses missing live or snapshot bytes", async () => {
+  const { openDatabase } = await import("../src/core/schema.ts");
+  const { BlobStore } = await import("../src/core/blobs.ts");
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const { guardBlobs } = await import("../src/core/blobs.ts");
+  const root = join(scratch, "capture");
+  const paths = { ...seed(root), storeDir: join(root, "store") };
+  const db = openDatabase(join(paths.storeDir, "boards.db"));
+  const store = new SqliteStore(db);
+  store.createBoard("b", { now: 1 });
+  const blobs = new BlobStore(db, join(paths.storeDir, "blobs"));
+  const bytes = Buffer.from("GIF89a");
+  const { hash } = blobs.put(bytes, "image/gif");
+  blobs.attach("b", "photo", hash);
+  const archive = join(root, "test.tar.gz");
+  const release = guardBlobs(join(paths.storeDir, "blobs"));
+  try {
+    expect(() => backup(archive, paths)).toThrow(/busy/);
+    expect(() => blobs.collect()).toThrow(/busy/);
+  } finally {
+    release();
+  }
+  db.exec("INSERT INTO snapshots(board,name,rev,created_at,content) VALUES('b','past',1,1,x'00')");
+  db.query("INSERT INTO snapshot_files VALUES('b','past','photo',?,1)").run(hash);
+  backup(archive, paths);
+  const { dir, manifest } = readBackup(archive);
+  const incomplete = join(root, "incomplete.tar.gz");
+  rmSync(join(dir, "store", "blobs", hash.slice(0, 2), hash));
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({ ...manifest, store: manifest.store?.filter((f) => !f.path.endsWith(hash)) }),
+  );
+  expect(Bun.spawnSync(["tar", "-czf", incomplete, "-C", dir, "."]).exitCode).toBe(0);
+  rmSync(dir, { recursive: true, force: true });
+  const target = { ...seed(join(scratch, "bad-capture")), storeDir: join(scratch, "bad-capture", "store") };
+  const before = summary(target);
+  await expect(restore(incomplete, target)).rejects.toThrow(/blob/);
+  expect(summary(target)).toEqual(before);
+  rmSync(blobs.path(hash));
+  expect(() => backup(archive, paths)).toThrow(/blob/);
+  blobs.detach("b", "photo");
+  expect(() => backup(archive, paths)).toThrow(/blob/);
+  writeFileSync(blobs.path(hash), "corrupt");
+  expect(() => backup(archive, paths)).toThrow(/blob/);
+  db.close();
+});

@@ -23,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Config } from "./config.ts";
+import { guardBlobs } from "./core/blobs.ts";
 import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
 import type { ImportReport } from "./legacy-import.ts";
@@ -75,7 +76,7 @@ function listFiles(dir: string, prefix = ""): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
     const rel = prefix ? `${prefix}/${d.name}` : d.name;
     if (d.isDirectory()) return listFiles(join(dir, d.name), rel);
-    if (!d.isFile() || d.name === ".engine.lock" || d.name.endsWith(".tmp")) return [];
+    if (!d.isFile() || d.name.startsWith(".tmp-") || d.name === ".engine.lock" || d.name.endsWith(".tmp")) return [];
     return [rel];
   });
 }
@@ -83,6 +84,22 @@ function listFiles(dir: string, prefix = ""): string[] {
 function tar(args: string[]) {
   const r = Bun.spawnSync(["tar", ...args], { stderr: "pipe" });
   if (r.exitCode !== 0) throw new Error(`tar ${args[0]} failed: ${r.stderr.toString().trim()}`);
+}
+
+/** The manifest alone cannot detect a file omitted before it was written. */
+function verifyBlobs(root: string) {
+  const db = new Database(join(root, "boards.db"), { readonly: true });
+  try {
+    const pinned = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_files'").get();
+    const sql = "SELECT DISTINCT hash FROM files" + (pinned ? " UNION SELECT hash FROM snapshot_files" : "");
+    for (const { hash } of db.query(sql).all() as { hash: string }[]) {
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw Error("Invalid blob hash");
+      const path = join(root, "blobs", hash.slice(0, 2), hash);
+      if (!existsSync(path) || sha256(path) !== hash) throw Error("Missing or corrupt image blob " + hash);
+    }
+  } finally {
+    db.close();
+  }
 }
 
 /** Writes a backup archive to `file`. Safe while the engine runs (board files are replaced atomically). */
@@ -121,15 +138,22 @@ export function backup(file: string, paths: Paths): Manifest {
     let store: ManifestFile[] | null = null;
     const storeDb = paths.storeDir && join(paths.storeDir, "boards.db");
     if (paths.storeDir && storeDb && existsSync(storeDb)) {
-      // The database first: blobs are written before the rows that reference them, so every referenced blob is
-      // already on disk when they are copied next (blob files are immutable, named by their hash).
-      copyDatabase(storeDb, join(stage, "store", "boards.db"));
-      const blobs = listFiles(join(paths.storeDir, "blobs"), "blobs");
-      for (const rel of blobs) {
-        mkdirSync(dirname(join(stage, "store", rel)), { recursive: true });
-        cpSync(join(paths.storeDir, rel), join(stage, "store", rel));
+      // Exclude physical deletion until the snapshot and its immutable files are staged.
+      const release = guardBlobs(join(paths.storeDir, "blobs"));
+      try {
+        // The database first: blobs are written before the rows that reference them, so every referenced blob is
+        // already on disk when they are copied next (blob files are immutable, named by their hash).
+        copyDatabase(storeDb, join(stage, "store", "boards.db"));
+        const blobs = listFiles(join(paths.storeDir, "blobs"), "blobs");
+        for (const rel of blobs) {
+          mkdirSync(dirname(join(stage, "store", rel)), { recursive: true });
+          cpSync(join(paths.storeDir, rel), join(stage, "store", rel));
+        }
+        verifyBlobs(join(stage, "store"));
+        store = ["boards.db", ...blobs].map((rel) => entry(join(stage, "store"), rel));
+      } finally {
+        release();
       }
-      store = ["boards.db", ...blobs].map((rel) => entry(join(stage, "store"), rel));
     }
     const manifest: Manifest = {
       format: BACKUP_FORMAT,
@@ -228,6 +252,7 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
       if (manifest.store) {
         if (!existsSync(join(store, "boards.db"))) throw Error("Missing backup database");
         rotated = rotateEpochs(store);
+        verifyBlobs(store);
       } else {
         const { runImport } = await import("./legacy-import.ts");
         const args = { from: boards, store, replace: false, dryRun: false, json: false };

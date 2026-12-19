@@ -1,7 +1,8 @@
 // Content-addressed image blobs (docs/PLATFORM-PROPOSAL.md sections 2.2 and 2.4).
 // Bytes live at <dir>/<first 2 hex>/<sha256>; the `blobs` table holds one row per hash and the `files` table maps a
 // board's fileId to a hash. A files row is the reference: a blob nobody refers to is removed by gc().
-import type { Database } from "bun:sqlite";
+
+import { Database } from "bun:sqlite";
 import {
   statSync,
   closeSync,
@@ -67,6 +68,21 @@ export function sniffMime(bytes: Uint8Array): string | undefined {
   if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
   if (at(0, 0x47, 0x49, 0x46, 0x38)) return "image/gif";
   if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+}
+
+// A separate SQLite writer lock coordinates backup and sweeping across processes.
+// Normal board transactions remain independent of the potentially slow file copy.
+export function guardBlobs(dir: string) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const guard = new Database(dir + ".ownership.sqlite");
+  try {
+    guard.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+  } catch (error) {
+    guard.close();
+    if ((error as { code?: string }).code === "SQLITE_BUSY") throw Error("Image store busy with capture or collection");
+    throw error;
+  }
+  return () => guard.close();
 }
 
 const sha256 = (bytes: Uint8Array): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
@@ -259,6 +275,15 @@ export class BlobStore {
    * `keep` holds hashes referenced elsewhere (snapshots, say) that must survive.
    */
   gc(keep: Iterable<string> = [], now = Date.now()): GcResult {
+    const release = guardBlobs(this.dir);
+    try {
+      return this.sweep(keep, now);
+    } finally {
+      release();
+    }
+  }
+
+  private sweep(keep: Iterable<string>, now: number) {
     const kept = new Set(keep);
     const removed = this.db.transaction(() => {
       const orphans = (
