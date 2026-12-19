@@ -432,15 +432,19 @@ test("a snapshot in a new epoch replaces the copy and says the epoch changed", (
   expect(t.s.status).toMatchObject({ epoch: "e1", rev: 2 });
 });
 
-test("invalid_board and unauthorized halt the session with the reason instead of retrying", () => {
-  for (const code of ["invalid_board", "unauthorized"]) {
-    const t = scripted();
+test("terminal subscription errors halt editing and preserve existing drafts", async () => {
+  for (const code of ["invalid_board", "unauthorized", "not_found"]) {
+    const saved: string[] = [];
+    const t = scripted({ onRecovery: (r) => saved.push(...r.txs.map((tx) => tx.id)) });
     t.s.start();
     t.sync(1);
+    const draft = t.s.transact([{ op: "create", element: rect("draft") }]);
     t.ws().hear({ type: "error", code, message: "nope", board: "b" });
-    expect(t.s.status).toMatchObject({ state: "offline", detail: `${code}: nope`, retryInMs: null });
+    expect(() => t.s.transact([{ op: "create", element: rect("stale") }])).toThrow(/read-only/);
+    expect(t.s.status).toMatchObject({ state: "read-only", detail: `${code}: nope`, retryInMs: null });
     expect(t.ws().readyState).toBe(3);
     expect(t.timers.delays()).toEqual([]);
+    await until(() => saved.includes(draft), "draft recovery");
     t.s.start(); // the surface may try again (new token, another board)
     expect(t.sockets).toHaveLength(2);
   }
