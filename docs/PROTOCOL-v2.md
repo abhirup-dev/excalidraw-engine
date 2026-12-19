@@ -127,7 +127,9 @@ For clients with no local history (Herdr). A session that asks for `server-undo`
 
 For each board a subscriber receives `ack`s and `delta`s in revision order. Each live message moves the board by
 exactly one revision: the client's last known revision is `from` for the next `delta` and `rev - 1` for the next
-`ack`. A gap (or an invalid message) means the client resubscribes with `since` its last applied revision.
+`ack`. A gap (or an invalid message of a known type) means the client resubscribes with `since` its last applied
+revision. A message type the client does not know is ignored, so a newer engine can add messages without breaking
+older clients.
 
 The originating client gets an `ack`, never a `delta`, for its own transaction, so there is nothing to recognise as
 an echo. A `duplicate` ack (below) is the exception to the one-revision rule: it reports an old revision and does
@@ -208,6 +210,8 @@ The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_requi
 - chunked snapshots, applied once when every part has arrived
 - resume deltas
 - gap detection: a live delta or non-duplicate ack that does not start at the client's revision triggers a resubscribe from that revision, and live deltas are dropped until the answer arrives
+- unknown message types are ignored and logged once per type (`onWarning`, default `console.warn`)
+- resync backoff: resubscribes less than 60 s apart form a run. The first in a run is immediate, the next ones wait the reconnect backoff, and a sixth makes the session `incompatible` (the engine keeps sending what the client cannot apply), so version skew never loops on full snapshots
 - pong replies, and a reconnect after two ping intervals of silence
 - reconnect with exponential backoff and jitter (500 ms doubling to 15 s by default), reset after each successful sync
 - queued transactions resent in order with their original ids after every sync

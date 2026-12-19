@@ -4,13 +4,15 @@ import { afterAll, expect, test } from "bun:test";
 import {
   type BoardState,
   type Delta,
+  MAX_RESYNCS,
+  RESYNC_WINDOW_MS,
   Session,
   type SessionOptions,
   type SessionStatus,
   type SocketLike,
   type Timers,
 } from "../client/session.ts";
-import type { CanonicalElement } from "../src/protocol/index.ts";
+import { type CanonicalElement, PING_INTERVAL_MS } from "../src/protocol/index.ts";
 import { rect, startEngine, until } from "./support/v2-engine.ts";
 
 const engine = startEngine();
@@ -455,4 +457,74 @@ test("client code uses no secure-context-only API (the viewer is plain HTTP on t
   const ids = new Set(Array.from({ length: 1000 }, randomId));
   expect(ids.size).toBe(1000);
   for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test("unknown message types are ignored and logged once per type", () => {
+  const warnings: string[] = [];
+  const t = scripted({ onWarning: (m) => warnings.push(m) });
+  t.s.start();
+  t.sync(3);
+  const subs = t.ws().sent.filter((m) => m.type === "sub").length;
+  t.ws().hear({ type: "reaction", board: "b", emoji: "+1" });
+  t.ws().hear({ type: "reaction", board: "b", emoji: "+2" });
+  t.ws().hear({ type: "cursor-v3", board: "b" });
+  expect(warnings).toEqual([
+    'Ignoring message type "reaction" from the engine',
+    'Ignoring message type "cursor-v3" from the engine',
+  ]);
+  expect(t.ws().sent.filter((m) => m.type === "sub").length).toBe(subs);
+  expect(t.s.status).toMatchObject({ state: "live", rev: 3 });
+});
+
+test("repeated resyncs back off, then the session goes incompatible instead of looping", () => {
+  let now = 1_000_000;
+  const t = scripted({ now: () => now, backoff: { initialMs: 100 } });
+  t.s.start();
+  t.sync(3);
+  const subs = () => t.ws().sent.filter((m) => m.type === "sub").length;
+  const invalid = { type: "delta", board: "b", rev: 4, from: 3, tx: null, elements: "not a list", blocks: [] };
+  expect(subs()).toBe(1);
+  // The first resync is immediate.
+  t.ws().hear(invalid);
+  expect(subs()).toBe(2);
+  // Later ones in the same run wait the backoff delay: 100, 200, 400, 800 ms.
+  for (const ms of [100, 200, 400, 800]) {
+    t.ws().hear(invalid);
+    expect(t.timers.delays()).toContain(ms);
+    const before = subs();
+    t.timers.fire(ms);
+    expect(subs()).toBe(before + 1);
+    now += ms;
+  }
+  // One more in the run: incompatible, the socket closed, no retry.
+  t.ws().hear(invalid);
+  expect(t.s.status.state).toBe("incompatible");
+  expect(t.s.status.detail).toContain("Update this app or the engine");
+  expect(t.ws().readyState).toBe(3);
+  expect(t.timers.delays().filter((ms) => ms < PING_INTERVAL_MS)).toEqual([]);
+});
+
+test("resyncs far apart are each immediate (a new run)", () => {
+  let now = 0;
+  const t = scripted({ now: () => now });
+  t.s.start();
+  t.sync(3);
+  const subs = () => t.ws().sent.filter((m) => m.type === "sub").length;
+  for (let i = 0; i < MAX_RESYNCS + 2; i++) {
+    now += RESYNC_WINDOW_MS + 1;
+    t.ws().hear({
+      type: "delta",
+      board: "b",
+      rev: 9,
+      from: 8,
+      tx: null,
+      elements: [],
+      blocks: [],
+      files: {},
+      comments: [],
+    });
+    t.ws().hear(snap(3));
+  }
+  expect(subs()).toBe(1 + MAX_RESYNCS + 2);
+  expect(t.s.status.state).toBe("live");
 });
