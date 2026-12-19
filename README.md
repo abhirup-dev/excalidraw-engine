@@ -1,5 +1,7 @@
 # excalidraw-engine (Agent Boards)
 
+See the [HTTP v2 guide](docs/HTTP-v2.md) for request examples, retry rules and public package imports.
+
 Agents use the `board` CLI and people use the web viewer to edit the same Excalidraw board.
 Select the engine with `--target http://host:3077` or BOARD_URL and the board with `--board ID` or BOARD.
 The engine works headlessly. Run `board` for a read-only list, `board --help` for commands and
