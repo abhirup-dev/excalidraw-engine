@@ -322,13 +322,29 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
           ? "GET"
           : "POST";
     const body = method === "POST" ? await payload(cmd, pos, o) : undefined;
-    const res = await fetch(path, {
-      method,
-      headers: { "content-type": "application/json", "x-client-id": "board-cli" },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(Number(o.timeout ?? 30000) + 5000),
-      redirect: "error",
-    });
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        method,
+        headers: { "content-type": "application/json", "x-client-id": "board-cli" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(Number(o.timeout ?? 30000) + 5000),
+        redirect: "error",
+      });
+    } catch {
+      const loopback = /^(localhost\.?|127\..+|\[::1\])$/i.test(url.hostname);
+      const advice = loopback
+        ? "Check the local service and configured port."
+        : "Check the remote address and network connection to the engine.";
+      print({
+        code: "unreachable",
+        message: "Could not reach the board engine at " + host + ". " + advice,
+        help: loopback
+          ? ["board doctor", "board daemon status", hint]
+          : ["board list --target " + host, ...(board ? [hint] : [])],
+      });
+      return 1;
+    }
     const data = (await res.json()) as Data;
     if (!res.ok) {
       if (res.status === 404) hint = "board list --target " + host;
