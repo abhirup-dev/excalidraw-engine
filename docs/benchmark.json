@@ -1,0 +1,44 @@
+{
+  "host": "omarchy.tail5d69e.ts.net",
+  "cold": {
+    "ms": 1294,
+    "socketBytes": 1169230
+  },
+  "warm": {
+    "ms": 445,
+    "socketBytes": 1169230
+  },
+  "samples": [
+    {
+      "ackBytes": 618,
+      "ackMs": 15,
+      "peerMs": 900
+    },
+    {
+      "ackBytes": 620,
+      "ackMs": 11,
+      "peerMs": 418
+    },
+    {
+      "ackBytes": 619,
+      "ackMs": 8,
+      "peerMs": 541
+    },
+    {
+      "ackBytes": 617,
+      "ackMs": 7,
+      "peerMs": 355
+    },
+    {
+      "ackBytes": 619,
+      "ackMs": 9,
+      "peerMs": 363
+    }
+  ],
+  "queued": {
+    "ackBytes": 615,
+    "ackMs": 81,
+    "peerMs": 842
+  },
+  "rssKiB": 172004
+}
