@@ -283,8 +283,11 @@ export class ExcalidrawBinding {
     onSnapshot: (state: BoardState) => this.snapshot(state),
     onDelta: (delta: Delta) => this.remote(delta.elements, delta.files),
     onAck: (ack: Ack) => {
+      const ids = this.unacked.get(ack.id) ?? [];
       this.unacked.delete(ack.id);
-      this.remote(ack.elements, {});
+      // Replay acks describe the original commit. Resume already supplied the newer state.
+      if (ack.duplicate) this.revert(ids);
+      else this.remote(ack.elements, {});
     },
     onNack: (nack: Nack) => {
       // The session has dropped the transaction: its elements go back to the engine's state.
