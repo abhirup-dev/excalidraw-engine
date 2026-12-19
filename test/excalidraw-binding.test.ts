@@ -337,6 +337,7 @@ function client(board: string) {
   const binding = new ExcalidrawBinding({ editor });
   const sent: Op[][] = [];
   const session = new Session({
+    create: true,
     url: engine.url,
     board,
     client: { id: `c-${crypto.randomUUID()}`, kind: "web" },

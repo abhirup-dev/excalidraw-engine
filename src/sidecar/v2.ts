@@ -30,6 +30,7 @@ const CLOSE: Record<ErrorCode, number> = {
   hello_required: 4400,
   unauthorized: 4401,
   invalid_board: 4404,
+  not_found: 4404,
   not_subscribed: 4409,
   backpressure: 4429,
   internal: 4500,
@@ -168,8 +169,10 @@ export class V2Server {
       }
       case "sub":
         try {
-          await this.boards.v2Subscribe(s, m.board, m.since);
+          await this.boards.v2Subscribe(s, m.board, m.since, m.create);
         } catch (e) {
+          if (e instanceof Error && "status" in e && e.status === 404)
+            return this.end(ws, s, "not_found", e.message, { board: m.board });
           return this.end(ws, s, "invalid_board", e instanceof Error ? e.message : String(e), { board: m.board });
         }
         return;

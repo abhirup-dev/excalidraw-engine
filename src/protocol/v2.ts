@@ -32,6 +32,7 @@ export type ErrorCode =
   | "too_large"
   | "hello_required"
   | "unauthorized"
+  | "not_found"
   | "invalid_board"
   | "not_subscribed"
   | "backpressure"
@@ -42,6 +43,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "too_large",
   "hello_required",
   "unauthorized",
+  "not_found",
   "invalid_board",
   "not_subscribed",
   "backpressure",
@@ -124,7 +126,7 @@ export type ClientMessage =
       readonly token?: string;
       readonly caps?: readonly string[];
     }
-  | { readonly type: "sub"; readonly board: string; readonly since?: Since }
+  | { readonly type: "sub"; readonly create?: boolean; readonly board: string; readonly since?: Since }
   | { readonly type: "unsub"; readonly board: string }
   | {
       readonly type: "tx";
@@ -295,6 +297,7 @@ export function clientMessageProblems(value: unknown): string[] {
       return p;
     }
     case "sub":
+      if (m.create !== undefined && typeof m.create !== "boolean") return ["create: expected boolean"];
       return [...board(), ...(m.since === undefined ? [] : sinceProblems(m.since))];
     case "unsub":
     case "undo":

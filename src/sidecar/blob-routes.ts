@@ -83,6 +83,7 @@ export function blobRoutes(
     if (req.method !== "GET" && req.method !== "HEAD") return fail("Method not allowed", 405);
     const id = decode(fileId);
     if (id === undefined || !isFileId(id)) return fail("Not a valid fileId", 400);
+    if (!blobs.hasBoard(board)) return fail(`No board ${board}`, 404);
     return download(req, board, id);
   };
 

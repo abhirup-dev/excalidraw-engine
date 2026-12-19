@@ -37,7 +37,7 @@ async function session(id: string, kind = "web") {
 }
 
 async function subscribe(c: Client, board: string) {
-  c.send({ type: "sub", board });
+  c.send({ type: "sub", create: true, board });
   const first = await c.next((m) => m.type === "snapshot" && m.board === board, "snapshot");
   await until(() => c.inbox.filter((m) => m.type === "snapshot" && m.board === board).length === first.parts, "parts");
   return first as Extract<ServerMessage, { type: "snapshot" }>;
@@ -65,7 +65,7 @@ test("hello is answered with welcome; protocol and ordering errors close the soc
   await until(() => c.closed(), "closed");
 
   const cases: [unknown, string, Record<string, unknown>][] = [
-    [{ type: "sub", board: "b" }, "hello_required", {}],
+    [{ type: "sub", create: true, board: "b" }, "hello_required", {}],
     [{ type: "hello", protocol: 3, client: { id: "x", kind: "web" } }, "protocol_unsupported", { min: 2, max: 2 }],
     ["{not json", "bad_message", {}],
   ];
@@ -82,7 +82,7 @@ test("hello is answered with welcome; protocol and ordering errors close the soc
     board: "nosub",
   });
   const b = await session("t2");
-  b.send({ type: "sub", board: "remote/thing" });
+  b.send({ type: "sub", create: true, board: "remote/thing" });
   expect(await b.next((m) => m.type === "error", "bad board id")).toMatchObject({ code: "bad_message" });
 });
 
@@ -233,7 +233,7 @@ test("a board whose saved scene cannot be loaded is invalid_board, and the file 
   };
   server2.open(ws);
   await server2.message(ws, JSON.stringify({ type: "hello", protocol: 2, client: { id: "x", kind: "web" } }));
-  await server2.message(ws, JSON.stringify({ type: "sub", board: "damaged" }));
+  await server2.message(ws, JSON.stringify({ type: "sub", create: true, board: "damaged" }));
   expect(sent.at(-1)).toMatchObject({ type: "error", code: "invalid_board", board: "damaged" });
   expect(closedWith).toBe(4404);
   expect(readFileSync(join(dir, "damaged.excalidraw"), "utf8")).toBe(damaged);
@@ -324,4 +324,30 @@ test("a dropped socket send closes once without recursively sending errors", asy
   } finally {
     server.close(ws);
   }
+});
+
+test("a missing board requires explicit creation and cannot be recreated over an archive", async () => {
+  const id = "typo-lifecycle";
+  const c = await session("typo");
+  c.send({ type: "sub", board: id });
+  const reply = await c.next((m) => m.type === "error" || m.type === "snapshot", "missing board response");
+  expect(reply).toMatchObject({ type: "error", code: "not_found" });
+  expect(boards.list().some((b) => b.id === id)).toBe(false);
+  const creator = await session("creator");
+  creator.send({ type: "sub", board: id, create: true });
+  await creator.next((m) => m.type === "snapshot", "explicit create");
+  await call("POST", "/b/" + id + "/api/elements", { id: "kept", type: "ellipse", x: 1, y: 2 });
+  await boards.lifecycle(id, "archive");
+  await until(() => creator.closed() === 4404, "archive disconnect");
+  expect(boards.archived()).toContain(id);
+  expect(boards.exists(id)).toBe(false);
+  await expect(boards.lifecycle(id, "create")).rejects.toThrow();
+  const retry = await session("retry");
+  retry.send({ type: "sub", board: id, create: true });
+  await retry.next((m) => m.type === "error" && m.code === "not_found", "archived");
+  await boards.lifecycle(id, "restore");
+  const restored = await subscribe(await session("restored"), id);
+  expect(restored.elements.map((e) => e.id)).toContain("kept");
+  expect(restored.epoch).not.toBe(creator.inbox.find((m) => m.type === "snapshot")?.epoch);
+  creator.ws.close();
 });

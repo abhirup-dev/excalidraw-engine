@@ -19,6 +19,9 @@ export interface BoardInfo {
 
 /** What the routes need from the process that owns the boards. */
 export interface Boards {
+  exists?(id: string): boolean;
+  lifecycle?(id: string, action: "create" | "archive" | "restore"): Promise<unknown>;
+  archived?(): string[];
   /** The board, opened on first use. */
   board(id: string): Board;
   /** Finishes opening the board (a legacy board's first-open import) before a request reads or writes it. */

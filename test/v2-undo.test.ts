@@ -30,7 +30,7 @@ async function session(id: string, caps: string[] = ["server-undo"]) {
 type Client = Awaited<ReturnType<typeof session>>;
 
 async function subscribe(c: Client, board: string) {
-  c.send({ type: "sub", board });
+  c.send({ type: "sub", create: true, board });
   const first = await c.next((m) => m.type === "snapshot" && m.board === board, "snapshot");
   await until(() => c.inbox.filter((m) => m.type === "snapshot" && m.board === board).length === first.parts, "parts");
   return first as Extract<ServerMessage, { type: "snapshot" }>;
@@ -323,7 +323,7 @@ test("undo of a field removal puts the field back; redo removes it again", async
     caps: ["server-undo"],
     send: () => {},
   };
-  await reg.v2Subscribe(sub, "unset-undo");
+  await reg.v2Subscribe(sub, "unset-undo", undefined, true);
   const el = {
     ...(complete({ id: "u", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1) as object),
     customData: { k: 1 },

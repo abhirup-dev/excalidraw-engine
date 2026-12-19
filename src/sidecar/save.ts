@@ -69,6 +69,10 @@ export class BoardSaver {
     this.write(board, elements, blocks, { snapshots, extras });
   }
 
+  has(board: string) {
+    return isLocalBoardId(board) && fs.existsSync(this.#file(board));
+  }
+
   #file(board: string): string {
     if (!isLocalBoardId(board)) throw new Error(`Invalid board ID "${board}"`);
     return path.join(this.dir, board + suffix);

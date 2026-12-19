@@ -296,7 +296,10 @@ class Live {
 
   /** Runs `job` after every change queued before it (one at a time per board). */
   run<T>(job: () => T | Promise<T>): Promise<T> {
-    const next = this.queue.then(job);
+    const next = this.queue.then(() => {
+      if (this.canon.board(this.id)?.archived) throw new BoardError("Board archived", 404);
+      return job();
+    });
     this.queue = next.catch(() => {});
     return next;
   }
@@ -845,7 +848,50 @@ export class Registry implements Boards {
       .map(([board, reason]) => ({ board, reason }))
       .concat([...this.live].flatMap(([board, b]) => (b.importError ? [{ board, reason: b.importError }] : [])));
   }
+  exists(id: string) {
+    const row = this.core.store.board(id);
+    return row ? !row.archived : !!this.saver?.has(id);
+  }
+  archived() {
+    return this.core.store.archivedIds();
+  }
+  async lifecycle(id: string, action: "create" | "archive" | "restore") {
+    if (!isLocalBoardId(id)) throw new BoardError("Invalid board ID");
+    const store = this.core.store;
+    if (action === "restore") {
+      if (!store.board(id)?.archived) throw new BoardError("No such archive", 404);
+      store.atomic(() => {
+        store.rotateEpoch(id);
+        store.setArchived(id, false);
+      });
+      return { id, archived: false };
+    }
+    if (action === "create") {
+      if (store.board(id) || this.saver?.has(id)) throw new BoardError("Board already exists", 409);
+      const row = store.createBoard(id, { now: Date.now() });
+      return { id, epoch: row.epoch, rev: row.rev };
+    }
+    if (!this.exists(id)) throw new BoardError("Board not found", 404);
+    const live = this.get(id);
+    if (!(await this.open(id))) throw new BoardError("Cannot archive a damaged import", 409);
+    return live.run(() => {
+      store.setArchived(id, true);
+      this.live.delete(id);
+      for (const peer of [...live.v2, ...live.viewers]) {
+        try {
+          peer.close?.(4404, "Board archived");
+        } catch {
+          this.log(`${id}: failed to close archived subscriber`);
+        }
+      }
+      live.v2.clear();
+      live.viewers.clear();
+      return { id, archived: true };
+    });
+  }
+
   get(id: string): Live {
+    if (this.core.store.board(id)?.archived) throw new BoardError("Board archived", 404);
     let b = this.live.get(id);
     if (!b) {
       if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
@@ -908,12 +954,13 @@ export class Registry implements Boards {
 
   list(): BoardInfo[] {
     const live = new Set(this.live.keys());
-    const active = [...live].map((id) => this.info(id));
+    const archived = new Set(this.archived());
+    const active = [...live].filter((id) => this.exists(id)).map((id) => this.info(id));
     const stored = this.core.store
       .boardList()
-      .filter((b) => !live.has(b.id))
+      .filter((b) => !live.has(b.id) && !archived.has(b.id))
       .map((b) => ({ ...b, viewers: 0 }));
-    const known = new Set([...live, ...stored.map((b) => b.id)]);
+    const known = new Set([...live, ...archived, ...stored.map((b) => b.id)]);
     return active.concat(stored, this.saver?.list(known) ?? []);
   }
 
@@ -964,8 +1011,9 @@ export class Registry implements Boards {
    * Subscribes a v2 session to a local board: waits for a restored board's first derivation, then sends the
    * snapshot and starts deltas. Throws when the board id is invalid or its saved scene cannot be loaded.
    */
-  async v2Subscribe(sub: V2Sub, id: string, since?: Since): Promise<void> {
+  async v2Subscribe(sub: V2Sub, id: string, since?: Since, create = false): Promise<void> {
     if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
+    if (!create && !this.exists(id)) throw new BoardError(`Board ${id} not found`, 404);
     const b = this.get(id);
     const ready = b.ready();
     if (ready && !(await ready)) throw new Error("Saved scene could not be prepared");

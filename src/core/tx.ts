@@ -112,6 +112,7 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
     return store.atomic((): Ack => {
       const at = now();
       let row = store.board(board);
+      if (row?.archived) throw new Abort("not_found", "Board archived");
       if (!row) {
         if (!options.create) throw new Abort("not_found", `board ${board} does not exist`);
         row = store.createBoard(board, {

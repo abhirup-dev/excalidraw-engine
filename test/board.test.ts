@@ -266,6 +266,7 @@ describe("sidecar boards", () => {
   test("one socket can follow several boards (a relay) and leave one", async () => {
     const boards = registry();
     const relay = viewer();
+    for (const id of ["t1", "t2"]) await boards.lifecycle(id, "create");
     await boards.onClient(relay.v, "t1", { type: "subscribe" });
     await boards.onClient(relay.v, "t2", { type: "subscribe" });
     await boards.onClient(relay.v, "t1", { type: "unsubscribe" });

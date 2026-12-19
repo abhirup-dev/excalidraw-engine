@@ -244,7 +244,7 @@ test("a v1 subscriber receives consecutive patches through a v2 snapshot and sub
   const mod = viewer(false);
   await boards.subscribe(mod.v, "seq");
   const sub = { client: { id: "web", kind: "web" as const }, actor: { kind: "human" as const }, send: () => {} };
-  await boards.v2Subscribe(sub, "seq");
+  await boards.v2Subscribe(sub, "seq", undefined, true);
   const before = mod.scene()?.rev ?? -1;
   expect(
     await boards.v2Transact(sub, {
