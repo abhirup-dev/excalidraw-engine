@@ -1,3 +1,5 @@
+import { agentApi } from "./agent-api.ts";
+import { Registry } from "./boards.ts";
 import { BoardError } from "../board/store.ts";
 import { peerLookup } from "./identity.ts";
 import type { Server } from "bun";
@@ -136,6 +138,8 @@ export function sidecarFetch(
       const entries = boards.audit(board, after, limit);
       return entries ? Response.json({ board, entries }) : reject("Board not found", 404);
     }
+    const api = /^\/v2\/boards\/([^/]+)\/([^/]+)$/.exec(pathname);
+    if (api?.[1] && api[2] && boards instanceof Registry) return agentApi(boards, req, api[1], api[2], tailscale);
     const res = await handle(boards, req, tailscale);
     if (!["/health", "/"].includes(pathname))
       debug(`rest ${req.method} ${pathname} -> ${res.status} (${(performance.now() - t).toFixed(0)} ms)`);

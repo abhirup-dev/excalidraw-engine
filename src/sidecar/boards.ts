@@ -634,7 +634,7 @@ class Live {
   }
 
   /** Commits a v2 transaction and answers it with ack or nack. */
-  private v2Commit(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): ServerMessageV2 {
+  private v2Commit(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>, preview = false): ServerMessageV2 {
     const nack = (code: NackCodeV2, message: string, rev?: number): ServerMessageV2 => ({
       type: "nack",
       board: this.id,
@@ -666,7 +666,7 @@ class Live {
       { create: true },
     );
     if (!out.ok) return nack(out.code, out.message, out.rev);
-    if (!out.duplicate) {
+    if (!preview && !out.duplicate) {
       // Published first: committed() updates the canonical map the raw model is projected from.
       this.afterCommit(() => this.committed(out, sub));
       this.afterCommit(() => this.adopt(out, m.ops));
@@ -750,23 +750,17 @@ class Live {
     }
   }
 
-  /**
-   * Derives what changed in the raw model since the last commit (elements, blocks, snapshots) and commits it as
-   * `who`; then the raw model shows the store's state for everything touched. Throws (nothing committed, nothing
-   * marked handled) when conversion or the commit fails.
-   */
-  private async derive(who: Author): Promise<void> {
-    const t0 = performance.now();
-    const raw = new Map(this.store.elements);
+  private async deriveOps(model: Board) {
+    const raw = new Map(model.elements);
     const changed = [...raw].flatMap(([id, el]) => (this.seen.get(id) === el ? [] : [id]));
     const removed = [...this.seen.keys()].filter((id) => !raw.has(id));
-    const blocks = new Map(this.store.blocks);
+    const blocks = new Map(model.blocks);
     const putBlocks = [...blocks.values()].filter((b) => this.seenBlocks.get(b.id) !== b);
     const dropBlocks = [...this.seenBlocks.keys()].filter((id) => !blocks.has(id));
-    const saveSnapshots = [...this.store.snapshots].flatMap(([name, snap]) =>
+    const saveSnapshots = [...model.snapshots].flatMap(([name, snap]) =>
       this.seenSnapshots.get(name) === snap ? [] : [name],
     );
-    if (!changed.length && !removed.length && !putBlocks.length && !dropBlocks.length && !saveSnapshots.length) return;
+
     // The layout SDK may iterate on coordinates. Reject non-finite values
     // before conversion so a malformed edit cannot monopolize the board queue.
     for (const id of changed) {
@@ -791,6 +785,85 @@ class Live {
       ...dropBlocks.map((id): Op => ({ op: "block.delete", id })),
       ...saveSnapshots.map((name): Op => ({ op: "snapshot.save", name })),
     );
+    return { ops, changed, removed, putBlocks, dropBlocks, saveSnapshots, prepared };
+  }
+
+  // Prepare shorthand against an isolated projection. Neither async layout nor a preview mutates the live board.
+  agentTx(
+    who: Author,
+    input: Extract<ClientMessageV2, { type: "tx" }>,
+    preview: boolean,
+    edit?: (draft: Board) => Promise<void>,
+  ) {
+    return this.run(async () => {
+      let m = input;
+      const sub: V2Sub = { client: { id: who.client, kind: "agent" }, actor: who.actor, send() {} };
+      const row = this.canon.board(this.id);
+      if (!row) throw new BoardError("No board", 404);
+      const retry = this.canon.findTx(this.id, who.client, m.id);
+      if (edit && retry) {
+        const ack = retry.ack as Partial<Ack>;
+        return {
+          type: "ack" as const,
+          rev: retry.rev,
+          elements: ack.elements ?? [],
+          blocks: ack.blocks ?? [],
+          results: ack.results ?? [],
+          duplicate: true,
+        };
+      }
+      if (edit) {
+        if (m.ifRev !== undefined && row.rev !== m.ifRev)
+          return { type: "nack" as const, code: "precondition_failed", message: "Revision changed", rev: row.rev };
+        const draft = new Board();
+        draft.restore(this.store.save());
+        await edit(draft);
+        const { ops } = await this.deriveOps(draft);
+        if (!ops.length) return { type: "ack" as const, rev: row.rev, elements: [], blocks: [], results: [] };
+        m = { ...m, ops };
+      }
+      if (!preview) return this.v2Commit(sub, m);
+      // Roll back even the transaction receipt. Suppress all post-commit publication.
+      const rollback = {};
+      let result: ServerMessageV2 | undefined;
+      try {
+        this.canon.atomic(() => {
+          result = this.v2Commit(sub, m, true);
+          throw rollback;
+        });
+      } catch (e) {
+        if (e !== rollback) throw e;
+      }
+      return result!;
+    });
+  }
+  agentState(since?: number) {
+    const row = this.canon.board(this.id);
+    if (!row) throw new BoardError("No board", 404);
+    const elements = this.canon
+      .elements(this.id, since === undefined ? {} : { since, includeDeleted: true })
+      .map((r) => r.element);
+    return {
+      rev: row.rev,
+      epoch: row.epoch,
+      elements,
+      blocks: since === undefined ? this.canon.blocks(this.id) : this.canon.blocksSince(this.id, since),
+      files: this.filesFor(elements, since),
+      comments:
+        since === undefined
+          ? (this.core.comments?.read(this.id).threads ?? [])
+          : (this.core.comments?.since(this.id, since) ?? []),
+    };
+  }
+
+  /**
+   * Derives what changed in the raw model since the last commit (elements, blocks, snapshots) and commits it as
+   * `who`; then the raw model shows the store's state for everything touched. Throws (nothing committed, nothing
+   * marked handled) when conversion or the commit fails.
+   */
+  private async derive(who: Author): Promise<void> {
+    const t0 = performance.now();
+    const { ops, changed, removed, putBlocks, dropBlocks, saveSnapshots, prepared } = await this.deriveOps(this.store);
     const acks = ops.length ? this.commit(ops, who) : [];
 
     // Each transaction is published even if another's publishing failed; a rebuilt raw model needs no marking.
@@ -851,6 +924,12 @@ export class Registry implements Boards {
   exists(id: string) {
     const row = this.core.store.board(id);
     return row ? !row.archived : !!this.saver?.has(id);
+  }
+  lastHumanEdit(id: string) {
+    return this.core.store.lastHumanEdit(id);
+  }
+  revision(id: string) {
+    return this.core.store.board(id);
   }
   archived() {
     return this.core.store.archivedIds();
