@@ -1,3 +1,4 @@
+import { acceptsGzip } from "./encoding.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { handle, restAuthor } from "../board/http.ts";
 import { applyPatch, portableElements } from "../board/operations.ts";
@@ -126,12 +127,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           )
             return new Response(null, { status: 304, headers });
           const payload = JSON.stringify({ ...meta, ...live.agentState() });
-          if (
-            req.headers
-              .get("accept-encoding")
-              ?.split(",")
-              .some((token) => /^gzip(?:\s*;\s*q=(?:1(?:\.0*)?|0?\.\d*[1-9]\d*))?$/i.test(token.trim()))
-          ) {
+          if (acceptsGzip(req.headers)) {
             headers.set("content-encoding", "gzip");
             return new Response(Bun.gzipSync(payload), { headers });
           }

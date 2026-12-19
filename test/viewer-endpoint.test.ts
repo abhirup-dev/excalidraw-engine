@@ -260,3 +260,38 @@ test("review-only peers close on archive and a queued old-epoch edit conflicts a
     await engine.stop();
   }
 });
+
+test("bundle compression negotiates each representation and revalidates without exposing sidecars", async () => {
+  const state = join(scratch, "compressed");
+  const { base, proc } = await engine(state);
+  try {
+    for (const name of ["viewer.js", "viewer.css"]) {
+      const path = join(state, "viewer", name);
+      const get = (encoding: string, etag = "") => fetch(base + "/" + name, {
+        headers: { "accept-encoding": encoding, "if-none-match": etag }, decompress: false,
+      });
+      const bytes = new TextEncoder().encode("/* original */");
+      writeFileSync(path, bytes);
+      expect((await get("gzip")).headers.has("content-encoding")).toBe(false);
+      writeFileSync(path + ".gz", Bun.gzipSync(bytes));
+      const raw = await get("br, gzip;q=0");
+      expect(raw.headers.has("content-encoding")).toBe(false);
+      expect(await raw.bytes()).toEqual(bytes);
+      const zipped = await get("br, GZip;q=0.8", raw.headers.get("etag")!);
+      expect(zipped.status).toBe(200);
+      expect(zipped.headers.get("content-type")).toBe(raw.headers.get("content-type"));
+      expect(zipped.headers.get("content-encoding")).toBe("gzip");
+      expect(Bun.gunzipSync(await zipped.arrayBuffer())).toEqual(bytes);
+      const cached = await get("gzip", zipped.headers.get("etag")!);
+      expect(cached.status).toBe(304);
+      for (const res of [raw, zipped, cached]) expect(res.headers.get("vary")).toBe("Accept-Encoding");
+      expect((await get("identity", zipped.headers.get("etag")!)).status).toBe(200);
+      expect((await fetch(base + "/" + name + ".gz")).status).toBe(404);
+      writeFileSync(path, "/* updated */");
+      expect(await (await get("gzip")).text()).toBe("/* updated */");
+    }
+  } finally {
+    proc.kill();
+    await proc.exited;
+  }
+});
