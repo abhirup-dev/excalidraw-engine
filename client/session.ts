@@ -151,6 +151,11 @@ export class Session {
     this.rev = opts.since?.rev ?? null;
   }
 
+  /** Transactions not yet acknowledged, in send order (a surface overlays them on what the engine sends). */
+  get pending(): readonly PendingTx[] {
+    return this.outbox.list();
+  }
+
   get status(): SessionStatus {
     return {
       state: this.state,
@@ -300,17 +305,22 @@ export class Session {
   private synced(): void {
     this.syncing = false;
     this.attempt = 0;
-    const recovered = this.epoch === null ? null : this.outbox.settle(this.epoch);
-    recovered?.then(
-      (r) => this.opts.onRecovery?.(r),
-      () => {},
-    );
+    this.settle();
     if (this.role === "view" || this.role === "comment") {
       this.setState("read-only", null);
       return;
     }
     for (const tx of this.outbox.list()) this.sendTx(tx);
     this.refresh();
+  }
+
+  /** Moves edits made against another epoch out of the outbox into a recovery record (no-op otherwise). */
+  private settle(): void {
+    const recovered = this.epoch === null ? null : this.outbox.settle(this.epoch);
+    recovered?.then(
+      (r) => this.opts.onRecovery?.(r),
+      () => {},
+    );
   }
 
   /** A gap or an invalid message: resubscribe from the last applied revision. */
@@ -404,6 +414,8 @@ export class Session {
     const epochChanged = this.epoch !== null && this.epoch !== state.epoch;
     this.epoch = state.epoch;
     this.rev = state.rev;
+    // Edits made against another epoch leave the outbox before the surface sees the new state.
+    this.settle();
     this.opts.onSnapshot?.(state, { epochChanged });
     this.synced();
   }

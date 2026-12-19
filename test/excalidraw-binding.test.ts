@@ -1,0 +1,387 @@
+// excalidraw-binding (client/excalidraw-binding.ts): local editor changes to ops with per-element deferral, remote
+// changes applied outside undo with pending edits laid over them. Scenarios ported from the v1 sync tests
+// (test/excalidrawz.test.ts): no echo, held remote changes during a text edit, pending edits not overwritten,
+// offline edits restored into a fresh editor, local undo after a remote change.
+import { afterAll, expect, test } from "bun:test";
+import {
+  type BindingSession,
+  type EditorApi,
+  type EditorAppState,
+  type EditorElement,
+  type EditorFile,
+  ExcalidrawBinding,
+  type FileTransport,
+  httpFiles,
+  orderedForRestore,
+  withoutDeletedBindings,
+} from "../client/excalidraw-binding.ts";
+import type { Delta, PendingTx } from "../client/session.ts";
+import { Session } from "../client/session.ts";
+import { complete } from "../src/core/ingest.ts";
+import type { CanonicalElement, Op } from "../src/protocol/index.ts";
+import { rect, startEngine, until } from "./support/v2-engine.ts";
+
+const engine = startEngine();
+afterAll(engine.stop);
+
+/** An in-memory editor with the public API slice: user edits bump the clock and fire onChange, like Excalidraw. */
+class FakeEditor implements EditorApi {
+  elements: EditorElement[] = [];
+  state: EditorAppState = {};
+  files: Record<string, EditorFile> = {};
+  readonly updates: string[] = [];
+  private readonly listeners = new Set<() => void>();
+  getSceneElementsIncludingDeleted() {
+    return this.elements;
+  }
+  getAppState() {
+    return this.state;
+  }
+  onChange(l: () => void) {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  }
+  updateScene(scene: { elements: readonly EditorElement[]; captureUpdate: "NEVER" }) {
+    this.updates.push(scene.captureUpdate);
+    this.elements = [...scene.elements];
+    this.emit();
+  }
+  getFiles() {
+    return this.files;
+  }
+  addFiles(files: EditorFile[]) {
+    for (const f of files) this.files[f.id] = f;
+    this.emit();
+  }
+  emit() {
+    for (const l of this.listeners) l();
+  }
+  get(id: string) {
+    return this.elements.find((e) => e.id === id);
+  }
+  // User actions.
+  draw(el: CanonicalElement) {
+    this.elements = [...this.elements, el as unknown as EditorElement];
+    this.emit();
+  }
+  edit(id: string, fields: Record<string, unknown>) {
+    this.elements = this.elements.map((e) =>
+      e.id === id ? { ...e, ...fields, version: e.version + 1, versionNonce: Math.floor(Math.random() * 1e9) } : e,
+    );
+    this.emit();
+  }
+  setState(state: EditorAppState) {
+    this.state = state;
+    this.emit();
+  }
+}
+
+/** A session stand-in: transactions stay pending until `ack`. */
+class FakeSession implements BindingSession {
+  pending: PendingTx[] = [];
+  readonly sent: Op[][] = [];
+  private n = 0;
+  transact(ops: readonly Op[]) {
+    const id = `t${++this.n}`;
+    this.pending.push({ id, ops });
+    this.sent.push([...ops]);
+    return id;
+  }
+  ack(id: string) {
+    this.pending = this.pending.filter((t) => t.id !== id);
+  }
+}
+
+const delta = (rev: number, elements: CanonicalElement[]): Delta => ({
+  type: "delta",
+  board: "b",
+  rev,
+  from: rev - 1,
+  tx: { id: `r${rev}`, client: "other", actor: { kind: "human" } },
+  elements,
+  blocks: [],
+  files: {},
+  comments: [],
+});
+const snapshot = (elements: CanonicalElement[]) => ({
+  epoch: "e",
+  rev: 1,
+  elements,
+  blocks: [],
+  files: {},
+  comments: [],
+});
+/** The engine's view of an element after a change: fields and a higher clock. */
+const bumped = (el: CanonicalElement, fields: Record<string, unknown>, by = 1) =>
+  ({ ...el, ...fields, version: el.version + by, versionNonce: el.versionNonce + 7 }) as CanonicalElement;
+
+function local() {
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  const binding = new ExcalidrawBinding({ editor });
+  binding.attach(session);
+  return { editor, session, binding };
+}
+
+test("a snapshot fills the editor outside undo; local edits become create, set (changed fields only), delete", () => {
+  const { editor, session, binding } = local();
+  const box = rect("box");
+  binding.handlers.onSnapshot?.(snapshot([box]), { epochChanged: false });
+  expect(editor.get("box")).toMatchObject({ id: "box", x: 0 });
+  expect(editor.updates).toEqual(["NEVER"]);
+  expect(session.sent).toEqual([]); // applying is not editing
+
+  editor.draw(rect("new", 30));
+  editor.edit("box", { x: 50, strokeColor: "#f00" });
+  editor.edit("new", { isDeleted: true });
+  expect(session.sent).toEqual([
+    [{ op: "create", element: rect("new", 30) }],
+    [{ op: "set", id: "box", fields: { x: 50, strokeColor: "#f00" }, base: { version: 1, nonce: box.versionNonce } }],
+    [{ op: "delete", ids: ["new"] }],
+  ]);
+});
+
+test("an element mid-gesture sends nothing until the gesture ends, then one set with the final value", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([rect("r"), rect("other", 100)]), { epochChanged: false });
+  editor.setState({ selectedElementsAreBeingDragged: true, selectedElementIds: { r: true } });
+  for (const x of [5, 10, 15]) editor.edit("r", { x });
+  editor.edit("other", { y: 9 }); // not part of the gesture: sent at once
+  expect(session.sent).toEqual([[expect.objectContaining({ op: "set", id: "other", fields: { y: 9 } })]]);
+  editor.setState({});
+  expect(session.sent.at(-1)).toEqual([expect.objectContaining({ op: "set", id: "r", fields: { x: 15 } })]);
+  expect(session.sent).toHaveLength(2);
+});
+
+test("a new element being drawn is created once the drawing ends", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });
+  const r = rect("drawn");
+  editor.state = { newElement: { id: "drawn" } };
+  editor.draw(r);
+  editor.edit("drawn", { width: 80 });
+  expect(session.sent).toEqual([]);
+  editor.setState({});
+  expect(session.sent).toEqual([[{ op: "create", element: expect.objectContaining({ id: "drawn", width: 80 }) }]]);
+});
+
+test("remote changes to an element being text-edited are held; others apply at once; held ones after", () => {
+  const { editor, session, binding } = local();
+  const t = complete({ id: "t", type: "text", x: 0, y: 0, text: "a", originalText: "a" }, 1) as CanonicalElement;
+  const o = rect("o");
+  binding.handlers.onSnapshot?.(snapshot([t, o]), { epochChanged: false });
+  editor.setState({ editingTextElement: { id: "t" } });
+  editor.edit("t", { text: "ab", originalText: "ab" });
+
+  binding.handlers.onDelta?.(delta(2, [bumped(t, { strokeColor: "#0a0" }), bumped(o, { x: 40 })]));
+  expect(editor.get("o")?.x).toBe(40);
+  expect(editor.get("t")).toMatchObject({ text: "ab", strokeColor: "#1e1e1e" }); // untouched mid-edit
+  expect(session.sent).toEqual([]);
+
+  editor.setState({}); // editing ends
+  expect(session.sent).toEqual([
+    [expect.objectContaining({ op: "set", id: "t", fields: { text: "ab", originalText: "ab" } })],
+  ]);
+  expect(editor.get("t")).toMatchObject({ text: "ab", strokeColor: "#0a0" });
+  expect(editor.updates.every((u) => u === "NEVER")).toBe(true);
+});
+
+test("a remote patch never overwrites a pending edit or resurrects a pending delete", () => {
+  const { editor, session, binding } = local();
+  const a = rect("a");
+  const gone = rect("gone", 50);
+  binding.handlers.onSnapshot?.(snapshot([a, gone]), { epochChanged: false });
+  editor.edit("a", { x: 99 });
+  editor.edit("gone", { isDeleted: true });
+  binding.handlers.onDelta?.(delta(2, [bumped(a, { x: 1, strokeColor: "#00f" }), bumped(gone, { y: 7 })]));
+  expect(editor.get("a")).toMatchObject({ x: 99, strokeColor: "#00f" });
+  expect(editor.get("gone")?.isDeleted).toBe(true);
+  expect(session.sent).toHaveLength(2); // applying the patch sent nothing
+
+  // The acks arrive with the engine's final states: nothing changes in the editor.
+  for (const tx of [...session.pending]) session.ack(tx.id);
+  const before = editor.updates.length;
+  binding.handlers.onAck?.({
+    type: "ack",
+    board: "b",
+    id: "t1",
+    rev: 3,
+    results: [],
+    elements: [bumped(a, { x: 99, strokeColor: "#00f" }, 2)],
+    blocks: [],
+  });
+  expect(editor.get("a")).toMatchObject({ x: 99, strokeColor: "#00f" });
+  expect(editor.updates.length).toBe(before);
+});
+
+test("a snapshot deletes editor elements the board lacks, but keeps pending creates", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([rect("keep"), rect("drop", 30)]), { epochChanged: false });
+  editor.draw(rect("mine", 60));
+  expect(session.pending).toHaveLength(1);
+  binding.handlers.onSnapshot?.(snapshot([rect("keep")]), { epochChanged: false });
+  expect(editor.get("drop")?.isDeleted).toBe(true);
+  expect(editor.get("mine")?.isDeleted).toBe(false);
+  expect(editor.get("keep")?.isDeleted).toBe(false);
+});
+
+test("pending edits from a durable outbox show in a fresh editor before any sync", () => {
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  session.pending = [{ id: "old", ops: [{ op: "create", element: rect("offline", 10) }] }];
+  new ExcalidrawBinding({ editor }).attach(session);
+  expect(editor.get("offline")).toMatchObject({ x: 10, isDeleted: false });
+  expect(session.sent).toEqual([]); // shown, not sent again
+});
+
+test("undoing a delete sends restore (plus any changed fields)", () => {
+  const { editor, session, binding } = local();
+  const a = rect("a");
+  binding.handlers.onSnapshot?.(snapshot([a]), { epochChanged: false });
+  editor.edit("a", { isDeleted: true });
+  session.ack("t1");
+  binding.handlers.onAck?.({
+    type: "ack",
+    board: "b",
+    id: "t1",
+    rev: 2,
+    results: [],
+    elements: [bumped(a, { isDeleted: true })],
+    blocks: [],
+  });
+  editor.edit("a", { isDeleted: false });
+  expect(session.sent.at(-1)).toEqual([{ op: "restore", ids: ["a"] }]);
+});
+
+test("bound text layout is not sent on its own; elements stay in board order; deleted bindings are cleared", () => {
+  const { editor, session, binding } = local();
+  const label = complete(
+    { id: "l", type: "text", x: 0, y: 0, text: "hi", originalText: "hi", containerId: "c" },
+    1,
+  ) as CanonicalElement;
+  binding.handlers.onSnapshot?.(snapshot([rect("c"), label]), { epochChanged: false });
+  editor.edit("l", { width: 33, y: 4 });
+  expect(session.sent).toEqual([]);
+
+  const els = [
+    { ...rect("z"), index: "a2" },
+    { ...rect("y"), index: "a0", isDeleted: true },
+    { ...rect("x"), index: "a1" },
+  ] as unknown as EditorElement[];
+  expect(orderedForRestore(els).map((e) => e.id)).toEqual(["x", "y", "z"]);
+  const arrow = { ...rect("ar"), type: "arrow", startBinding: { elementId: "y" }, endBinding: null } as unknown;
+  const fixed = withoutDeletedBindings([...els, arrow as EditorElement]);
+  expect(fixed.find((e) => e.id === "ar")?.startBinding).toBeNull();
+});
+
+test("a local image waits for its upload before the create goes out; a remote image is downloaded", async () => {
+  const uploads: string[] = [];
+  const files: FileTransport = {
+    upload: async (f) => {
+      await Bun.sleep(10);
+      uploads.push(f.id);
+    },
+    download: async (id, info) => ({ id, mimeType: info.mime, dataURL: "data:image/png;base64,AA==", created: 1 }),
+  };
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  const binding = new ExcalidrawBinding({ editor, files });
+  binding.attach(session);
+  binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });
+  editor.files.f1 = { id: "f1", mimeType: "image/png", dataURL: "data:image/png;base64,AA==", created: 1 };
+  editor.draw(complete({ id: "img", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f1" }, 1));
+  editor.edit("img", { x: 5 }); // queued behind the upload, in order
+  expect(session.sent).toEqual([]);
+  await until(() => session.sent.length === 2, "sent after upload");
+  expect(uploads).toEqual(["f1"]);
+  expect(session.sent.map((ops) => ops[0]?.op)).toEqual(["create", "set"]);
+
+  const remote = complete({ id: "rimg", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f2" }, 1);
+  binding.handlers.onDelta?.({ ...delta(2, [remote]), files: { f2: { hash: "h", mime: "image/png", size: 1 } } });
+  await until(() => editor.files.f2, "downloaded");
+});
+
+test("httpFiles derives the engine's file routes from the session URL", async () => {
+  const calls: string[] = [];
+  const fake = (async (input: string | URL | Request, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return new Response(new Uint8Array([1, 2]), { status: 200 });
+  }) as typeof fetch;
+  const t = httpFiles("wss://host.example:3077/v2", "my board", fake);
+  await t.upload({ id: "f", mimeType: "image/png", dataURL: "data:image/png;base64,AQI=", created: 1 });
+  const file = await t.download("f", { hash: "h", mime: "image/png", size: 2 });
+  expect(calls).toEqual([
+    "POST https://host.example:3077/b/my%20board/files",
+    "GET https://host.example:3077/b/my%20board/files/f",
+  ]);
+  expect(file?.dataURL).toBe("data:image/png;base64,AQI=");
+});
+
+// ---- Two editors on one board through the engine. ----
+
+function client(board: string) {
+  const editor = new FakeEditor();
+  const binding = new ExcalidrawBinding({ editor });
+  const sent: Op[][] = [];
+  const session = new Session({
+    url: engine.url,
+    board,
+    client: { id: `c-${crypto.randomUUID()}`, kind: "web" },
+    backoff: { initialMs: 20, jitter: 0 },
+    ...binding.handlers,
+  });
+  binding.attach({
+    transact: (ops) => {
+      sent.push([...ops]);
+      return session.transact(ops);
+    },
+    get pending() {
+      return session.pending;
+    },
+  });
+  session.start();
+  return { editor, binding, session, sent, live: () => until(() => session.status.state === "live", "live") };
+}
+
+test("two editors: creates, edits and deletes reach the other side outside undo, with no echo", async () => {
+  const a = client("bind-two");
+  const b = client("bind-two");
+  await a.live();
+  await b.live();
+  a.editor.draw(rect("box"));
+  await until(() => b.editor.get("box"), "b has box");
+  a.editor.edit("box", { x: 70 });
+  await until(() => b.editor.get("box")?.x === 70, "b sees x");
+  b.editor.edit("box", { strokeColor: "#c00" });
+  await until(() => a.editor.get("box")?.strokeColor === "#c00", "a sees colour");
+  a.editor.edit("box", { isDeleted: true });
+  await until(() => b.editor.get("box")?.isDeleted, "b sees delete");
+  await a.live();
+  await b.live();
+  expect(a.sent.map((ops) => ops.map((o) => o.op))).toEqual([["create"], ["set"], ["delete"]]);
+  expect(b.sent.map((ops) => ops.map((o) => o.op))).toEqual([["set"]]); // b's only edit: no echoes
+  expect([...a.editor.updates, ...b.editor.updates].every((u) => u === "NEVER")).toBe(true);
+  expect(a.editor.get("box")).toMatchObject({ x: 70, strokeColor: "#c00", isDeleted: true });
+  a.session.stop();
+  b.session.stop();
+});
+
+test("two editors: a local undo after a remote change sends only the undone field", async () => {
+  const a = client("bind-undo");
+  const b = client("bind-undo");
+  await a.live();
+  await b.live();
+  a.editor.draw(rect("u"));
+  await until(() => b.editor.get("u"), "b has u");
+  a.editor.edit("u", { x: 10 });
+  await until(() => b.editor.get("u")?.x === 10, "b sees x");
+  b.editor.edit("u", { strokeColor: "#00c" });
+  await until(() => a.editor.get("u")?.strokeColor === "#00c", "a sees colour");
+  // The editor's undo restores a's previous x (its undo stack never held b's colour change).
+  a.editor.edit("u", { x: 0 });
+  await until(() => b.editor.get("u")?.x === 0, "b sees undo");
+  expect(a.sent.at(-1)).toEqual([expect.objectContaining({ op: "set", id: "u", fields: { x: 0 } })]);
+  expect(b.editor.get("u")?.strokeColor).toBe("#00c");
+  a.session.stop();
+  b.session.stop();
+});

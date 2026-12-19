@@ -223,3 +223,28 @@ Behaviour:
 - **Epoch change:** the queue remembers the epoch its edits were made against. If a sync lands on a different epoch, the edits are not replayed. They are saved as a recovery record, the queue is emptied, and `onRecovery` fires with where the record was saved (a file path, an IndexedDB key or a memory slot). Edits queued before the first sync, when the epoch is unknown, are replayed.
 - **Cap:** 5,000 ops or 20 MB by default. An edit past the cap throws `OutboxFullError`, and the status turns `read-only`, with the reason in `detail`, until an ack makes room.
 - **Key:** the outbox is keyed by engine URL and board, not by server instance, because the instance id changes on every engine restart and edits should survive that.
+
+### Excalidraw binding
+
+`client/excalidraw-binding.ts` connects an Excalidraw editor to a session using only the public imperative API: `getSceneElementsIncludingDeleted`, `getAppState`, `onChange`, `updateScene`, `getFiles` and `addFiles`.
+To wire it up, spread `binding.handlers` into the session options, then call `binding.attach(session)`.
+
+Local changes:
+- Every `onChange` diffs the editor against its baseline, producing one transaction per capture:
+  - `create` for new elements
+  - `set` for changed fields only, with `base` set to the engine's clock
+  - `delete`
+  - `restore` for undoing a delete
+- The layout of bound text never goes out alone, because editors measure fonts differently.
+- An element being drawn, dragged, resized or text-edited sends nothing until the gesture ends.
+- An image's file is uploaded (`POST /b/<board>/files`) before the transaction that uses it.
+
+Remote changes, from snapshots, deltas and acks:
+- They go in through `updateScene` with `captureUpdate: "NEVER"`, so they never enter local undo.
+- The client's own unacknowledged transactions (`session.pending`) are laid over them, so a remote patch never overwrites a pending edit or resurrects a pending delete.
+- Remote changes to an element mid-gesture are held until the gesture ends.
+- A snapshot deletes editor elements the board lacks, unless a pending create explains them.
+- Missing image files are downloaded (`GET /b/<board>/files/<id>`).
+- Pending edits from a durable outbox show in a fresh editor before the first sync.
+
+Field removal is not sent yet: a key the editor drops is ignored. That waits on eng-2xt.3.28.
