@@ -175,6 +175,19 @@ test("a stale epoch cannot clear a recovered board at the same revision or read 
     body: JSON.stringify({ id: "stale", ifRev: 1, ifEpoch: epoch }),
   });
   expect(stale.status).toBe(409);
+  for (const action of ["clear", "replace", "import", "restore-snapshot"]) {
+    for (const guard of [{ ifRev: 1 }, { ifEpoch: epoch }]) {
+      const response = await fetch(origin + "/v2/boards/epoch-case/" + action, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "incomplete-" + action, ...guard, elements: [], name: "before" }),
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "precondition_required" });
+    }
+  }
+  expect((await call("clear", "--if-rev", "1")).code).toBe(2);
+  expect((await call("clear", "--if-epoch", epoch)).code).toBe(2);
   const current = decode((await run(["describe", "--board", "epoch-case"])).text) as { epoch: string; rev: number };
   expect(current.rev).toBe(1);
   expect(current.epoch).toBeTruthy();

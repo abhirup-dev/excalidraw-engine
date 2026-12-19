@@ -53,16 +53,32 @@ test("shorthand previews include derived labels, notify waiters only on commit a
   expect(await call("draft/update", { id: "up", target: "a", fields: { x: 10 } })).toMatchObject({ rev: 3 });
   expect(await call("draft/arrange", { id: "move", moves: [{ id: "a", x: 30, y: 40 }] })).toMatchObject({ rev: 4 });
   expect(await call("draft/delete", { id: "del", target: "a" })).toMatchObject({ rev: 5 });
-  expect(await call("draft/restore-snapshot", { id: "restore", name: "before", ifRev: 5 })).toMatchObject({ rev: 6 });
+  expect(
+    await call("draft/restore-snapshot", {
+      id: "restore",
+      name: "before",
+      ifRev: 5,
+      ifEpoch: (await call("draft/status")).epoch,
+    }),
+  ).toMatchObject({ rev: 6 });
   expect((await call("draft/export")).elements).toContainEqual(expect.objectContaining({ id: "a" }));
   expect(await call("draft/clear", { id: "clear" })).toMatchObject({ status: 409 });
-  expect(await call("draft/clear", { id: "clear", ifRev: 6 })).toMatchObject({ rev: 7 });
+  expect(
+    await call("draft/clear", { id: "clear", ifRev: 6, ifEpoch: (await call("draft/status")).epoch }),
+  ).toMatchObject({ rev: 7 });
 });
 test("coarse writes, Mermaid, images, rendering and camera", async () => {
   await call("media", {});
   const elements = [{ id: "a", type: "rectangle", x: 0, y: 0, width: 90, height: 60 }];
   expect(await call("media/import", { id: "seed", elements, force: true })).toMatchObject({ rev: 1 });
-  expect(await call("media/replace", { id: "new", elements: [{ ...elements[0], id: "b" }], ifRev: 1 })).toMatchObject({
+  expect(
+    await call("media/replace", {
+      id: "new",
+      elements: [{ ...elements[0], id: "b" }],
+      ifRev: 1,
+      ifEpoch: (await call("media/status")).epoch,
+    }),
+  ).toMatchObject({
     rev: 2,
   });
   expect(await call("media/block", { id: "flow", target: "flow", source: "flowchart LR\n A --> B" })).toMatchObject({
