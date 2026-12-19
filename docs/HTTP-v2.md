@@ -64,8 +64,10 @@ with `target` and `fields`, `delete` with `target`, `arrange` with `moves`
 containing id, x and y, or `block` with `target` and Mermaid `source`.
 POST `snapshot` with `name` to save. POST `restore-snapshot` with `name`,
 `clear`, or `replace` and `import` with `elements`, optional `blocks` and
-`files`. These four destructive operations require `ifRev` unless explicitly
-forced. Upload image bytes to `POST /b/ID/files?fileId=F` before using
+`files`. These four destructive operations require both `ifEpoch` and `ifRev` from
+the same read. For example, submit `{"id":"clear-1","ifEpoch":"E","ifRev":2}`
+to `clear` after replacing E with the current epoch. An incomplete pair returns
+409 `precondition_required`. Only use `force: true` for intentional unconditional writes. Upload image bytes to `POST /b/ID/files?fileId=F` before using
 `image` with an image `element` referencing F.
 
 `DELETE /v2/boards/ID` archives the board. `POST /v2/boards/ID/restore`

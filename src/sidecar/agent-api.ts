@@ -200,10 +200,10 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       if (b[key] !== undefined && typeof b[key] !== "boolean") throw new BoardError(key + " must be boolean");
     if (
       ["clear", "replace", "import", "restore-snapshot"].includes(action) &&
-      b.ifRev === undefined &&
+      (b.ifRev === undefined || b.ifEpoch === undefined) &&
       b.force !== true
     )
-      return error(409, "precondition_required", "Supply ifRev or force", meta);
+      return error(409, "precondition_required", "Supply both ifEpoch and ifRev, or force", meta);
     const tx = { type: "tx", board: id, id: b.id, ops: action === "tx" ? b.ops : [], ifRev: b.ifRev };
     if (action !== "tx") {
       if (name(b.id).length > 128) throw new BoardError("Transaction id exceeds 128 characters");
