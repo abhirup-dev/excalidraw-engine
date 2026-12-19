@@ -1,8 +1,10 @@
-// Outbox storage in IndexedDB (web viewer, Android, iOS web views): the queue in "outbox" keyed by outbox key, and
-// recovery records in "recovery" with generated keys.
-import type { OutboxStorage, Recovery, StoredOutbox } from "./outbox.ts";
+// Outbox storage in IndexedDB (web viewer, Android, iOS web views): one record per queued transaction in "tx"
+// (key [outbox key, seq], indexed by outbox key), each outbox's epoch in "meta", and recovery records in "recovery"
+// with generated keys.
+import type { OutboxStorage, PendingTx, Recovery, StoredOutbox } from "./outbox.ts";
 
-const DB_VERSION = 1;
+// 2: one record per transaction (version 1 stored each whole queue in "outbox"; nothing shipped used it).
+const DB_VERSION = 2;
 
 // The slice of the IndexedDB API used here, so the package type-checks without the DOM library.
 interface Req<T> {
@@ -11,15 +13,20 @@ interface Req<T> {
   onsuccess: (() => void) | null;
   onerror: (() => void) | null;
 }
+type Key = string | number | readonly (string | number)[];
 interface ObjectStore {
-  get(key: string): Req<unknown>;
-  put(value: unknown, key: string): Req<unknown>;
+  get(key: Key): Req<unknown>;
+  put(value: unknown, key?: Key): Req<unknown>;
   add(value: unknown): Req<unknown>;
+  delete(key: Key): Req<unknown>;
   getAll(): Req<unknown[]>;
+  index(name: string): { getAll(key: Key): Req<unknown[]> };
+  createIndex(name: string, keyPath: string): unknown;
 }
 interface Database {
   readonly objectStoreNames: { contains(name: string): boolean };
-  createObjectStore(name: string, options?: { autoIncrement?: boolean }): unknown;
+  createObjectStore(name: string, options?: { autoIncrement?: boolean; keyPath?: string | string[] }): ObjectStore;
+  deleteObjectStore(name: string): void;
   transaction(name: string, mode: "readonly" | "readwrite"): { objectStore(name: string): ObjectStore };
   close(): void;
 }
@@ -46,7 +53,10 @@ export class IndexedDbStorage implements OutboxStorage {
       const req = this.idb.open(this.name, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains("outbox")) db.createObjectStore("outbox");
+        if (db.objectStoreNames.contains("outbox")) db.deleteObjectStore("outbox");
+        if (!db.objectStoreNames.contains("tx"))
+          db.createObjectStore("tx", { keyPath: ["key", "seq"] }).createIndex("key", "key");
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
         if (!db.objectStoreNames.contains("recovery")) db.createObjectStore("recovery", { autoIncrement: true });
       };
       req.onsuccess = () => resolve(req.result);
@@ -55,16 +65,31 @@ export class IndexedDbStorage implements OutboxStorage {
     return this.db;
   }
 
-  private async store(name: "outbox" | "recovery", mode: "readonly" | "readwrite"): Promise<ObjectStore> {
+  private async store(name: "tx" | "meta" | "recovery", mode: "readonly" | "readwrite"): Promise<ObjectStore> {
     return (await this.open()).transaction(name, mode).objectStore(name);
   }
 
   async load(key: string): Promise<StoredOutbox | null> {
-    return ((await done((await this.store("outbox", "readonly")).get(key))) as StoredOutbox | undefined) ?? null;
+    const meta = (await done((await this.store("meta", "readonly")).get(key))) as { epoch: string | null } | undefined;
+    const rows = (await done((await this.store("tx", "readonly")).index("key").getAll(key))) as {
+      seq: number;
+      tx: PendingTx;
+    }[];
+    if (!meta && !rows.length) return null;
+    const txs = rows.map((r) => ({ seq: r.seq, tx: r.tx })).sort((a, b) => a.seq - b.seq);
+    return { epoch: meta?.epoch ?? null, txs };
   }
 
-  async save(key: string, data: StoredOutbox): Promise<void> {
-    await done((await this.store("outbox", "readwrite")).put(data, key));
+  async putTx(key: string, seq: number, tx: PendingTx): Promise<void> {
+    await done((await this.store("tx", "readwrite")).put({ key, seq, tx }));
+  }
+
+  async deleteTx(key: string, seq: number): Promise<void> {
+    await done((await this.store("tx", "readwrite")).delete([key, seq]));
+  }
+
+  async setEpoch(key: string, epoch: string | null): Promise<void> {
+    await done((await this.store("meta", "readwrite")).put({ epoch }, key));
   }
 
   async saveRecovery(record: Omit<Recovery, "location">): Promise<string> {

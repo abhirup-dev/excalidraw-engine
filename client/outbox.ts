@@ -13,11 +13,17 @@ export interface PendingTx {
   readonly undoGroup?: string;
 }
 
-/** What storage keeps for one outbox. */
+/** One queued transaction as storage keeps it: `seq` orders the queue. */
+export interface StoredTx {
+  readonly seq: number;
+  readonly tx: PendingTx;
+}
+
+/** What storage holds for one outbox: the epoch its edits were made against and one record per transaction. */
 export interface StoredOutbox {
-  readonly version: 1;
   readonly epoch: string | null;
-  readonly txs: readonly PendingTx[];
+  /** In `seq` order. */
+  readonly txs: readonly StoredTx[];
 }
 
 /** Edits that could not be replayed because the board's epoch changed. */
@@ -32,26 +38,119 @@ export interface Recovery {
   readonly location: string;
 }
 
+/**
+ * Durable storage for outboxes. Every queue change is one small write: a transaction's record is added when it is
+ * queued and removed when it is acknowledged; nothing rewrites the whole queue.
+ */
 export interface OutboxStorage {
+  /** The outbox stored under `key`, or null when there is none. */
   load(key: string): Promise<StoredOutbox | null>;
-  save(key: string, data: StoredOutbox): Promise<void>;
+  /** Stores one transaction's record. */
+  putTx(key: string, seq: number, tx: PendingTx): Promise<void>;
+  /** Removes one transaction's record (nothing when it is not there). */
+  deleteTx(key: string, seq: number): Promise<void>;
+  /** Records the epoch the queued edits were made against. */
+  setEpoch(key: string, epoch: string | null): Promise<void>;
   /** Keeps a recovery record and says where it is. */
   saveRecovery(record: Omit<Recovery, "location">): Promise<string>;
 }
 
 export class MemoryStorage implements OutboxStorage {
-  readonly data = new Map<string, StoredOutbox>();
+  readonly data = new Map<string, { epoch: string | null; txs: Map<number, PendingTx> }>();
   readonly recoveries: Omit<Recovery, "location">[] = [];
-  async load(key: string): Promise<StoredOutbox | null> {
-    return this.data.get(key) ?? null;
+  private entry(key: string) {
+    let e = this.data.get(key);
+    if (!e) this.data.set(key, (e = { epoch: null, txs: new Map() }));
+    return e;
   }
-  async save(key: string, data: StoredOutbox): Promise<void> {
-    this.data.set(key, data);
+  async load(key: string): Promise<StoredOutbox | null> {
+    const e = this.data.get(key);
+    if (!e) return null;
+    const txs = [...e.txs].sort(([a], [b]) => a - b).map(([seq, tx]) => ({ seq, tx }));
+    return { epoch: e.epoch, txs };
+  }
+  async putTx(key: string, seq: number, tx: PendingTx): Promise<void> {
+    this.entry(key).txs.set(seq, tx);
+  }
+  async deleteTx(key: string, seq: number): Promise<void> {
+    this.data.get(key)?.txs.delete(seq);
+  }
+  async setEpoch(key: string, epoch: string | null): Promise<void> {
+    this.entry(key).epoch = epoch;
   }
   async saveRecovery(record: Omit<Recovery, "location">): Promise<string> {
     this.recoveries.push(record);
     return `memory:${this.recoveries.length - 1}`;
   }
+}
+
+/**
+ * Who holds which outbox. Two tabs (or windows) on the same board must not share one queue: each holds its own slot
+ * for as long as it is open. `tryHold` answers a release function, or null when someone else holds `name`.
+ */
+export interface OutboxLocks {
+  tryHold(name: string): Promise<(() => void) | null>;
+}
+
+/** Locks within one process (the CLI, a Herdr mod, tests). */
+export function memoryLocks(): OutboxLocks {
+  const held = new Set<string>();
+  return {
+    async tryHold(name) {
+      if (held.has(name)) return null;
+      held.add(name);
+      return () => held.delete(name);
+    },
+  };
+}
+
+/** The slice of the Web Storage API leases use (localStorage, shared by an origin's tabs). */
+export interface KeyValue {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface LeaseOptions {
+  /** A lease not renewed for this long is free (a tab that closed without releasing). Default 15 s. */
+  readonly ttlMs?: number;
+  readonly now?: () => number;
+  readonly setInterval?: (fn: () => void, ms: number) => unknown;
+  readonly clearInterval?: (handle: unknown) => void;
+}
+
+/**
+ * Locks for browser tabs as renewed leases in `shared` (localStorage). Web Locks would be simpler, but they need a
+ * secure context and the tailnet viewer is plain HTTP. `owner` identifies this tab across reloads (keep it in
+ * sessionStorage), so a reloaded tab gets its own slot, and its queue, back at once.
+ */
+export function leaseLocks(shared: KeyValue, owner: string, opts: LeaseOptions = {}): OutboxLocks {
+  const ttl = opts.ttlMs ?? 15_000;
+  const now = opts.now ?? Date.now;
+  const every = opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));
+  const stop = opts.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>));
+  const slot = (name: string) => `agent-boards-lease:${name}`;
+  const read = (name: string): { owner: string; until: number } | null => {
+    try {
+      return JSON.parse(shared.getItem(slot(name)) ?? "null");
+    } catch {
+      return null;
+    }
+  };
+  const write = (name: string) => shared.setItem(slot(name), JSON.stringify({ owner, until: now() + ttl }));
+  return {
+    async tryHold(name) {
+      const lease = read(name);
+      if (lease && lease.owner !== owner && lease.until > now()) return null;
+      write(name);
+      if (read(name)?.owner !== owner) return null;
+      const timer = every(() => write(name), Math.max(1, Math.floor(ttl / 3)));
+      return () => {
+        stop(timer);
+        if (read(name)?.owner === owner) shared.removeItem(slot(name));
+      };
+    },
+  };
 }
 
 export interface OutboxCap {
@@ -68,16 +167,28 @@ export class OutboxFullError extends Error {
 
 const sizeOf = (tx: PendingTx) => new TextEncoder().encode(JSON.stringify(tx)).length;
 
-/** A stable storage key for one board on one engine. */
+/** The storage key for one board on one engine (slot 0; a second tab's outbox is `<key>#2`, and so on). */
 export const outboxKey = (url: string, board: string) => `${url}#${board}`;
+
+/** Slots a board's outboxes may use: more open tabs than this share the last one's lock wait. */
+export const MAX_SLOTS = 16;
 
 export class Outbox {
   private txs: PendingTx[] = [];
+  /** Storage record number of each queued transaction, by id. */
+  private readonly seqs = new Map<string, number>();
+  private nextSeq = 1;
   private queueEpoch: string | null = null;
+  private storedEpoch: string | null = null;
   private ops = 0;
   private bytes = 0;
   private writes: Promise<void> = Promise.resolve();
   private writeError: unknown = null;
+  private release: (() => void) | null = null;
+  /** The last storage write failure, while it can still matter (queued edits may not survive a reload). */
+  storageError: string | null = null;
+  /** Called when `storageError` changes (the session shows it in its status). */
+  onStorageError: (() => void) | null = null;
   /** An add was refused for the cap; cleared when anything is acknowledged. */
   full = false;
 
@@ -96,11 +207,45 @@ export class Outbox {
   static async open(storage: OutboxStorage, key: string, cap: Partial<OutboxCap> = {}): Promise<Outbox> {
     const box = new Outbox(key, storage, { ...DEFAULT_CAP, ...cap });
     const stored = await storage.load(key);
-    if (stored?.version === 1) {
-      box.queueEpoch = stored.epoch;
-      for (const tx of stored.txs) box.push(tx);
+    if (stored) {
+      box.queueEpoch = box.storedEpoch = stored.epoch;
+      for (const { seq, tx } of stored.txs) {
+        if (box.seqs.has(tx.id)) continue;
+        box.push(tx);
+        box.seqs.set(tx.id, seq);
+        box.nextSeq = Math.max(box.nextSeq, seq + 1);
+      }
     }
     return box;
+  }
+
+  /**
+   * Opens this tab's own outbox for `base` (outboxKey): the first slot no other tab holds, held until `close()`.
+   * A reloaded tab gets its slot back (see leaseLocks), so its queued edits are replayed; two tabs on one board keep
+   * separate queues and never overwrite each other.
+   */
+  static async claim(
+    storage: OutboxStorage,
+    base: string,
+    locks: OutboxLocks,
+    cap: Partial<OutboxCap> = {},
+  ): Promise<Outbox> {
+    for (let slot = 1; slot <= MAX_SLOTS; slot++) {
+      const key = slot === 1 ? base : `${base}#${slot}`;
+      const release = await locks.tryHold(key);
+      if (!release) continue;
+      const box = await Outbox.open(storage, key, cap);
+      box.release = release;
+      return box;
+    }
+    throw new Error(`Every outbox slot for ${base} is held by another tab (${MAX_SLOTS} at most)`);
+  }
+
+  /** Gives up this outbox's slot (after the last write lands); it stays in storage for whoever claims the slot. */
+  async close(): Promise<void> {
+    await this.writes;
+    this.release?.();
+    this.release = null;
   }
 
   list(): readonly PendingTx[] {
@@ -123,34 +268,35 @@ export class Outbox {
       this.full = true;
       throw new OutboxFullError(this.ops, this.bytes);
     }
-    if (this.txs.some((t) => t.id === tx.id)) return;
-    if (!this.txs.length) this.queueEpoch = epoch;
+    if (this.seqs.has(tx.id)) return;
+    if (!this.txs.length) this.setEpoch(epoch);
+    const seq = this.nextSeq++;
     this.push(tx, bytes);
-    this.persist();
+    this.seqs.set(tx.id, seq);
+    this.write(() => this.storage.putTx(this.key, seq, tx));
   }
 
   remove(id: string): void {
     const i = this.txs.findIndex((t) => t.id === id);
     if (i < 0) return;
     const [tx] = this.txs.splice(i, 1) as [PendingTx];
+    const seq = this.seqs.get(id) as number;
+    this.seqs.delete(id);
     this.ops -= tx.ops.length;
     this.bytes -= sizeOf(tx);
     this.full = false;
-    this.persist();
+    this.write(() => this.storage.deleteTx(this.key, seq));
   }
 
   /**
    * A sync landed on `epoch`. Edits queued against a different epoch are not replayed: the queue is emptied at once
-   * (so nothing stale is resent) and the edits are saved as a recovery record, before the empty queue is stored. The
+   * (so nothing stale is resent) and the edits are saved as a recovery record, before their records are removed. The
    * returned promise resolves with the record once saved. Edits queued before any sync (epoch null) are kept.
    */
   settle(epoch: string): Promise<Recovery> | null {
     const stale = this.txs.length > 0 && this.queueEpoch !== null && this.queueEpoch !== epoch;
     if (!stale) {
-      if (this.queueEpoch !== epoch) {
-        this.queueEpoch = epoch;
-        this.persist();
-      }
+      this.setEpoch(epoch);
       return null;
     }
     const record = {
@@ -160,20 +306,22 @@ export class Outbox {
       savedAt: new Date().toISOString(),
       txs: this.txs,
     };
+    const seqs = [...this.seqs.values()];
     this.txs = [];
+    this.seqs.clear();
     this.ops = 0;
     this.bytes = 0;
     this.full = false;
-    this.queueEpoch = epoch;
-    const saved = this.writes.then(() => this.storage.saveRecovery(record));
-    this.writes = saved.then(
-      () => undefined,
-      (e) => {
-        this.writeError ??= e;
-      },
-    );
-    this.persist();
-    return saved.then((location) => ({ ...record, location }));
+    let location = "";
+    const saved = this.write(async () => {
+      location = await this.storage.saveRecovery(record);
+      for (const seq of seqs) await this.storage.deleteTx(this.key, seq);
+    });
+    this.setEpoch(epoch);
+    return saved.then((ok) => {
+      if (!ok) throw this.writeError;
+      return { ...record, location };
+    });
   }
 
   /** Waits for every write so far to reach storage; rethrows the first write error. */
@@ -188,13 +336,35 @@ export class Outbox {
     this.bytes += bytes;
   }
 
-  /** Writes the whole queue, in order behind earlier writes. */
-  private persist(): void {
-    const data: StoredOutbox = { version: 1, epoch: this.queueEpoch, txs: [...this.txs] };
-    this.writes = this.writes
-      .then(() => this.storage.save(this.key, data))
-      .catch((e) => {
+  private setEpoch(epoch: string | null): void {
+    this.queueEpoch = epoch;
+    if (epoch === this.storedEpoch) return;
+    this.storedEpoch = epoch;
+    this.write(() => this.storage.setEpoch(this.key, epoch));
+  }
+
+  /**
+   * Runs one storage write after the earlier ones. A failure is kept for flush() and shown as `storageError` until
+   * the queue is empty again (then nothing queued can be lost). Resolves true when the write succeeded.
+   */
+  private write(op: () => Promise<void>): Promise<boolean> {
+    const done = this.writes.then(op).then(
+      () => {
+        if (this.storageError !== null && !this.txs.length) this.setStorageError(null);
+        return true;
+      },
+      (e) => {
         this.writeError ??= e;
-      });
+        this.setStorageError(`Could not save queued edits: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      },
+    );
+    this.writes = done.then(() => undefined);
+    return done;
+  }
+
+  private setStorageError(error: string | null): void {
+    this.storageError = error;
+    this.onStorageError?.();
   }
 }

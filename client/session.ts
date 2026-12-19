@@ -45,6 +45,8 @@ export interface SessionStatus {
   readonly detail: string | null;
   /** When offline: how long until the next connection attempt. */
   readonly retryInMs: number | null;
+  /** Set while the outbox cannot write to its storage: queued edits may not survive a reload. */
+  readonly storageError: string | null;
 }
 
 export type Snapshot = Extract<ServerMessage, { type: "snapshot" }>;
@@ -164,6 +166,7 @@ export class Session {
   constructor(opts: SessionOptions) {
     this.opts = opts;
     this.outbox = opts.outbox ?? Outbox.memory();
+    this.outbox.onStorageError = () => this.emit();
     this.timers = opts.timers ?? realTimers;
     this.backoff = { ...DEFAULT_BACKOFF, ...opts.backoff };
     this.epoch = opts.since?.epoch ?? null;
@@ -186,6 +189,7 @@ export class Session {
       server: this.server,
       detail: this.detail,
       retryInMs: this.retryInMs,
+      storageError: this.outbox.storageError,
     };
   }
 

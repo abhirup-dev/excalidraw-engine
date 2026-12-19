@@ -226,6 +226,7 @@ The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_requi
 - `role` and `server`
 - `detail`: the reason for offline, incompatible or conflict
 - `retryInMs`
+- `storageError`: set while the outbox cannot write to its storage (queued edits may not survive a reload); cleared once the queue is empty and a write succeeds
 
 The session is `live` only when the outbox is empty. Roles `view` and `comment` are `read-only`.
 A non-retryable `precondition_failed` or `forbidden` nack is a `conflict` until `resolveConflict()`.
@@ -236,11 +237,17 @@ WebSocket, timers and randomness are injectable for tests.
 
 `client/outbox.ts` holds the transactions waiting for an ack.
 Writes are kept in memory by default.
-For durable storage, call `Outbox.open(storage, outboxKey(url, board))` and pass the result as `outbox`.
-Storage backends:
-- `FileStorage(dir)` from `client/outbox-file.ts`: one JSON file per outbox, written atomically
+For durable storage, call `Outbox.claim(storage, outboxKey(url, board), locks)` (or `Outbox.open(storage, key)` for
+a fixed key) and pass the result as `outbox`; `close()` gives the slot up.
+Storage backends, each keeping one record per queued transaction (added when queued, removed on ack; nothing
+rewrites the whole queue):
+- `FileStorage(dir)` from `client/outbox-file.ts`: a directory per outbox, one atomically written file per transaction
 - `IndexedDbStorage()` from `client/outbox-idb.ts`: for browsers and web views
 - `MemoryStorage`
+
+Locks for `claim`: `memoryLocks()` within one process, `leaseLocks(localStorage, ownerId)` for browser tabs (Web
+Locks need a secure context, and the tailnet viewer is plain HTTP). Keep the owner id in `sessionStorage` so a
+reloaded tab gets its own slot back.
 
 Behaviour:
 - **Order and ids:** the session reads and writes the queue synchronously. Storage keeps a copy, written in order.
@@ -248,6 +255,7 @@ Behaviour:
 - **Epoch change:** the queue remembers the epoch its edits were made against. If a sync lands on a different epoch, the edits are not replayed. They are saved as a recovery record, the queue is emptied, and `onRecovery` fires with where the record was saved (a file path, an IndexedDB key or a memory slot). Edits queued before the first sync, when the epoch is unknown, are replayed.
 - **Cap:** 5,000 ops or 20 MB by default. An edit past the cap throws `OutboxFullError`, and the status turns `read-only`, with the reason in `detail`, until an ack makes room.
 - **Key:** the outbox is keyed by engine URL and board, not by server instance, because the instance id changes on every engine restart and edits should survive that.
+- **Tabs:** each tab claims its own slot (`<key>`, `<key>#2`, …), so two tabs on one board never overwrite each other's queue. A slot left by a closed tab is picked up, queue and all, by the next tab that claims it.
 
 ### Excalidraw binding
 
