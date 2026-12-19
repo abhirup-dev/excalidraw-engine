@@ -43,9 +43,11 @@ flowchart LR
 
 ## Persistence
 
-One SQLite database per host (`<store_dir>/boards.db`, WAL, `synchronous = FULL`) is the only place a board lives.
+One SQLite database per store (`<store_dir>/boards.db`, WAL, `synchronous = FULL`) is the only place a board lives.
 Image bytes are content-addressed files under `<store_dir>/blobs/`. One engine process owns the store at a time
-(`<store_dir>/.engine.lock`). The CLI opens it read-only for reads and never migrates it.
+through a SQLite ownership transaction on the sibling `<store_dir>.ownership.sqlite`. The
+`<store_dir>/.engine.lock` file identifies its process. Import and restore acquire the same guard.
+Ordinary CLI calls use HTTP. Offline export opens the store read-only.
 
 | Table | Holds |
 |---|---|
@@ -57,7 +59,8 @@ Image bytes are content-addressed files under `<store_dir>/blobs/`. One engine p
 | `blobs`, `files` | One row per image hash; a board's `fileId` mapped to a hash, with the revision it last changed |
 | `meta` | The store's instance id |
 | `threads`, `messages` | Authored discussions with targets, resolution, ordering and deletion revisions |
-| `clients`, `grants` | Reserved for deferred roles work |
+| `clients` | Last seen version and identity from each v2 hello |
+| `grants` | Reserved, unused |
 
 The daemon reads legacy scenes and any old review rows on first board load. No grants migrate.
 The board list and editor share the API listener. Old `/boards/<id>` paths point to `/b/<id>`.
@@ -68,7 +71,7 @@ Every change to a board runs in that board's queue (`Live.run` in `src/sidecar/b
 comes from v1 or v2. Each commit is one SQLite transaction; changes bigger than 2,000 ops are split across several
 transactions inside it (`applyChunked`). After the commit, every subscriber hears about it in revision order.
 
-### v1: REST, the CLI and the v1 socket
+### v1 REST, legacy canvas commands and the v1 socket
 
 ```mermaid
 sequenceDiagram
@@ -107,21 +110,22 @@ sequenceDiagram
   V->>Q: v2Transact
   Q->>S: applyTx: validate, dedupe (client, id), field-clock merge, conflict flags
   S-->>Q: ack
-  Q-->>C: ack (or nack with a code)
   Q->>O: delta to other v2 sessions, v1 patch to mods, export mirror
   Q->>Q: adopt: project into the raw model
+  Q-->>V: ack or nack
+  V-->>C: send result to origin
 ```
 
 - Ops are complete canonical elements (`create`, `set` with `unset`, `delete`, `restore`, block and snapshot ops).
-  There is no shorthand on v2.
+  WebSocket transactions accept canonical ops. The v2 HTTP API also accepts shorthand, derives ops against a separate projection and runs them through the same queue. Dry runs roll back before publication.
 - With the `server-undo` cap, the queue records each transaction's inverse per client. `undo` and `redo` commit
   like any other transaction.
-- Known gap: eng-2xt.3.18. A v2 transaction stores inline image data instead of moving it into blobs.
+- V2 rejects inline `customData.agentFile`. Upload bytes to `POST /b/<board>/files` first and reference the returned fileId. Duplicate acknowledgements clear pending edits without replacing newer elements.
 
 ## Reads
 
 - **v2 subscribe:** a `sub` with a usable `since` (same epoch, after the GC horizon, not ahead) gets one resume delta
-  of everything changed after it. That includes tombstones and files that now point at new bytes. Otherwise it gets
+  when at most 500 elements changed. It includes tombstones, block and comment changes and updated file references. Larger or incompatible resumes get
   a snapshot in parts of up to 500 elements. Image bytes are never sent inline; the client fetches them from
   `GET /b/<board>/files/<id>?v=<hash>`, which can be cached immutably.
 - **v1 socket (mods):** on subscribe, a `scene` of the canonical elements with images inline (plus Herdr

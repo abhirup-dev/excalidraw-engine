@@ -20,10 +20,11 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   import --from DIR [--board B] [--replace] [--dry-run] [--store DIR] [--json]
               Import v1 .excalidraw boards from DIR into the SQLite store (DIR is only read; see docs/IMPORT.md)
   restore F   Replace this machine's board state with backup F (engine stopped; old state kept aside)
-  daemon run  Run the board engine in the foreground (one per state dir; a second start exits)
+  daemon run  Run the board engine in the foreground (one per store directory; a second start exits)
   daemon install|start|stop|restart|status   Manage the supervised engine (systemd user service / launchd)
   list        List live and saved boards
   help        List shared drawing commands
+For the v2 CLI run board --help. Use board create --board NAME before opening a new board.
 Use EXCALIDRAW_BOARD or a Herdr terminal ID as the default board.`;
 
 export function target(args: string[], env?: NodeJS.ProcessEnv) {
