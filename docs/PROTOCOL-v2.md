@@ -262,3 +262,8 @@ Remote changes, from snapshots, deltas and acks:
 - Pending edits from a durable outbox show in a fresh editor before the first sync.
 
 A key the editor drops goes out as `unset`; a pending removal is laid over remote changes like a pending field.
+
+Rejected or unsendable edits never stay on screen as if saved: when the engine nacks a transaction (non-retryable),
+an image upload fails, or the session cannot queue the transaction (a full outbox, a read-only board), the elements
+it touched go back to the engine's state, with any other pending edits still laid over them; an element only that
+edit created is removed. Upload and queue failures are also reported through `onError`.

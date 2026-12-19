@@ -16,7 +16,7 @@ import {
   SERVER_FIELDS,
   SHORTHAND_FIELDS,
 } from "../src/protocol/index.ts";
-import type { Ack, BoardState, Delta, PendingTx, SessionOptions } from "./session.ts";
+import type { Ack, BoardState, Delta, Nack, PendingTx, SessionOptions } from "./session.ts";
 
 /** An element as the editor holds it (a complete upstream element, as canonical elements are). */
 export interface EditorElement {
@@ -219,6 +219,13 @@ function overlays(pending: readonly PendingTx[]): Map<string, Overlay> {
   return out;
 }
 
+/** The element ids `ops` touch. */
+function idsOf(ops: readonly Op[]): string[] {
+  return ops.flatMap((op) =>
+    op.op === "create" ? [op.element.id] : op.op === "set" ? [op.id] : op.op === "delete" || op.op === "restore" ? op.ids : [],
+  );
+}
+
 const sameContent = (a: EditorElement, b: EditorElement) => {
   const strip = ({ version: _v, versionNonce: _n, updated: _u, ...rest }: EditorElement) => rest;
   return sameValue(strip(a), strip(b));
@@ -240,6 +247,8 @@ export class ExcalidrawBinding {
   private unsubscribe: (() => void) | null = null;
   private chain: Promise<void> = Promise.resolve();
   private queued = 0;
+  /** Element ids of each transaction sent and not yet acknowledged, by tx id: what a nack reverts. */
+  private readonly unacked = new Map<string, string[]>();
 
   constructor(private readonly opts: BindingOptions) {
     this.editor = opts.editor;
@@ -250,13 +259,22 @@ export class ExcalidrawBinding {
   readonly handlers: Pick<SessionOptions, "onSnapshot" | "onDelta" | "onAck" | "onNack"> = {
     onSnapshot: (state: BoardState) => this.snapshot(state),
     onDelta: (delta: Delta) => this.remote(delta.elements, delta.files),
-    onAck: (ack: Ack) => this.remote(ack.elements, {}),
-    onNack: () => this.apply([]),
+    onAck: (ack: Ack) => {
+      this.unacked.delete(ack.id);
+      this.remote(ack.elements, {});
+    },
+    onNack: (nack: Nack) => {
+      // The session has dropped the transaction: its elements go back to the engine's state.
+      const ids = this.unacked.get(nack.id) ?? [];
+      this.unacked.delete(nack.id);
+      this.revert(ids);
+    },
   };
 
   /** Starts capturing editor changes into the session. Pending edits (from a durable outbox) show at once. */
   attach(session: BindingSession): void {
     this.session = session;
+    for (const tx of session.pending) this.unacked.set(tx.id, idsOf(tx.ops));
     this.baseline = this.read();
     this.unsubscribe = this.editor.onChange(() => this.changed());
     if (session.pending.length) this.apply([]);
@@ -352,7 +370,11 @@ export class ExcalidrawBinding {
       .then(() => Promise.all(uploads))
       .then(
         () => this.transact(ops),
-        (e) => this.opts.onError?.(e),
+        (e) => {
+          // Not sent: the editor must not keep showing what the engine will never have.
+          this.opts.onError?.(e);
+          this.revert(idsOf(ops));
+        },
       )
       .finally(() => {
         this.queued--;
@@ -360,11 +382,19 @@ export class ExcalidrawBinding {
   }
 
   private transact(ops: Op[]): void {
+    if (!this.session) return;
     try {
-      this.session?.transact(ops);
+      this.unacked.set(this.session.transact(ops), idsOf(ops));
     } catch (e) {
+      // Not queued (a full outbox, a read-only board): revert rather than diverge from the engine.
       this.opts.onError?.(e);
+      this.revert(idsOf(ops));
     }
+  }
+
+  /** Brings `ids` back to the engine's state (with remaining pending edits laid over it); local-only ones go. */
+  private revert(ids: readonly string[]): void {
+    if (ids.length) this.apply(ids, false, new Set(ids));
   }
 
   private uploadsFor(ops: readonly Op[]): Promise<void>[] {
@@ -405,9 +435,9 @@ export class ExcalidrawBinding {
   /**
    * Brings the editor to the engine's state for `ids` (plus held elements no longer mid-gesture and everything the
    * pending transactions touch), with pending edits laid over it, outside undo. `full` (a snapshot): editor elements
-   * the engine does not have and no pending edit explains are deleted.
+   * the engine does not have and no pending edit explains are deleted; so are such elements among `reverted`.
    */
-  private apply(ids: readonly string[], full = false): void {
+  private apply(ids: readonly string[], full = false, reverted: ReadonlySet<string> = new Set()): void {
     this.capture();
     const active = activeIds(this.editor.getAppState());
     const pending = overlays(this.session?.pending ?? []);
@@ -426,7 +456,7 @@ export class ExcalidrawBinding {
       if (cur && !this.types.has(cur.type)) continue;
       const server = this.shadow.get(id);
       if (server && !this.types.has(server.type)) continue;
-      const value = this.merge(server, pending.get(id), cur, full);
+      const value = this.merge(server, pending.get(id), cur, full || reverted.has(id));
       if (!value || (cur && sameContent(cur, value))) continue;
       next.set(id, value);
       changed = true;
