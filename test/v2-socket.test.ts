@@ -5,37 +5,13 @@ import { afterAll, expect, test } from "bun:test";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { handle } from "../src/board/http.ts";
 import { parseServerFrame, type ServerMessage as V1Message } from "../src/canvas/protocol.ts";
-import { complete } from "../src/core/ingest.ts";
 import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
 import { Registry, type Viewer } from "../src/sidecar/boards.ts";
-import { type SocketData, sidecarFetch } from "../src/sidecar/http.ts";
 import { V2Server } from "../src/sidecar/v2.ts";
+import { rect, startEngine, until } from "./support/v2-engine.ts";
 
-const boards = new Registry((raw) => prepareElements(raw));
-const v2 = new V2Server(boards, { version: "test", instance: "instance-1" });
-const server = Bun.serve<SocketData>({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch: sidecarFetch(boards, "", () => {}),
-  websocket: {
-    perMessageDeflate: true,
-    open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
-    message: (ws, d) => (ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined),
-    close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
-  },
-});
-afterAll(() => server.stop(true));
-const url = `ws://127.0.0.1:${server.port}/v2`;
-
-async function until<T>(read: () => T | undefined | false, what: string, ms = 8000): Promise<T> {
-  const deadline = performance.now() + ms;
-  for (;;) {
-    const v = read();
-    if (v) return v;
-    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
-    await Bun.sleep(5);
-  }
-}
+const { boards, url, stop } = startEngine();
+afterAll(stop);
 
 type Msg = ServerMessage & Record<string, unknown>;
 async function connect() {
@@ -67,8 +43,6 @@ async function subscribe(c: Client, board: string) {
   return first as Extract<ServerMessage, { type: "snapshot" }>;
 }
 
-const rect = (id: string, x = 0) =>
-  complete({ id, type: "rectangle", x, y: 0, width: 20, height: 20 }, 1) as unknown as CanonicalElement;
 const call = (method: string, path: string, body?: unknown) =>
   handle(
     boards,
@@ -271,9 +245,19 @@ test("a field removal (set with unset) travels over the socket: the ack and the 
   const b = await session("rm-b");
   await subscribe(a, "removal");
   await subscribe(b, "removal");
-  a.send({ type: "tx", board: "removal", id: "rm-1", ops: [{ op: "create", element: { ...rect("r"), customData: { note: "x" } } }] });
+  a.send({
+    type: "tx",
+    board: "removal",
+    id: "rm-1",
+    ops: [{ op: "create", element: { ...rect("r"), customData: { note: "x" } } }],
+  });
   await a.next((m) => m.type === "ack" && m.id === "rm-1", "create ack");
-  a.send({ type: "tx", board: "removal", id: "rm-2", ops: [{ op: "set", id: "r", fields: {}, unset: ["customData"] }] });
+  a.send({
+    type: "tx",
+    board: "removal",
+    id: "rm-2",
+    ops: [{ op: "set", id: "r", fields: {}, unset: ["customData"] }],
+  });
   const ack = await a.next((m) => m.type === "ack" && m.id === "rm-2", "unset ack");
   expect((ack.elements as CanonicalElement[])[0]).not.toHaveProperty("customData");
   const delta = await b.next((m) => m.type === "delta" && (m.tx as { id: string } | null)?.id === "rm-2", "delta");

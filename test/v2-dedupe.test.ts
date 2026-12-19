@@ -6,12 +6,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectAll } from "../src/core/gc.ts";
-import { complete } from "../src/core/ingest.ts";
 import { openDatabase } from "../src/core/schema.ts";
 import { SqliteStore } from "../src/core/store.ts";
-import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
+import type { ServerMessage } from "../src/protocol/index.ts";
 import { Registry } from "../src/sidecar/boards.ts";
 import { V2Server, type V2Socket } from "../src/sidecar/v2.ts";
+import { rect } from "./support/v2-engine.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -47,8 +47,6 @@ async function session(e: ReturnType<typeof engine>, id: string, board: string) 
   return { inbox, send, last: () => inbox.at(-1) as ServerMessage & Record<string, unknown> };
 }
 
-const rect = (id: string, x = 0) =>
-  complete({ id, type: "rectangle", x, y: 0, width: 20, height: 20 }, 1) as unknown as CanonicalElement;
 const dir = () => {
   const d = mkdtempSync(join(tmpdir(), "v2-dedupe-"));
   cleanup.push(() => rmSync(d, { recursive: true, force: true }));

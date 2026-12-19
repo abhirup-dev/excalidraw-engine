@@ -1,5 +1,5 @@
 // An in-process engine for v2 tests: a Registry (in-memory store unless one is given) behind Bun.serve with the
-// sidecar's HTTP routes and the /v2 socket, on a random 127.0.0.1 port.
+// sidecar's HTTP routes and the /v2 socket (compressed, as the engine serves it), on a random 127.0.0.1 port.
 import { prepareElements } from "../../src/board/editor-scene.ts";
 import { complete } from "../../src/core/ingest.ts";
 import type { CanonicalElement } from "../../src/protocol/index.ts";
@@ -14,6 +14,7 @@ export function startEngine(boards = new Registry((raw) => prepareElements(raw))
     port: 0,
     fetch: sidecarFetch(boards, "", () => {}),
     websocket: {
+      perMessageDeflate: true,
       open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
       message: (ws, d) =>
         ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined,

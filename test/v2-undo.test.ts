@@ -6,34 +6,11 @@ import { prepareElements } from "../src/board/editor-scene.ts";
 import { complete } from "../src/core/ingest.ts";
 import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
 import { Registry } from "../src/sidecar/boards.ts";
-import { type SocketData, sidecarFetch } from "../src/sidecar/http.ts";
 import { UNDO_DEPTH } from "../src/sidecar/undo.ts";
-import { V2Server } from "../src/sidecar/v2.ts";
+import { rect, startEngine, until } from "./support/v2-engine.ts";
 
-const boards = new Registry((raw) => prepareElements(raw));
-const v2 = new V2Server(boards, { version: "test", instance: "undo-1" });
-const server = Bun.serve<SocketData>({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch: sidecarFetch(boards, "", () => {}),
-  websocket: {
-    open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
-    message: (ws, d) => (ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined),
-    close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
-  },
-});
-afterAll(() => server.stop(true));
-const url = `ws://127.0.0.1:${server.port}/v2`;
-
-async function until<T>(read: () => T | undefined | false, what: string, ms = 8000): Promise<T> {
-  const deadline = performance.now() + ms;
-  for (;;) {
-    const v = read();
-    if (v) return v;
-    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
-    await Bun.sleep(5);
-  }
-}
+const { boards, url, stop } = startEngine();
+afterAll(stop);
 
 type Msg = ServerMessage & Record<string, unknown>;
 
@@ -79,8 +56,6 @@ async function step(c: Client, board: string, type: "undo" | "redo") {
   return { history, after: c.inbox.slice(mark) };
 }
 
-const rect = (id: string, x = 0) =>
-  complete({ id, type: "rectangle", x, y: 0, width: 20, height: 20 }, 1) as unknown as CanonicalElement;
 const create = (id: string, x = 0) => ({ op: "create", element: rect(id, x) });
 const set = (id: string, fields: Record<string, unknown>) => ({ op: "set", id, fields });
 const stored = (board: string, id: string) => boards.get(board).canon.element(board, id)?.element;
