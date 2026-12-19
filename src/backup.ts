@@ -28,7 +28,7 @@ import { guardBlobs } from "./core/blobs.ts";
 import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
 import type { ImportReport } from "./legacy-import.ts";
-import { guardStore, liveLockOwner, lockPath } from "./sidecar/lock.ts";
+import { guardStore, liveLockOwner, lockPath, restoreJournal } from "./sidecar/lock.ts";
 import { BUILD } from "./version.ts";
 
 export const BACKUP_FORMAT = "agent-boards-backup";
@@ -235,7 +235,9 @@ function physicalPath(path: string): string {
 function checkDestinations(paths: Paths) {
   const targets = [
     paths.boardsDir,
-    ...(paths.storeDir ? [paths.storeDir] : []),
+    ...(paths.storeDir
+      ? [paths.storeDir, restoreJournal(paths.storeDir), resolve(paths.storeDir) + ".ownership.sqlite"]
+      : []),
     ...["", "-wal", "-shm", "-journal"].map((suffix) => paths.linksDb + suffix),
   ];
   for (const normalize of [(path: string) => resolve(path), physicalPath]) {
@@ -269,6 +271,12 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   const previous: { boardsDir?: string; linksDb?: string; storeDir?: string } = {};
   const undo: Array<() => void> = [];
+  const journal = paths.storeDir ? restoreJournal(paths.storeDir) : undefined;
+  const moves: { path: string; saved: string; existed: boolean }[] = [];
+  let published = false;
+  function clearJournal() {
+    if (journal && published) rmSync(journal, { force: true });
+  }
   try {
     // Prepare the complete replacement in the extracted archive. The live
     // store stays guarded and untouched through migration and async import.
@@ -292,8 +300,17 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
     }
     function swap(path: string, source?: string, saved = path + ".pre-restore-" + stamp) {
       const existed = existsSync(path);
+      if (existsSync(saved)) throw Error("Previous restore already exists: " + saved);
+      if (journal) {
+        // Publish each intention before touching either path. A killed process
+        // leaves the last complete journal outside every swapped directory.
+        moves.push({ path: resolve(path), saved: resolve(saved), existed });
+        const tmp = journal + "." + process.pid + ".tmp";
+        writeFileSync(tmp, JSON.stringify({ archive: resolve(file), moves }, null, 2), { mode: 0o600, flag: "wx" });
+        renameSync(tmp, journal);
+        published = true;
+      }
       if (existed) {
-        if (existsSync(saved)) throw Error("Previous restore already exists: " + saved);
         renameSync(path, saved);
         undo.push(() => renameSync(saved, path));
       }
@@ -315,6 +332,7 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
       const priorStore = swap(paths.storeDir, store);
       if (priorStore) previous.storeDir = priorStore;
     }
+    clearJournal();
     return { manifest, previous, rotated, ...(imported ? { imported } : {}) };
   } catch (error) {
     const failures: unknown[] = [];
@@ -329,6 +347,7 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
         [error, ...failures],
         "Restore failed and rollback was incomplete. Check pre-restore paths.",
       );
+    clearJournal();
     throw error;
   } finally {
     rmSync(dir, { recursive: true, force: true });
