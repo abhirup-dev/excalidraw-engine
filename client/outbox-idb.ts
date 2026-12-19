@@ -51,6 +51,28 @@ const done = <T>(req: Req<T>) =>
     req.onerror = () => reject(req.error);
   });
 
+// Acknowledgements remove queue rows. Keep the last writer slot separately so
+// an older lease cannot replay over a newer edit after that row has gone.
+function targets(tx: PendingTx): string[] {
+  return tx.ops.flatMap((op) => {
+    switch (op.op) {
+      case "create":
+        return ["element:" + op.element.id];
+      case "set":
+        return ["element:" + op.id];
+      case "restore":
+      case "delete":
+        return op.ids.map((id) => "element:" + id);
+      case "snapshot.save":
+        return ["snapshot:" + op.name];
+      case "block.put":
+        return ["block:" + op.block.id];
+      case "block.delete":
+        return ["block:" + op.id];
+    }
+  });
+}
+
 export class IndexedDbStorage implements OutboxStorage {
   private db: Promise<Database> | null = null;
 
@@ -93,6 +115,7 @@ export class IndexedDbStorage implements OutboxStorage {
 
   // Lease keys are arrays so they never collide with string epoch keys. A new
   // connection gets a fresh nonce even if the browser copied sessionStorage.
+  private base?: string;
   private owner?: string;
   private now = Date.now;
   private ttl = 15000;
@@ -126,16 +149,17 @@ export class IndexedDbStorage implements OutboxStorage {
 
   async claim(base: string, opts: LeaseOptions = {}, pendingOnly = false): Promise<Outbox> {
     if (this.owner) throw new Error("Use one storage connection per tab");
+    this.base = base;
     const owner = (this.owner = randomId());
     this.now = opts.now ?? Date.now;
     this.ttl = opts.ttlMs ?? 15000;
     const every = opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));
     const stop = opts.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>));
-    return Outbox.claim(this, base, {
+    const box = await Outbox.claim(this, base, {
       prioritize: async (keys) => {
         const index = (await this.store("tx", "readonly")).index("key");
-        const counts = await Promise.all(keys.map(key => done(index.count(key))));
-        if(pendingOnly) return keys.filter((_,i)=>counts[i]);
+        const counts = await Promise.all(keys.map((key) => done(index.count(key))));
+        if (pendingOnly) return keys.filter((_, i) => counts[i]);
         return keys.filter((_, i) => counts[i]).concat(keys.filter((_, i) => !counts[i]));
       },
       tryHold: async (key) => {
@@ -165,6 +189,18 @@ export class IndexedDbStorage implements OutboxStorage {
         };
       },
     });
+    try {
+      if (box.list().length) {
+        const meta = await this.store("meta", "readonly");
+        const ids = [...new Set(box.list().flatMap(targets))];
+        const writers = await Promise.all(ids.map((id) => done(meta.get([base, "writer", id]))));
+        if (writers.some((writer) => writer !== undefined && writer !== box.key)) box.requireRecovery();
+      }
+      return box;
+    } catch (error) {
+      await box.close();
+      throw error;
+    }
   }
 
   async authorize(key: string, send: () => void): Promise<void> {
@@ -172,7 +208,10 @@ export class IndexedDbStorage implements OutboxStorage {
   }
 
   async putTx(key: string, seq: number, tx: PendingTx): Promise<void> {
-    await this.locked(key, ["tx"], (t) => t.objectStore("tx").put({ key, seq, tx }));
+    await this.locked(key, ["tx"], (t) => {
+      t.objectStore("tx").put({ key, seq, tx });
+      if (this.base) for (const id of targets(tx)) t.objectStore("meta").put(key, [this.base, "writer", id]);
+    });
   }
 
   async deleteTx(key: string, seq: number): Promise<void> {
