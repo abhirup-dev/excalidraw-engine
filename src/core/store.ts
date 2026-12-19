@@ -79,6 +79,7 @@ export interface Store {
   elements(board: string, query?: ElementQuery): StoredElement[];
   putElement(board: string, element: CanonicalElement, meta: ElementMeta): void;
   findTx(board: string, client: string, txId: string): TxRecord | null;
+  audit(board: string, after: number, limit: number): Omit<TxRecord, "ack">[];
   recordTx(record: TxRecord): void;
   /** Removes tombstones that became tombstones before `deletedBefore`; returns their ids and highest changed_rev. */
   purgeTombstones(board: string, deletedBefore: number): { ids: string[]; maxRev: number };
@@ -256,6 +257,20 @@ export class SqliteStore implements Store {
       summary: JSON.parse(r.summary),
       ack: JSON.parse(r.ack),
     };
+  }
+
+  audit(board: string, after: number, limit: number) {
+    const rows = this.db
+      .query(
+        "SELECT board, rev, epoch, client, tx_id, actor, at, summary FROM tx WHERE board=? AND rev>? ORDER BY rev LIMIT ?",
+      )
+      .all(board, after, limit) as Omit<TxSql, "ack">[];
+    return rows.map(({ tx_id, actor, summary, ...row }) => ({
+      ...row,
+      txId: tx_id,
+      actor: JSON.parse(actor),
+      summary: JSON.parse(summary),
+    }));
   }
 
   recordTx(t: TxRecord): void {

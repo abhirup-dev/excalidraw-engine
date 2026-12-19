@@ -111,10 +111,13 @@ export function startEngine(host: Host = {}) {
 
   // Who a v1 socket's edits are committed as: one client id per socket.
   const authors = new WeakMap<object, Author>();
-  const authorOf = (ws: object, kind: string): Author => {
+  const authorOf = (ws: object, kind: string, tailscale?: string): Author => {
     const known = authors.get(ws);
     if (known) return known;
-    const a: Author = { client: `v1-${kind}-${crypto.randomUUID()}`, actor: { kind: "human" } };
+    const a: Author = {
+      client: `v1-${kind}-${crypto.randomUUID()}`,
+      actor: { kind: "human", name: kind, ...(tailscale ? { tailscale } : {}) },
+    };
     authors.set(ws, a);
     return a;
   };
@@ -133,7 +136,7 @@ export function startEngine(host: Host = {}) {
     if (m.type === "subscribe" || m.type === "unsubscribe") host.follow?.(ws, board, m.type === "subscribe");
     if (m.type !== "preview") {
       boards
-        .onClient(ws, board, m, authorOf(ws, "mod"))
+        .onClient(ws, board, m, authorOf(ws, "mod", ws.data?.tailscale))
         .catch((err: unknown) => log(`${board} ${m.type} failed: ${String(err)}`));
       return;
     }
@@ -183,7 +186,7 @@ export function startEngine(host: Host = {}) {
     }
     if (m.kind === "ops" && !ws.data?.reviewsOnly)
       boards
-        .onClient(proxy, board, m.msg, authorOf(proxy, "viewer"))
+        .onClient(proxy, board, m.msg, authorOf(proxy, "viewer", ws.data?.tailscale))
         .catch((err: unknown) => log(`${board} viewer ops failed: ${String(err)}`));
     else if (m.kind === "review") {
       const store = reviewStore();
@@ -288,7 +291,7 @@ export function startEngine(host: Host = {}) {
             `ws ${socketId(ws)} open${ws.data?.viewer ? ` (viewer ${ws.data.viewer})` : ws.data?.v2 ? " (v2)" : ""}`,
           );
           if (ws.data?.viewer) viewerOpen(ws, ws.data.viewer);
-          if (ws.data?.v2) v2.open(ws);
+          if (ws.data?.v2) v2.open(ws, ws.data.tailscale);
         },
         message: (ws, data) => {
           if (ws.data?.v2) return void v2.message(ws, typeof data === "string" ? data : new Uint8Array(data));

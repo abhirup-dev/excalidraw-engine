@@ -1,3 +1,4 @@
+import { peerLookup } from "./identity.ts";
 import type { Server } from "bun";
 import { type Boards, handle } from "../board/http.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
@@ -9,9 +10,12 @@ const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/;
 
 /** What a websocket carries: a v1 mod/agent socket on /, a v2 session on /v2, or a web viewer bound to one board. */
-export type SocketData = { readonly viewer?: string; readonly reviewsOnly?: boolean; readonly v2?: true } | undefined;
+export type SocketData =
+  | { readonly tailscale?: string; readonly viewer?: string; readonly reviewsOnly?: boolean; readonly v2?: true }
+  | undefined;
 
 export interface FetchOptions {
+  readonly identity?: ReturnType<typeof peerLookup>;
   /** Extra host names this engine answers to (Tailscale IP, MagicDNS name, short name), without port. */
   readonly hosts?: () => Iterable<string>;
   /** The built web viewer; without it, browsers get no viewer pages. */
@@ -47,6 +51,7 @@ export function sidecarFetch(
   debug: (message: string) => void,
   opts: FetchOptions = {},
 ) {
+  const identity = opts.identity ?? peerLookup();
   const extraOrigins = new Set(configuredOrigins.split(",").map((origin) => origin.trim()));
   const known = (host: string | undefined, port: number | undefined) => {
     if (!host) return false;
@@ -62,14 +67,16 @@ export function sidecarFetch(
     const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
     const write = WRITE_METHODS.has(req.method);
     if ((upgrade || write) && !allowedOrigin(req, extraOrigins)) return reject("Origin is not allowed", 403);
+    const tailscale = upgrade || write ? await identity(server.requestIP?.(req)?.address) : undefined;
+    const peer = tailscale ? { tailscale } : {};
     if (upgrade) {
       const viewer = VIEWER_SOCKET.exec(pathname)?.[1];
-      if (pathname === "/" && server.upgrade(req, { data: undefined })) return;
-      if (pathname === "/v2" && server.upgrade(req, { data: { v2: true } })) return;
+      if (pathname === "/" && server.upgrade(req, { data: tailscale ? peer : undefined })) return;
+      if (pathname === "/v2" && server.upgrade(req, { data: { v2: true, ...peer } })) return;
       if (
         viewer &&
         isLocalBoardId(viewer) &&
-        server.upgrade(req, { data: { viewer, reviewsOnly: new URL(req.url).searchParams.has("reviews") } })
+        server.upgrade(req, { data: { ...peer, viewer, reviewsOnly: new URL(req.url).searchParams.has("reviews") } })
       )
         return;
       return reject("Not a websocket endpoint", 400);
@@ -92,7 +99,25 @@ export function sidecarFetch(
     if (pathname === "/" && req.method === "GET") return Response.json({ success: true, boards: boards.list() });
 
     const t = performance.now();
-    const res = await handle(boards, req);
+    const audit = /^\/v2\/boards\/([^/]+)\/log$/.exec(pathname);
+    if (audit?.[1] && req.method === "GET" && boards.audit) {
+      const board = audit[1],
+        q = new URL(req.url).searchParams;
+      const after = Number(q.get("after") ?? 0),
+        limit = Number(q.get("limit") ?? 100);
+      if (
+        !isLocalBoardId(board) ||
+        !Number.isSafeInteger(after) ||
+        after < 0 ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 1000
+      )
+        return reject("Expected a valid board, after >= 0 and limit 1..1000", 400);
+      const entries = boards.audit(board, after, limit);
+      return entries ? Response.json({ board, entries }) : reject("Board not found", 404);
+    }
+    const res = await handle(boards, req, tailscale);
     if (!["/health", "/"].includes(pathname))
       debug(`rest ${req.method} ${pathname} -> ${res.status} (${(performance.now() - t).toFixed(0)} ms)`);
     return res;

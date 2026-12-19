@@ -753,6 +753,9 @@ export class Registry implements Boards {
   }
 
   private readonly loadErrors = new Map<string, string>();
+  audit(board: string, after: number, limit: number) {
+    return this.core.store.board(board) ? this.core.store.audit(board, after, limit) : null;
+  }
   importFailures() {
     return [...this.loadErrors]
       .map(([board, reason]) => ({ board, reason }))

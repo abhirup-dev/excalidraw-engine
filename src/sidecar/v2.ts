@@ -41,7 +41,7 @@ const actorKind = (kind: string) => (kind === "cli" || kind === "agent" ? "agent
 class Session implements V2Sub {
   readonly id = crypto.randomUUID();
   client: ClientInfo = { id: "", kind: "unknown" };
-  actor: { kind: string; name?: string } = { kind: "unknown" };
+  actor: import("../protocol/ops.ts").Actor = { kind: "unknown" };
   caps: string[] = [];
   hello = false;
   closed = false;
@@ -92,11 +92,12 @@ export class V2Server {
     private readonly log: (msg: string) => void = () => {},
   ) {}
 
-  open(ws: V2Socket): void {
+  open(ws: V2Socket, tailscale?: string): void {
     const s: Session = new Session(ws, () => {
       s.fail("unauthorized", `No hello within ${AUTH_TIMEOUT_MS / 1000} s`);
       this.close(ws);
     });
+    if (tailscale) s.actor = { ...s.actor, tailscale };
     this.sessions.set(ws, s);
   }
 
@@ -146,7 +147,7 @@ export class V2Server {
           });
         s.hello = true;
         s.client = m.client;
-        s.actor = { kind: actorKind(m.client.kind), ...(m.client.name ? { name: m.client.name } : {}) };
+        s.actor = { ...s.actor, kind: actorKind(m.client.kind), name: m.client.name || m.client.kind };
         // Only caps this engine implements are granted (paints follow).
         const implemented: readonly string[] = ["server-undo", "presence"];
         s.caps = (m.caps ?? []).filter((c) => (CAPS as readonly string[]).includes(c) && implemented.includes(c));
