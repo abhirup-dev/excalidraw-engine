@@ -246,9 +246,11 @@ rewrites the whole queue):
 - `IndexedDbStorage()` from `client/outbox-idb.ts`: for browsers and web views
 - `MemoryStorage`
 
-Locks for `claim`: `memoryLocks()` within one process, `leaseLocks(localStorage, ownerId)` for browser tabs (Web
-Locks need a secure context, and the tailnet viewer is plain HTTP). Keep the owner id in `sessionStorage` so a
-reloaded tab gets its own slot back.
+Use `memoryLocks()` within one process. In a browser call `new IndexedDbStorage().claim(base)`.
+Each document gets a fresh owner nonce even if another tab copied its session storage. IndexedDB serializes
+acquisition and checks the nonce within every mutation and send. Slots with queued edits take priority.
+After 15 seconds without renewal another document can claim the slot. The previous owner then loses access
+and must reload. This works over plain HTTP.
 
 Behaviour:
 - **Order and ids:** the session reads and writes the queue synchronously. Storage keeps a copy, written in order.

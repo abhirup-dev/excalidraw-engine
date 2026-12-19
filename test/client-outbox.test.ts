@@ -8,7 +8,6 @@ import { IDBFactory } from "fake-indexeddb";
 import { FileStorage } from "../client/outbox-file.ts";
 import { IndexedDbStorage } from "../client/outbox-idb.ts";
 import {
-  leaseLocks,
   MemoryStorage,
   memoryLocks,
   Outbox,
@@ -170,27 +169,35 @@ test("two tabs on one board keep separate outboxes; a tab gets its own back afte
   await tabB.close();
   expect((await Outbox.open(storage, base)).list().map((t) => t.id)).toEqual(["from-a"]);
   expect((await Outbox.open(storage, `${base}#2`)).list().map((t) => t.id)).toEqual(["from-b"]);
+});
 
-  // Browser tabs: leases in shared storage, the owner id surviving a reload (sessionStorage).
-  const shared = new Map<string, string>();
-  const kv = {
-    getItem: (k: string) => shared.get(k) ?? null,
-    setItem: (k: string, v: string) => void shared.set(k, v),
-    removeItem: (k: string) => void shared.delete(k),
-  };
+test("cloned tabs race for slots, expired owners cannot send, erase or replace recovered rows", async () => {
+  const idb = new IDBFactory();
   let now = 0;
   const timers = { setInterval: () => 0, clearInterval: () => {}, now: () => now, ttlMs: 1000 };
-  const a1 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-a", timers));
-  const b1 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-b", timers));
-  expect([a1.key, b1.key]).toEqual([base, `${base}#2`]);
-  // Tab A reloads without releasing: same owner, same slot, its queued edit is still there.
-  const a2 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-a", timers));
-  expect(a2.key).toBe(base);
-  expect(a2.list().map((t) => t.id)).toEqual(["from-a"]);
-  // A tab that closed without releasing frees its slot once the lease runs out.
-  now = 5000;
-  const c1 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-c", timers));
-  expect(c1.key).toBe(base);
+  const open = () => new IndexedDbStorage("clones", idb).claim("b", timers);
+  const [a, b] = await Promise.all([open(), open()]);
+  expect(a.key).not.toBe(b.key);
+  a.add(tx("first"), "e");
+  b.add(tx("second"), "e");
+  await Promise.all([a.flush(), b.flush()]);
+  now = 2000;
+  const [c, d] = await Promise.all([open(), open()]);
+  expect([...c.list(), ...d.list()].map((t) => t.id).sort()).toEqual(["first", "second"]);
+  let sends = 0;
+  a.sendWhenOwned(() => sends++);
+  a.remove("first");
+  a.add(tx("stale"), "e");
+  await expect(a.flush()).rejects.toThrow("ownership");
+  expect(sends).toBe(0);
+  await a.close();
+  const replacement = c.key === a.key ? c : d;
+  replacement.sendWhenOwned(() => sends++);
+  await replacement.flush();
+  expect(sends).toBe(1);
+  const rows = await new IndexedDbStorage("clones", idb).load(a.key);
+  expect(rows?.txs.map((r) => r.tx.id)).toEqual(["first"]);
+  await Promise.all([b.close(), c.close(), d.close()]);
 });
 
 test("IndexedDB storage: queue and recovery records persist across connections", async () => {

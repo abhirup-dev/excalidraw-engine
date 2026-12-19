@@ -1,6 +1,8 @@
 // Outbox storage in IndexedDB (web viewer, Android, iOS web views): one record per queued transaction in "tx"
 // (key [outbox key, seq], indexed by outbox key), each outbox's epoch in "meta", and recovery records in "recovery"
 // with generated keys.
+import { randomId } from "./id.ts";
+import { Outbox, type LeaseOptions } from "./outbox.ts";
 import type { OutboxStorage, PendingTx, Recovery, StoredOutbox } from "./outbox.ts";
 
 // 2: one record per transaction (version 1 stored each whole queue in "outbox"; nothing shipped used it).
@@ -20,14 +22,23 @@ interface ObjectStore {
   add(value: unknown): Req<unknown>;
   delete(key: Key): Req<unknown>;
   getAll(): Req<unknown[]>;
-  index(name: string): { getAll(key: Key): Req<unknown[]> };
+  index(name: string): { count(key: Key): Req<number>; getAll(key: Key): Req<unknown[]> };
   createIndex(name: string, keyPath: string): unknown;
 }
 interface Database {
   readonly objectStoreNames: { contains(name: string): boolean };
   createObjectStore(name: string, options?: { autoIncrement?: boolean; keyPath?: string | string[] }): ObjectStore;
   deleteObjectStore(name: string): void;
-  transaction(name: string, mode: "readonly" | "readwrite"): { objectStore(name: string): ObjectStore };
+  transaction(
+    name: string | string[],
+    mode: "readonly" | "readwrite",
+  ): {
+    objectStore(name: string): ObjectStore;
+    oncomplete: (() => void) | null;
+    onabort: (() => void) | null;
+    readonly error: unknown;
+    abort(): void;
+  };
   close(): void;
 }
 export interface IdbFactoryLike {
@@ -80,21 +91,100 @@ export class IndexedDbStorage implements OutboxStorage {
     return { epoch: meta?.epoch ?? null, txs };
   }
 
+  // Lease keys are arrays so they never collide with string epoch keys. A new
+  // connection gets a fresh nonce even if the browser copied sessionStorage.
+  private owner?: string;
+  private now = Date.now;
+  private ttl = 15000;
+
+  private async locked<T>(
+    key: string,
+    stores: string[],
+    fn: (t: ReturnType<Database["transaction"]>, lease?: { owner: string; until: number }) => T,
+    check = true,
+  ): Promise<T> {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const t = db.transaction(["meta", ...stores], "readwrite");
+      let value: T;
+      t.oncomplete = () => resolve(value);
+      t.onabort = () => reject(t.error ?? new Error("Outbox transaction aborted"));
+      const request = t.objectStore("meta").get([key]);
+      request.onsuccess = () => {
+        try {
+          const lease = request.result as { owner: string; until: number } | undefined;
+          if (check && this.owner && lease?.owner !== this.owner)
+            throw new Error("Outbox ownership expired. Reload to reconnect.");
+          value = fn(t, lease);
+        } catch (error) {
+          t.abort();
+          reject(error);
+        }
+      };
+    });
+  }
+
+  async claim(base: string, opts: LeaseOptions = {}): Promise<Outbox> {
+    if (this.owner) throw new Error("Use one storage connection per tab");
+    const owner = (this.owner = randomId());
+    this.now = opts.now ?? Date.now;
+    this.ttl = opts.ttlMs ?? 15000;
+    const every = opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));
+    const stop = opts.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>));
+    return Outbox.claim(this, base, {
+      prioritize: async (keys) => {
+        const index = (await this.store("tx", "readonly")).index("key");
+        const counts = await Promise.all(keys.map(key => done(index.count(key))));
+        return keys.filter((_, i) => counts[i]).concat(keys.filter((_, i) => !counts[i]));
+      },
+      tryHold: async (key) => {
+        const renew = (first: boolean) =>
+          this.locked(
+            key,
+            [],
+            (t, lease) => {
+              if (first && lease && lease.until > this.now()) return false;
+              t.objectStore("meta").put({ owner, until: this.now() + this.ttl }, [key]);
+              return true;
+            },
+            !first,
+          );
+        if (!(await renew(true))) return null;
+        const timer = every(() => void renew(false).catch(() => stop(timer)), Math.max(1, Math.floor(this.ttl / 3)));
+        return async () => {
+          stop(timer);
+          await this.locked(
+            key,
+            [],
+            (t, lease) => {
+              if (lease?.owner === owner) t.objectStore("meta").delete([key]);
+            },
+            false,
+          );
+        };
+      },
+    });
+  }
+
+  async authorize(key: string, send: () => void): Promise<void> {
+    await this.locked(key, [], () => send());
+  }
+
   async putTx(key: string, seq: number, tx: PendingTx): Promise<void> {
-    await done((await this.store("tx", "readwrite")).put({ key, seq, tx }));
+    await this.locked(key, ["tx"], (t) => t.objectStore("tx").put({ key, seq, tx }));
   }
 
   async deleteTx(key: string, seq: number): Promise<void> {
-    await done((await this.store("tx", "readwrite")).delete([key, seq]));
+    await this.locked(key, ["tx"], (t) => t.objectStore("tx").delete([key, seq]));
   }
 
   async setEpoch(key: string, epoch: string | null): Promise<void> {
-    await done((await this.store("meta", "readwrite")).put({ epoch }, key));
+    await this.locked(key, [], (t) => t.objectStore("meta").put({ epoch }, key));
   }
 
   async saveRecovery(record: Omit<Recovery, "location">): Promise<string> {
-    const id = await done((await this.store("recovery", "readwrite")).add(record));
-    return `indexeddb:${this.name}/recovery/${String(id)}`;
+    const req = await this.locked(record.key, ["recovery"], (t) => t.objectStore("recovery").add(record));
+    return `indexeddb:${this.name}/recovery/${String(req.result)}`;
   }
 
   /** Every recovery record kept, oldest first (for a surface's "recovered edits" screen). */

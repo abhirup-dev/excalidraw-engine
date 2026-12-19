@@ -44,6 +44,7 @@ export interface Recovery {
  */
 export interface OutboxStorage {
   /** The outbox stored under `key`, or null when there is none. */
+  authorize?(key: string, send: () => void): Promise<void>;
   load(key: string): Promise<StoredOutbox | null>;
   /** Stores one transaction's record. */
   putTx(key: string, seq: number, tx: PendingTx): Promise<void>;
@@ -89,6 +90,7 @@ export class MemoryStorage implements OutboxStorage {
  * for as long as it is open. `tryHold` answers a release function, or null when someone else holds `name`.
  */
 export interface OutboxLocks {
+  prioritize?(keys: string[]): Promise<string[]>;
   tryHold(name: string): Promise<(() => void) | null>;
 }
 
@@ -104,53 +106,12 @@ export function memoryLocks(): OutboxLocks {
   };
 }
 
-/** The slice of the Web Storage API leases use (localStorage, shared by an origin's tabs). */
-export interface KeyValue {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
 export interface LeaseOptions {
   /** A lease not renewed for this long is free (a tab that closed without releasing). Default 15 s. */
   readonly ttlMs?: number;
   readonly now?: () => number;
   readonly setInterval?: (fn: () => void, ms: number) => unknown;
   readonly clearInterval?: (handle: unknown) => void;
-}
-
-/**
- * Locks for browser tabs as renewed leases in `shared` (localStorage). Web Locks would be simpler, but they need a
- * secure context and the tailnet viewer is plain HTTP. `owner` identifies this tab across reloads (keep it in
- * sessionStorage), so a reloaded tab gets its own slot, and its queue, back at once.
- */
-export function leaseLocks(shared: KeyValue, owner: string, opts: LeaseOptions = {}): OutboxLocks {
-  const ttl = opts.ttlMs ?? 15_000;
-  const now = opts.now ?? Date.now;
-  const every = opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));
-  const stop = opts.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>));
-  const slot = (name: string) => `agent-boards-lease:${name}`;
-  const read = (name: string): { owner: string; until: number } | null => {
-    try {
-      return JSON.parse(shared.getItem(slot(name)) ?? "null");
-    } catch {
-      return null;
-    }
-  };
-  const write = (name: string) => shared.setItem(slot(name), JSON.stringify({ owner, until: now() + ttl }));
-  return {
-    async tryHold(name) {
-      const lease = read(name);
-      if (lease && lease.owner !== owner && lease.until > now()) return null;
-      write(name);
-      if (read(name)?.owner !== owner) return null;
-      const timer = every(() => write(name), Math.max(1, Math.floor(ttl / 3)));
-      return () => {
-        stop(timer);
-        if (read(name)?.owner === owner) shared.removeItem(slot(name));
-      };
-    },
-  };
 }
 
 export interface OutboxCap {
@@ -160,7 +121,10 @@ export interface OutboxCap {
 export const DEFAULT_CAP: OutboxCap = { maxOps: 5000, maxBytes: 20 * 1024 * 1024 };
 
 export class OutboxFullError extends Error {
-  constructor(readonly ops: number, readonly bytes: number) {
+  constructor(
+    readonly ops: number,
+    readonly bytes: number,
+  ) {
     super(`Outbox full: ${ops} ops (${Math.round(bytes / 1024)} KB) waiting for the engine`);
   }
 }
@@ -221,7 +185,7 @@ export class Outbox {
 
   /**
    * Opens this tab's own outbox for `base` (outboxKey): the first slot no other tab holds, held until `close()`.
-   * A reloaded tab gets its slot back (see leaseLocks), so its queued edits are replayed; two tabs on one board keep
+   * Two tabs on one board keep
    * separate queues and never overwrite each other.
    */
   static async claim(
@@ -230,8 +194,8 @@ export class Outbox {
     locks: OutboxLocks,
     cap: Partial<OutboxCap> = {},
   ): Promise<Outbox> {
-    for (let slot = 1; slot <= MAX_SLOTS; slot++) {
-      const key = slot === 1 ? base : `${base}#${slot}`;
+    const keys = Array.from({ length: MAX_SLOTS }, (_, i) => i === 0 ? base : `${base}#${i + 1}`);
+    for (const key of locks.prioritize ? await locks.prioritize(keys) : keys) {
       const release = await locks.tryHold(key);
       if (!release) continue;
       const box = await Outbox.open(storage, key, cap);
@@ -244,8 +208,14 @@ export class Outbox {
   /** Gives up this outbox's slot (after the last write lands); it stays in storage for whoever claims the slot. */
   async close(): Promise<void> {
     await this.writes;
-    this.release?.();
+    await this.release?.();
     this.release = null;
+  }
+
+  sendWhenOwned(send: () => void): void {
+    if (!this.storage.authorize) return send();
+    const authorize = this.storage.authorize.bind(this.storage);
+    this.write(() => authorize(this.key, send));
   }
 
   list(): readonly PendingTx[] {

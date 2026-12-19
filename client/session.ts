@@ -318,7 +318,11 @@ export class Session {
   private sendTx(tx: PendingTx): void {
     if (this.inFlight.has(tx.id)) return;
     this.inFlight.add(tx.id);
-    this.raw({ type: "tx", board: this.opts.board, ...tx });
+    const socket = this.ws;
+    this.outbox.sendWhenOwned(() => {
+      if (this.ws === socket && this.inFlight.has(tx.id) && this.isSynced() && this.outbox.list().includes(tx))
+        this.raw({ type: "tx", board: this.opts.board, ...tx });
+    });
   }
 
   private subscribe(): void {
@@ -377,10 +381,13 @@ export class Session {
     }
     if (this.resyncs === 1) return this.subscribe();
     this.setState("syncing", why);
-    this.resyncTimer = this.timers.set(() => {
-      this.resyncTimer = null;
-      if (this.ws) this.subscribe();
-    }, this.delay(this.resyncs - 2));
+    this.resyncTimer = this.timers.set(
+      () => {
+        this.resyncTimer = null;
+        if (this.ws) this.subscribe();
+      },
+      this.delay(this.resyncs - 2),
+    );
   }
 
   private receive(data: unknown): void {
@@ -518,7 +525,10 @@ export class Session {
     if (this.role === "view" || this.role === "comment") return this.setState("read-only", null);
     if (this.outbox.full) {
       const { ops, bytes } = this.outbox.size;
-      return this.setState("read-only", `Outbox full: ${ops} ops (${Math.round(bytes / 1024)} KB) waiting for the engine`);
+      return this.setState(
+        "read-only",
+        `Outbox full: ${ops} ops (${Math.round(bytes / 1024)} KB) waiting for the engine`,
+      );
     }
     this.setState(this.outbox.list().length ? "pending" : "live", null);
   }
