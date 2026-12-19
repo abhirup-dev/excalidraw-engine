@@ -71,7 +71,15 @@ test("an arrow's start/end become bindings, and the shapes list the arrow", asyn
     { id: "b", type: "rectangle", x: 400, y: 0, width: 100, height: 60 },
   ]);
   await h.sync();
-  h.board.create({ id: "link", type: "arrow", x: 0, y: 0, start: { id: "a" }, end: { id: "b" }, label: { text: "go" } });
+  h.board.create({
+    id: "link",
+    type: "arrow",
+    x: 0,
+    y: 0,
+    start: { id: "a" },
+    end: { id: "b" },
+    label: { text: "go" },
+  });
   const { ops } = await h.sync();
   // The new arrow and its label are created; the two existing shapes only gain the back-link.
   expect(ops.filter((o) => o.op === "create").map((o) => (o.op === "create" ? o.element.id : ""))).toEqual([
@@ -93,7 +101,14 @@ test("an arrow's start/end become bindings, and the shapes list the arrow", asyn
 test("only changed elements and their dependents are prepared", async () => {
   const h = harness();
   h.board.batch([
-    ...Array.from({ length: 20 }, (_, i) => ({ id: `n${i}`, type: "rectangle", x: i * 150, y: 300, width: 100, height: 50 })),
+    ...Array.from({ length: 20 }, (_, i) => ({
+      id: `n${i}`,
+      type: "rectangle",
+      x: i * 150,
+      y: 300,
+      width: 100,
+      height: 50,
+    })),
     { id: "box", type: "rectangle", x: 0, y: 0, width: 160, height: 80, label: { text: "Hi" } },
   ]);
   await h.sync();
@@ -195,4 +210,39 @@ test("a container brought to the front takes its generated label with it", async
   await h.sync();
   const order = [...h.canonical.values()].sort((a, b) => ((a.index as string) < (b.index as string) ? -1 : 1));
   expect(order.map((e) => e.id)).toEqual(["top", "box", "box-label"]);
+});
+
+/** A raw model as the engine holds a stored board (complete elements; labels are their own text elements). */
+async function storedBoard() {
+  const h = harness();
+  h.board.create({ id: "box", type: "rectangle", x: 0, y: 0, width: 120, height: 60, label: { text: "Old" } });
+  h.board.create({ id: "other", type: "rectangle", x: 300, y: 0, width: 80, height: 40 });
+  await h.sync();
+  const board = new Board(undefined, undefined, { elements: [...h.canonical.values()], blocks: [], snapshots: [] });
+  const canonical = h.canonical;
+  const run = (changed: string[]) =>
+    ingest({ changed, removed: [], raw: board.elements as Map<string, Raw>, canonical }, (els) => prepareElements(els));
+  return { board, canonical, run };
+}
+
+test("label shorthand on a stored container replaces its existing label text", async () => {
+  const { board, run } = await storedBoard();
+  expect(board.elements.has("box-label")).toBe(true);
+  board.update("box", { label: { text: "New" } });
+  const { ops } = await run(["box"]);
+  const label = ops.find((o) => o.op === "set" && o.id === "box-label") as { fields: Record<string, unknown> };
+  expect(label?.fields).toMatchObject({ text: "New", originalText: "New" });
+  expect(ops.filter((o) => o.op === "create")).toEqual([]); // no second label
+});
+
+test("a stored container brought to the front takes its label text with it", async () => {
+  const { board, canonical, run } = await storedBoard();
+  const top = [...canonical.values()]
+    .map((e) => e.index as string)
+    .sort()
+    .at(-1) as string;
+  board.update("box", { index: `${top}V` });
+  const { ops } = await run(["box"]);
+  const label = ops.find((o) => o.op === "set" && o.id === "box-label") as { fields: { index?: string } };
+  expect(label?.fields.index && label.fields.index > `${top}V`).toBe(true);
 });

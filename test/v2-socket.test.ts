@@ -161,7 +161,7 @@ test("the sender gets an ack, everyone else a delta; v1 and v2 see each other's 
     (m) => m.type === "delta" && (m.elements as CanonicalElement[]).some((e) => e.x === 99),
     "v1 delta",
   );
-  expect(fromV1).toMatchObject({ tx: { client: "v1", actor: { kind: "engine" } } });
+  expect(fromV1).toMatchObject({ tx: { client: "rest", actor: { kind: "agent" } } });
   await b.next((m) => m.type === "delta" && m.rev === fromV1.rev, "v1 delta at b");
 
   // Nacks: a stale ifRev, too many ops, an invalid op. Nothing applied, no delta.

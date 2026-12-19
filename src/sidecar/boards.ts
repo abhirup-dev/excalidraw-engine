@@ -3,9 +3,14 @@
 // the canonical elements derived from it (what the mods see), its undo history, and the mod sockets subscribed to it.
 // REST or a WebSocket loads a board on first use. The SDK step is injected, so this is unit-tested without it.
 //
-// Derivation is incremental: after a raw change only the changed elements and their dependents go through ingest
-// (src/core/ingest.ts), and the resulting ops commit as one transaction on the canonical store. A patch is exactly
-// what the transaction changed.
+// Writes go through one queue per board (Live.run): a v1 write edits the raw model, derives the change (only the
+// changed elements and their dependents go through ingest, src/core/ingest.ts) and commits it to the canonical store
+// as the writer's client and actor before its caller hears back; a v2 transaction commits in the same queue, so
+// nothing commits while a v1 change is converting. A commit is all or nothing (chunked at MAX_OPS inside one SQLite
+// transaction); a rejected one puts the raw model back and the caller gets the error. The raw model is editable only
+// inside a write; after a commit it holds the write's raw elements (which derive to what was committed) and the
+// store's state for everything else a commit changed (v2 transactions included). A patch is exactly what the
+// transaction changed.
 //
 // Persistence is the store: a board it holds loads from its canonical elements, blocks and snapshots (the raw model
 // starts as those complete elements; shorthand is gone once ingested), with its revision. A board only the legacy
@@ -19,8 +24,8 @@ import {
   Board,
   type BoardChange,
   type BoardElement,
+  BoardError,
   type BoardState,
-  BoardError as CameraError,
   type Snapshot,
 } from "../board/store.ts";
 import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoard } from "../canvas/protocol.ts";
@@ -35,6 +40,7 @@ import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyTx, type Op } from "../core/tx.ts";
 import { logger } from "../log/log.mjs";
 import {
+  type Author,
   type CanonicalElement,
   type ClientInfo,
   type ClientMessage as ClientMessageV2,
@@ -51,7 +57,7 @@ import {
 import type { BoardSaver, SavedBoard } from "./save.ts";
 import type { RawElement } from "./seeds.ts";
 import { BoardUndo } from "./undo.ts";
-import { Writer } from "./writer.ts";
+import { ENGINE, Writer } from "./writer.ts";
 
 const debug = logger("sidecar").debug;
 
@@ -65,6 +71,8 @@ export interface Remote {
 /** A mod socket (or a relay's); it receives board frames as JSON text. */
 export interface Viewer {
   send(data: string): void;
+  /** Who its edits are committed as (default: an anonymous mod). */
+  readonly author?: Author;
   /** False for clients that draw with their own renderer (web viewers): they get no `paints`. Default true. */
   readonly paints?: boolean;
 }
@@ -79,6 +87,10 @@ export interface V2Sub {
 }
 
 const serverUndo = (sub: V2Sub) => sub.caps?.includes("server-undo") ?? false;
+
+/** A legacy board's first commit. */
+const IMPORT: Author = { client: "engine", actor: { kind: "import" } };
+const MOD: Author = { client: "v1-mod", actor: { kind: "human" } };
 
 /** The SDK step for a subset of raw elements: complete elements (generated labels included), any order. */
 export type Convert = PrepareFn;
@@ -119,8 +131,10 @@ class Live {
   private readonly seenSnapshots = new Map<string, unknown>();
   /** Snapshots from a legacy file, converted to canonical elements by the first derivation. */
   private legacySnapshots: Snapshot[] = [];
-  private converting: Promise<void> | null = null;
-  private dirty = false;
+  /** Every change of this board runs here, one at a time: v1 writes (change, derive, commit), v2 transactions. */
+  private queue: Promise<unknown> = Promise.resolve();
+  /** True while a v1 write's job runs: the only time the raw model may change. */
+  private writing = false;
   private hasScene: boolean;
   /** The canonical store this board commits to. */
   readonly canon: Store;
@@ -149,8 +163,12 @@ class Live {
       };
       this.rev = row.rev;
     }
-    const changed = () => void this.reconvert();
-    this.store = new Board(changed, changed, state);
+    this.store = new Board(
+      () => {},
+      () => {},
+      state,
+      () => this.writing,
+    );
     // What the store already holds needs no derivation.
     if (row) for (const [key, el] of this.store.elements) this.seen.set(key, el);
     if (row) for (const [key, block] of this.store.blocks) this.seenBlocks.set(key, block);
@@ -169,6 +187,7 @@ class Live {
         prepared: (id) => this.prepared.get(id) as Readonly<Record<string, unknown>> | undefined,
       },
       (canUndo, canRedo) => this.broadcast({ type: "history", canUndo, canRedo }),
+      (job, who) => this.write(() => job(), who),
     );
   }
 
@@ -177,20 +196,67 @@ class Live {
     return { ...(this.blobs ? attachMedia(e, this.blobs, this.id) : e) } as unknown as BoardElement;
   }
 
-  /** Resolves when no derivation is running or queued. */
+  /** Resolves when no write or transaction is running or queued. */
   async settled(): Promise<void> {
-    while (this.converting) await this.converting;
+    let q: Promise<unknown>;
+    do {
+      q = this.queue;
+      await q;
+    } while (q !== this.queue);
   }
 
-  /** A restored board must finish its first derivation before a subscriber sees a scene. */
+  /** A legacy board must finish its first derivation before a subscriber sees a scene. */
   ready(): Promise<boolean> | undefined {
     if (this.hasScene) return;
-    return (this.converting ?? this.reconvert()).then(() => this.hasScene);
+    return this.run(() => this.importLegacy()).then(() => this.hasScene);
+  }
+
+  /** Runs `job` after every change queued before it (one at a time per board). */
+  run<T>(job: () => T | Promise<T>): Promise<T> {
+    const next = this.queue.then(job);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * One v1 change: `job` edits the raw model, the change is derived and committed as `who`, then the raw model shows
+   * what the store holds. Resolves with the job's result once committed; on any error nothing is committed, the raw
+   * model is put back and the error is thrown.
+   */
+  write<T>(job: (b: Board) => T | Promise<T>, who: Author): Promise<T> {
+    return this.run(async () => {
+      if (!this.hasScene) await this.importLegacy();
+      const saved = this.store.save();
+      this.writing = true;
+      try {
+        const result = await job(this.store);
+        this.writing = false;
+        await this.derive(who);
+        return result;
+      } catch (e) {
+        this.store.restore(saved);
+        throw e;
+      } finally {
+        this.writing = false;
+      }
+    });
+  }
+
+  /** A board only the legacy folder has: its first derivation commits it (elements the store rejects are logged). */
+  private async importLegacy(): Promise<void> {
+    if (this.hasScene) return;
+    try {
+      await this.derive(IMPORT, true);
+      this.hasScene = true;
+      await this.importSnapshots();
+    } catch (e) {
+      this.log(`${this.id} conversion failed: ${String(e)}`);
+    }
   }
 
   async camera(body: Record<string, unknown>) {
-    if (!this.viewers.size) throw new CameraError("Open the board in a viewer first", 409);
-    await this.converting;
+    if (!this.viewers.size) throw new BoardError("Open the board in a viewer first", 409);
+    await this.settled();
     const shot = cameraShot(body, this.prepared as unknown as ReadonlyMap<string, CanvasElement>);
     this.broadcast(shot);
     return { success: true, subscribers: this.viewers.size, shot };
@@ -242,18 +308,6 @@ class Live {
     send({ type: "history", canUndo: this.writer.canUndo, canRedo: this.writer.canRedo });
   }
 
-  /** Derives the raw changes and broadcasts what changed. One derivation at a time; the latest state wins. */
-  reconvert(): Promise<void> {
-    this.dirty = true;
-    // Finish the current turn's edit batch before taking the first derivation snapshot.
-    this.converting ??= new Promise<void>((resolve) => setImmediate(resolve))
-      .then(() => this.loop())
-      .finally(() => {
-        this.converting = null;
-      });
-    return this.converting;
-  }
-
   /** Image data leaves the elements for the blob store. A bad image is logged and kept inline. */
   private detach(op: Op): Op {
     const blobs = this.blobs;
@@ -272,41 +326,43 @@ class Live {
     return op;
   }
 
-  /** Commits derived ops (v1 changes) as engine transactions; publishes each once the SQLite transaction is done. */
-  private commit(input: Op[]): CanonicalElement[] {
-    // Blob references need the board row, so it exists before images are detached (all in one SQLite transaction).
-    const acks = this.canon.atomic(() => {
-      if (this.blobs && !this.canon.board(this.id)) this.canon.createBoard(this.id, { now: Date.now() });
-      return this.apply(input.map((op) => this.detach(op)));
-    });
-    const changed = new Map<string, CanonicalElement>();
-    for (const ack of acks) {
-      this.committed(ack);
-      for (const e of ack.elements) changed.set(e.id, e);
-    }
-    return [...changed.values()];
-  }
-
-  private apply(ops: Op[]): Ack[] {
-    const tx = (list: Op[]) =>
+  /**
+   * Commits derived ops as `who`, all or nothing: chunks of at most MAX_OPS in one SQLite transaction, and a rejected
+   * chunk throws (nothing commits). `lenient` (a legacy import, no caller to tell) applies what it can op by op and
+   * logs the rest. Each transaction is published once the SQLite transaction is done.
+   */
+  private commit(input: Op[], who: Author, lenient = false): Ack[] {
+    const tx = (ops: Op[]) =>
       applyTx(
         this.canon,
         this.id,
-        { id: crypto.randomUUID(), client: "v1", actor: { kind: "engine" }, ops: list },
-        {
-          create: true,
-        },
+        { id: crypto.randomUUID(), client: who.client, actor: who.actor, ops },
+        { create: true },
       );
-    const all = tx(ops);
-    if (all.ok) return [all];
-    // One bad element must not wedge the board: apply what is valid, log the rest.
-    this.log(`${this.id} derivation rejected (${all.message}); applying op by op`);
-    const acks: Ack[] = [];
-    for (const op of ops) {
-      const one = tx([op]);
-      if (one.ok) acks.push(one);
-      else this.log(`${this.id} skipped ${op.op}: ${one.message}`);
-    }
+    // Blob references need the board row, so it exists before images are detached (all in one SQLite transaction).
+    const acks = this.canon.atomic(() => {
+      if (this.blobs && !this.canon.board(this.id)) this.canon.createBoard(this.id, { now: Date.now() });
+      const ops = input.map((op) => this.detach(op));
+      const out: Ack[] = [];
+      for (let i = 0; i < ops.length; i += MAX_OPS) {
+        const chunk = ops.slice(i, i + MAX_OPS);
+        const all = tx(chunk);
+        if (all.ok) {
+          out.push(all);
+          continue;
+        }
+        if (!lenient)
+          throw new BoardError(`Change not committed: ${all.message}`, all.code === "precondition_failed" ? 409 : 400);
+        this.log(`${this.id} import rejected (${all.message}); applying op by op`);
+        for (const op of chunk) {
+          const one = tx([op]);
+          if (one.ok) out.push(one);
+          else this.log(`${this.id} skipped ${op.op}: ${one.message}`);
+        }
+      }
+      return out;
+    });
+    for (const ack of acks) this.committed(ack);
     return acks;
   }
 
@@ -415,8 +471,13 @@ class Live {
     this.v2.add(sub);
   }
 
-  /** One v2 transaction from `sub`: committed and published (deltas to the others), answered with ack or nack. */
-  v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): ServerMessageV2 {
+  /** One v2 transaction from `sub`, in the board's queue: committed and published (deltas to the others). */
+  v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): Promise<ServerMessageV2> {
+    return this.run(() => this.v2Commit(sub, m));
+  }
+
+  /** Commits a v2 transaction and answers it with ack or nack. */
+  private v2Commit(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): ServerMessageV2 {
     const nack = (code: NackCodeV2, message: string, rev?: number): ServerMessageV2 => ({
       type: "nack",
       board: this.id,
@@ -470,7 +531,11 @@ class Live {
    * Undoes (or redoes) the session's client's last step as a new transaction from that client, published like any
    * commit (a delta to every v2 subscriber, the requester included: it has no client tx id to ack). Answers history.
    */
-  v2Undo(sub: V2Sub, from: "undo" | "redo"): ServerMessageV2 {
+  v2Undo(sub: V2Sub, from: "undo" | "redo"): Promise<ServerMessageV2> {
+    return this.run(() => this.v2UndoNow(sub, from));
+  }
+
+  private v2UndoNow(sub: V2Sub, from: "undo" | "redo"): ServerMessageV2 {
     const client = sub.client.id;
     const ops = this.undo.take(client, from);
     if (ops?.length) {
@@ -511,57 +576,76 @@ class Live {
     }
   }
 
-  private async loop(): Promise<void> {
-    while (this.dirty) {
-      this.dirty = false;
-      const t0 = performance.now();
-      const raw = new Map(this.store.elements);
-      const changed = [...raw].flatMap(([id, el]) => (this.seen.get(id) === el ? [] : [id]));
-      const removed = [...this.seen.keys()].filter((id) => !raw.has(id));
-      const blocks = new Map(this.store.blocks);
-      const putBlocks = [...blocks.values()].filter((b) => this.seenBlocks.get(b.id) !== b);
-      const dropBlocks = [...this.seenBlocks.keys()].filter((id) => !blocks.has(id));
-      const snapshots = new Map(this.store.snapshots);
-      const saveSnapshots = [...snapshots].flatMap(([name, snap]) =>
-        this.seenSnapshots.get(name) === snap ? [] : [name],
+  /**
+   * Derives what changed in the raw model since the last commit (elements, blocks, snapshots) and commits it as
+   * `who`; then the raw model shows the store's state for everything touched. Throws (nothing committed, nothing
+   * marked handled) when conversion or the commit fails.
+   */
+  private async derive(who: Author, lenient = false): Promise<void> {
+    const t0 = performance.now();
+    const raw = new Map(this.store.elements);
+    const changed = [...raw].flatMap(([id, el]) => (this.seen.get(id) === el ? [] : [id]));
+    const removed = [...this.seen.keys()].filter((id) => !raw.has(id));
+    const blocks = new Map(this.store.blocks);
+    const putBlocks = [...blocks.values()].filter((b) => this.seenBlocks.get(b.id) !== b);
+    const dropBlocks = [...this.seenBlocks.keys()].filter((id) => !blocks.has(id));
+    const saveSnapshots = [...this.store.snapshots].flatMap(([name, snap]) =>
+      this.seenSnapshots.get(name) === snap ? [] : [name],
+    );
+    if (!changed.length && !removed.length && !putBlocks.length && !dropBlocks.length && !saveSnapshots.length) return;
+    const { ops, prepared } =
+      changed.length || removed.length
+        ? await ingest(
+            { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: new Map(this.prepared) },
+            this.convert,
+          )
+        : { ops: [] as Op[], prepared: 0 };
+    // A block's source and geometry commit together; snapshots see the state after this derivation.
+    ops.push(
+      ...putBlocks.map((block): Op => ({ op: "block.put", block })),
+      ...dropBlocks.map((id): Op => ({ op: "block.delete", id })),
+      ...saveSnapshots.map((name): Op => ({ op: "snapshot.save", name })),
+    );
+    const acks = ops.length ? this.commit(ops, who, lenient) : [];
+
+    // Elements this write changed keep their raw form: agent shorthand (label, start, end) derives to exactly what
+    // was committed, and v1 reads show it. Anything else the commit changed that the raw model has is shown as the
+    // store holds it; generated elements (labels from shorthand) stay out of the raw model, as before.
+    for (const id of changed) this.seen.set(id, raw.get(id));
+    for (const id of removed) this.seen.delete(id);
+    const touched = new Set(changed);
+    const others = [
+      ...new Set(acks.flatMap((a) => a.elements.map((e) => e.id)).filter((id) => !touched.has(id) && raw.has(id))),
+    ];
+    if (others.length) {
+      const kept = others.flatMap((id) => {
+        const e = this.prepared.get(id);
+        return e ? [this.inline(e)] : [];
+      });
+      this.store.adopt(
+        kept,
+        others.filter((id) => !this.prepared.has(id)),
       );
-      if (!changed.length && !removed.length && !putBlocks.length && !dropBlocks.length && !saveSnapshots.length) {
-        this.hasScene = true;
-        await this.importSnapshots();
-        continue;
-      }
-      try {
-        const { ops, prepared } =
-          changed.length || removed.length
-            ? await ingest(
-                { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: this.prepared },
-                this.convert,
-              )
-            : { ops: [] as Op[], prepared: 0 };
-        // A block's source and geometry commit together; snapshots see the state after this derivation.
-        ops.push(
-          ...putBlocks.map((block): Op => ({ op: "block.put", block })),
-          ...dropBlocks.map((id): Op => ({ op: "block.delete", id })),
-          ...saveSnapshots.map((name): Op => ({ op: "snapshot.save", name })),
-        );
-        const elements = ops.length ? this.commit(ops) : [];
-        for (const id of changed) this.seen.set(id, raw.get(id));
-        for (const id of removed) this.seen.delete(id);
-        for (const b of putBlocks) this.seenBlocks.set(b.id, b);
-        for (const id of dropBlocks) this.seenBlocks.delete(id);
-        for (const name of saveSnapshots) this.seenSnapshots.set(name, snapshots.get(name));
-        this.hasScene = true;
-        await this.importSnapshots();
-        if (!elements.length) continue;
-        const ms = (performance.now() - t0).toFixed(1);
-        const up = elements.filter((e) => !e.isDeleted).length;
-        this.log(
-          `${this.id} rev ${this.rev}: ${up} up, ${elements.length - up} removed, ${prepared} prepared (${ms} ms)`,
-        );
-      } catch (e) {
-        this.log(`${this.id} conversion failed: ${String(e)}`);
+      for (const id of others) {
+        const el = this.store.elements.get(id);
+        if (el) this.seen.set(id, el);
+        else this.seen.delete(id);
       }
     }
+    for (const b of putBlocks) this.seenBlocks.set(b.id, b);
+    for (const id of dropBlocks) this.seenBlocks.delete(id);
+    for (const name of saveSnapshots) {
+      const row = this.canon.snapshot(this.id, name);
+      if (!row) continue;
+      const snap = rawSnapshot(row, (e) => this.inline(e));
+      this.store.adoptSnapshot(snap);
+      this.seenSnapshots.set(name, snap);
+    }
+    const elements = acks.flatMap((a) => a.elements);
+    if (!elements.length) return;
+    const ms = (performance.now() - t0).toFixed(1);
+    const up = elements.filter((e) => !e.isDeleted).length;
+    this.log(`${this.id} rev ${this.rev}: ${up} up, ${elements.length - up} removed, ${prepared} prepared (${ms} ms)`);
   }
 
   /** A legacy file's snapshots, once its scene is committed: their raw elements become canonical ones. */
@@ -638,12 +722,17 @@ export class Registry implements Boards {
     return this.get(id).store;
   }
 
-  change(id: string, job: () => Promise<BoardChange | undefined>): Promise<void> {
-    return this.get(id).writer.applyChange(job);
+  /** A v1 change of the board model, committed as `who` before it resolves (rejects with the commit's error). */
+  write<T>(id: string, job: (b: Board) => T | Promise<T>, who: Author): Promise<T> {
+    return this.get(id).write(job, who);
   }
 
-  reset<T>(id: string, job: () => T): Promise<T> {
-    return this.get(id).writer.reset(job);
+  change(id: string, job: () => Promise<BoardChange | undefined>, who: Author = ENGINE): Promise<void> {
+    return this.get(id).writer.applyChange(job, who);
+  }
+
+  reset<T>(id: string, job: () => T, who: Author = ENGINE): Promise<T> {
+    return this.get(id).writer.reset(job, who);
   }
 
   info(id: string): BoardInfo {
@@ -729,12 +818,12 @@ export class Registry implements Boards {
   }
 
   /** A v2 transaction on a board the session is subscribed to. */
-  v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): ServerMessageV2 {
+  v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): Promise<ServerMessageV2> {
     return this.get(m.board).v2Transact(sub, m);
   }
 
   /** Server undo or redo for a session with the `server-undo` cap; answers its history. */
-  v2Undo(sub: V2Sub, id: string, from: "undo" | "redo"): ServerMessageV2 {
+  v2Undo(sub: V2Sub, id: string, from: "undo" | "redo"): Promise<ServerMessageV2> {
     return this.get(id).v2Undo(sub, from);
   }
 
@@ -756,12 +845,17 @@ export class Registry implements Boards {
   }
 
   /** Edits from a mod. `preview` is answered by the caller (it needs the paint generator). */
-  async onClient(v: Viewer, board: string, m: Exclude<ClientMessage, { type: "preview" }>): Promise<void> {
+  async onClient(
+    v: Viewer,
+    board: string,
+    m: Exclude<ClientMessage, { type: "preview" }>,
+    who: Author = v.author ?? MOD,
+  ): Promise<void> {
     if (m.type === "subscribe") return this.subscribe(v, board);
     if (m.type === "unsubscribe") return Promise.resolve(this.unsubscribe(v, board));
     if (splitBoard(board).machine !== null) return Promise.resolve(this.relay?.send(board, m));
     const { writer } = this.get(board);
-    if (m.type === "ops") return writer.apply(m.ops, m.history !== "local");
-    return m.type === "undo" ? writer.undo() : writer.redo();
+    if (m.type === "ops") return writer.apply(m.ops, m.history !== "local", who);
+    return m.type === "undo" ? writer.undo(who) : writer.redo(who);
   }
 }

@@ -3,6 +3,7 @@
 // health). A plain (boards, Request) -> Response function, so tests need no port.
 import { BUILD } from "../version.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
+import type { Author } from "../protocol/index.ts";
 import { collectFiles } from "./media.ts";
 import { compileMermaidBlock } from "./mermaid-block.ts";
 import { render } from "./render.ts";
@@ -22,8 +23,21 @@ export interface Boards {
   camera?(id: string, body: Record<string, unknown>): Promise<unknown>;
   info(id: string): BoardInfo;
   list(): BoardInfo[];
-  change?(id: string, job: () => Promise<BoardChange | undefined>): Promise<void>;
-  reset?<T>(id: string, job: () => T): Promise<T>;
+  /** Runs a change of the board model and commits it as `who`; resolves after the commit, rejects with its error. */
+  write?<T>(id: string, job: (b: Board) => T | Promise<T>, who: Author): Promise<T>;
+  change?(id: string, job: () => Promise<BoardChange | undefined>, who: Author): Promise<void>;
+  reset?<T>(id: string, job: () => T, who: Author): Promise<T>;
+}
+
+/**
+ * Who a REST request writes as: the client id from `X-Client-Id` (the CLI sends one; default "rest") and an agent
+ * actor named by `X-Actor-Name` when given.
+ */
+export function restAuthor(req: Request): Author {
+  const clean = (v: string | null) => (v && /^[\x20-\x7e]{1,128}$/.test(v) ? v : undefined);
+  const client = clean(req.headers.get("x-client-id")) ?? "rest";
+  const name = clean(req.headers.get("x-actor-name"));
+  return { client, actor: { kind: "agent", ...(name ? { name } : {}) } };
 }
 
 /** Identity the upstream CLI checks on /health before it writes anything. */
@@ -61,6 +75,8 @@ export async function handle(boards: Boards, req: Request): Promise<Response> {
 async function route(boards: Boards, id: string, req: Request, path: string, q: URLSearchParams): Promise<Response> {
   const b = boards.board(id);
   const key = `${req.method} ${path}`;
+  const who = restAuthor(req);
+  const write: Write = (job) => boards.write?.(id, job, who) ?? Promise.resolve(job(b));
   if (key === "POST /api/camera" && boards.camera) return json(await boards.camera(id, await body(req)));
   if (key === "GET /health") {
     const info = boards.info(id);
@@ -79,37 +95,46 @@ async function route(boards: Boards, id: string, req: Request, path: string, q: 
   if (path.startsWith("/api/elements"))
     return elements(b, req, path.slice("/api/elements".length), {
       q,
-      reset: (job) => boards.reset?.(id, job) ?? Promise.resolve(job()),
+      write,
+      reset: (job) => boards.reset?.(id, job, who) ?? Promise.resolve(job()),
     });
-  if (path.startsWith("/api/snapshots")) return snapshots(b, req, path.slice("/api/snapshots".length));
+  if (path.startsWith("/api/snapshots")) return snapshots(b, req, path.slice("/api/snapshots".length), write);
   if (key === "GET /api/scene") return json({ elements: b.list(), blocks: [...b.blocks.values()] });
   if (key === "GET /api/blocks") return json({ blocks: [...b.blocks.values()] });
   const blockPath = /^\/api\/blocks\/([^/]+)(\/detach)?$/.exec(path);
   if (blockPath?.[1]) {
     const blockId = decodeURIComponent(blockPath[1]);
     if (!isBlockId(blockId)) throw new BoardError("Use a block ID of up to 64 letters, digits, hyphens or underscores");
-    return block(b, req, { id: blockId, detach: !!blockPath[2] }, (job) => boards.change?.(id, job) ?? job());
+    return block(b, req, { id: blockId, detach: !!blockPath[2] }, (job) => boards.change?.(id, job, who) ?? job());
   }
   if (key === "POST /api/export/image") return screenshot(b, await body(req));
   return fail(`Not found: ${req.method} ${path}`, 404);
 }
 
+/** Runs a change of the board model; resolves once it is committed. */
+type Write = <T>(job: (b: Board) => T | Promise<T>) => Promise<T>;
+
 async function elements(
   b: Board,
   req: Request,
   rest: string,
-  { q, reset }: { q: URLSearchParams; reset: <T>(job: () => T) => Promise<T> },
+  { q, write, reset }: { q: URLSearchParams; write: Write; reset: <T>(job: () => T) => Promise<T> },
 ): Promise<Response> {
   const all = (els: unknown[]) => json({ success: true, elements: els, count: els.length });
   const one = (element: unknown) => json({ success: true, element });
   const key = `${req.method} ${rest}`;
   if (key === "GET ") return all(b.list());
-  if (key === "POST ") return one(b.create(await body(req)));
+  if (key === "POST ") {
+    const input = await body(req);
+    return one(await write((d) => d.create(input)));
+  }
   if (key === "GET /search") return all(b.search(q));
   if (key === "POST /batch") {
     const { elements: els, replace = false, blocks } = await body(req);
     if (typeof replace !== "boolean") throw new BoardError("replace must be a boolean");
-    return all(replace ? await reset(() => b.batch(els, true, blocks)) : b.batch(els, false, blocks));
+    return all(
+      replace ? await reset(() => b.batch(els, true, blocks)) : await write((d) => d.batch(els, false, blocks)),
+    );
   }
   if (key === "DELETE /clear") {
     const count = await reset(() => b.clear());
@@ -119,9 +144,12 @@ async function elements(
   if (!id) return fail(`Not found: ${req.method} /api/elements${rest}`, 404);
   const elId = decodeURIComponent(id);
   if (req.method === "GET") return one(b.get(elId));
-  if (req.method === "PUT") return one(b.update(elId, await body(req)));
+  if (req.method === "PUT") {
+    const input = await body(req);
+    return one(await write((d) => d.update(elId, input)));
+  }
   if (req.method === "DELETE") {
-    b.remove(elId);
+    await write((d) => d.remove(elId));
     return json({ success: true, message: `Element ${elId} deleted successfully` });
   }
   return fail(`Not found: ${req.method} /api/elements${rest}`, 404);
@@ -201,9 +229,10 @@ async function block(
   );
 }
 
-async function snapshots(b: Board, req: Request, rest: string): Promise<Response> {
+async function snapshots(b: Board, req: Request, rest: string, write: Write): Promise<Response> {
   if (req.method === "POST" && !rest) {
-    const s = b.saveSnapshot((await body(req)).name);
+    const { name } = await body(req);
+    const s = await write((d) => d.saveSnapshot(name));
     return json({ success: true, name: s.name, elementCount: s.elements.length, createdAt: s.createdAt });
   }
   if (req.method === "GET" && !rest) {

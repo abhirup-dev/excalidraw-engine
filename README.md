@@ -95,7 +95,9 @@ access control. It binds 127.0.0.1 and the machine's Tailscale IPv4 (never `0.0.
 | On the same machine | `http://localhost:3077/b/<board>` |
 
 `excalidraw link <board>` prints the address for other machines. Browsers (`Accept: text/html`) get the viewer at
-`/b/<board>`; API clients keep the REST routes under `/b/<board>/...`. The viewer bundle must be built
+`/b/<board>`; API clients keep the REST routes under `/b/<board>/...`. REST writes answer after they are committed to the
+store (an error means nothing was committed); they are recorded as client `X-Client-Id` (default `rest`, the CLI
+sends `cli`) with an agent actor named by `X-Actor-Name`. The viewer bundle must be built
 (`cd mobile && bun run build`) in the checkout the service runs.
 
 ## Backup and restore

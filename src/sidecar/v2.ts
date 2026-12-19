@@ -173,7 +173,7 @@ export class V2Server {
       case "tx":
         if (!this.boards.v2Subscribed(s, m.board))
           return this.end(ws, s, "not_subscribed", `Subscribe to ${m.board} first`, { board: m.board });
-        s.message(this.boards.v2Transact(s, m));
+        s.message(await this.boards.v2Transact(s, m));
         if (s.caps.includes("server-undo")) s.message(this.boards.v2History(s, m.board));
         return;
       case "undo":
@@ -182,7 +182,7 @@ export class V2Server {
         if (!s.caps.includes("server-undo")) return;
         if (!this.boards.v2Subscribed(s, m.board))
           return this.end(ws, s, "not_subscribed", `Subscribe to ${m.board} first`, { board: m.board });
-        s.message(this.boards.v2Undo(s, m.board, m.type));
+        s.message(await this.boards.v2Undo(s, m.board, m.type));
         return;
       case "ping":
         s.message({ type: "pong", ...(m.t === undefined ? {} : { t: m.t }) });
