@@ -1,3 +1,4 @@
+import { prepareElement, prepareUpdate } from "../board/prepare.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { handle, restAuthor } from "../board/http.ts";
 import { BoardError, type Board } from "../board/store.ts";
@@ -29,11 +30,13 @@ async function edit(draft: Board, action: string, b: Body) {
   switch (action) {
     case "add":
     case "image":
-      draft.create(object(b.element));
+      draft.create(prepareElement(object(b.element)));
       break;
-    case "update":
-      draft.update(name(b.target), object(b.fields));
+    case "update": {
+      const existing = draft.get(name(b.target));
+      draft.update(existing.id, prepareUpdate(object(b.fields), existing.type, existing));
       break;
+    }
     case "delete":
       draft.remove(name(b.target));
       break;
