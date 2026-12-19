@@ -35,6 +35,35 @@ bun "$app/cli/board.ts" create --board smoke
 stop_engine
 "$dir/install-release.sh" install "$tag"
 start_engine "$tag"
+# The consumer lives outside the checkout and resolves only the installed package.
+mkdir -p consumer/node_modules/@abhirup-dev
+ln -s "$app" consumer/node_modules/@abhirup-dev/excalidraw-engine
+cat >consumer/probe.ts <<'EOF'
+import assert from "node:assert/strict";
+import {realpathSync} from "node:fs";
+import manifest from "@abhirup-dev/excalidraw-engine/package.json";
+import {runBoard} from "@abhirup-dev/excalidraw-engine/cli";
+import {Session} from "@abhirup-dev/excalidraw-engine/session";
+import {ExcalidrawBinding} from "@abhirup-dev/excalidraw-engine/excalidraw-binding";
+const root=realpathSync(process.argv[2])+"/";
+assert.equal(manifest.version,process.argv[3]);
+assert.equal(typeof Session,"function");
+assert.equal(typeof ExcalidrawBinding,"function");
+for(const key of Object.keys(manifest.exports)){
+  const specifier=manifest.name+key.slice(1);
+  const path=realpathSync(Bun.resolveSync(specifier,import.meta.dir));
+  assert.ok(path.startsWith(root),specifier);
+  if(key.endsWith(".css")) assert.ok((await Bun.file(path).text()).length);
+  else if(key.endsWith("/comments.ts")) {
+    const result=await Bun.build({entrypoints:[path],target:"browser"});
+    assert.ok(result.success,result.logs.join("\n"));
+  }
+  else await import(specifier);
+}
+assert.equal(await runBoard(["status","--board","smoke","--json"]),0);
+console.log("Verified public package exports:",Object.keys(manifest.exports).length);
+EOF
+(cd consumer && bun probe.ts "$app" "${tag#v}")
 bun "$app/cli/board.ts" add '{"id":"after","type":"rectangle","x":0,"y":0}' --board smoke
 curl -fsS "$BOARD_URL/viewer.js" -o /dev/null
 stop_engine
