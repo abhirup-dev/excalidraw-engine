@@ -336,9 +336,15 @@ export class Board {
     /** False outside a write: a board that projects a store refuses edits that would not be committed. */
     private readonly canWrite: () => boolean = () => true,
   ) {
-    if (!state) return;
+    if (state) this.load(state);
+  }
+
+  /** Replaces everything with `state` (elements in layer order). No onChange. */
+  load(state: BoardState): void {
     this.setElements(layerOrder(state.elements));
+    this.blocks.clear();
     for (const block of state.blocks) this.blocks.set(block.id, block);
+    this.snapshots.clear();
     for (const snap of state.snapshots) this.snapshots.set(snap.name, snap);
   }
 

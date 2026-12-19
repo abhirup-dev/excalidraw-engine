@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseBoardPath } from "../src/sharing/links.ts";
@@ -118,7 +118,11 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
     await until(() => got.some((m) => m.msg?.type === "scene"));
     expect(got[0]).toHaveProperty("review");
     const scene = got.find((m) => m.msg?.type === "scene")?.msg?.elements ?? [];
-    expect(scene.length).toBe(rest.elements.length);
+    // The socket carries the canonical elements: the saved file's, generated labels included (REST folds those
+    // into their container's `label`, so it lists fewer).
+    const saved = JSON.parse(readFileSync(SCENE_PATH, "utf8")) as { elements: { isDeleted?: boolean }[] };
+    expect(scene.length).toBe(saved.elements.filter((e) => !e.isDeleted).length);
+    expect(rest.elements.length).toBeLessThanOrEqual(scene.length);
     expect(scene.some((e) => "paints" in e)).toBe(false);
     ws.send(
       JSON.stringify({

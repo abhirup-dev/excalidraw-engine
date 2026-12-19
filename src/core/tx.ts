@@ -291,3 +291,29 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
     throw e;
   }
 }
+
+/**
+ * Applies `ops` as consecutive transactions of at most MAX_OPS ops each (ids `tx.id`, then `tx.id-1`, `tx.id-2`, …),
+ * stopping at the first refusal. Call it inside `store.atomic` and throw on a nack, so all of them commit or none:
+ * the one way a change too big for a single transaction (an import, a large v1 write) goes in.
+ */
+export function applyChunked(
+  store: Store,
+  board: string,
+  tx: Omit<TxInput, "ops" | "ifRev">,
+  ops: readonly Op[],
+  options: TxOptions = {},
+): { readonly acks: Ack[]; readonly nack?: Nack } {
+  const acks: Ack[] = [];
+  for (let i = 0, n = 0; i < ops.length; i += MAX_OPS, n++) {
+    const out = applyTx(
+      store,
+      board,
+      { ...tx, id: n ? `${tx.id}-${n}` : tx.id, ops: ops.slice(i, i + MAX_OPS) },
+      options,
+    );
+    if (!out.ok) return { acks, nack: out };
+    acks.push(out);
+  }
+  return { acks };
+}

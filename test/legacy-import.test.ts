@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { BlobStore } from "../src/core/blobs.ts";
 import { convertRawElements, importSavedBoard, type LegacyBoard, verifyImport } from "../src/legacy/convert.ts";
 import { openDatabase } from "../src/core/schema.ts";
-import { MAX_OPS } from "../src/core/tx.ts";
+import { applyTx, MAX_OPS } from "../src/core/tx.ts";
 import { SqliteStore } from "../src/core/store.ts";
 import { enginePrepare as prepare, legacyBoards, runImport } from "../src/legacy-import.ts";
 import { type CanonicalElement, elementProblems, SHORTHAND_FIELDS } from "../src/protocol/index.ts";
@@ -154,6 +154,27 @@ test("a legacy plain scene (no rawElements) imports its elements, block and `fil
     imported: 16,
     ok: true,
   });
+
+  // Same count, different content: verification compares ids, types and geometry too.
+  const [first, second] = [...live(store, "plain").values()];
+  const moved = applyTx(store, "plain", {
+    id: "drift",
+    ops: [
+      { op: "set", id: (first as CanonicalElement).id, fields: { x: (first as CanonicalElement).x + 40 } },
+      { op: "delete", ids: [(second as CanonicalElement).id] },
+      { op: "create", element: { ...(second as CanonicalElement), id: "stranger" } },
+    ],
+  });
+  expect(moved.ok).toBe(true);
+  const drift = await verifyImport(store, "plain", saved, prepare, blobs);
+  expect(drift).toMatchObject({ expected: 16, imported: 16, ok: false });
+  expect(drift.problems).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining(`${(first as CanonicalElement).id}: x `),
+      `${(second as CanonicalElement).id}: missing from the store`,
+      "stranger: in the store but not expected",
+    ]),
+  );
 }, 30_000);
 
 test("blocks and snapshots: snapshot content is canonical, keeps createdAt, images in snapshots go to blobs", async () => {

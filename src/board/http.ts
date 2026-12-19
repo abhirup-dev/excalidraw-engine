@@ -21,6 +21,8 @@ export interface BoardInfo {
 export interface Boards {
   /** The board, opened on first use. */
   board(id: string): Board;
+  /** Finishes opening the board (a legacy board's first-open import) before a request reads or writes it. */
+  open?(id: string): Promise<unknown>;
   camera?(id: string, body: Record<string, unknown>): Promise<unknown>;
   info(id: string): BoardInfo;
   list(): BoardInfo[];
@@ -74,6 +76,7 @@ export async function handle(boards: Boards, req: Request): Promise<Response> {
 }
 
 async function route(boards: Boards, id: string, req: Request, path: string, q: URLSearchParams): Promise<Response> {
+  await boards.open?.(id);
   const b = boards.board(id);
   const key = `${req.method} ${path}`;
   const who = restAuthor(req);

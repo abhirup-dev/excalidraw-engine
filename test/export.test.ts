@@ -45,9 +45,10 @@ function sorted(v: unknown): unknown {
 
 test("export writes a valid .excalidraw with live elements in order and the image in files", () => {
   const { store, blobs } = fresh();
-  const ack = importScene(store, blobs, "base", fixture, { now });
-  expect(ack.rev).toBe(1);
-  expect(ack.results.every((r) => r.status === "ok")).toBe(true);
+  const [ack, more] = importScene(store, blobs, "base", fixture, { now });
+  expect(more).toBeUndefined();
+  expect(ack?.rev).toBe(1);
+  expect(ack?.results.every((r) => r.status === "ok")).toBe(true);
   const scene = exportBoard(store, blobs, "base");
   expect(scene.type).toBe("excalidraw");
   expect(scene.version).toBe(2);
@@ -149,8 +150,8 @@ test("import refuses a non-empty board unless replace, which swaps contents in o
   const other = { elements: [{ ...(fixture.elements[1] as CanonicalElement), id: "only" }] };
   expect(() => importScene(store, blobs, "base", other, { now })).toThrow(/already has 16 live elements/);
   expect(store.board("base")?.rev).toBe(1);
-  const ack = importScene(store, blobs, "base", other, { now, replace: true });
-  expect(ack.rev).toBe(2);
+  const [ack] = importScene(store, blobs, "base", other, { now, replace: true });
+  expect(ack?.rev).toBe(2);
   expect(store.elements("base").map((s) => s.element.id)).toEqual(["only"]);
   expect(store.elements("base", { includeDeleted: true })).toHaveLength(17);
   // Replacing with the same scene re-creates over tombstones and stays live.
