@@ -244,3 +244,33 @@ Legacy aliases still dispatch through separate mutation handlers.
 Step 5 exit waits on 4.38–50, 4.53 and 4.55. The other three are tracked follow-ups.
 The reviewers ran 33 and 184 focused tests respectively, with potential overlap, on Mac Bun 1.4.2.
 Mobile typings were missing in the review clone. Verify the quiet wait on pinned Bun 1.5.0.
+
+## Phase 4 desktop exit — 2026-12-19
+
+Integration tested at `1cd7306`. Phase 4 covers eng-2xt.5.1–5, 5.9–13 and the desktop gate 5.7.
+The Phase 3 audit follow-ups 4.38–55 are implemented. The staged release consumer checked 38 exports,
+startup failure and rollback outside the checkout (Actions 50514629478, no publication).
+The live store's schema 5 backup upgraded to 7 in isolation with identical element JSON, a clean integrity
+check and no foreign-key errors. Snapshots from before schema 6 can only pin bytes still available at upgrade.
+
+Three runs of `CONFORMANCE_HOST=omarchy.tail5d69e.ts.net bun test/e2e/benchmark.ts` in Chromium on
+the 2,402-element OSI fixture used a fresh engine and browser per run. Durations are milliseconds.
+
+| Run | Cold to live | Warm to live | Ordinary paint p95 | Queued paint p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1895 | 967 | 63 | 127 |
+| 2 | 2016 | 963 | 71 | 142 |
+| 3 | 2040 | 982 | 59 | 127 |
+| Budget | 4000 | 1000 | 150 | 150 |
+
+`docs/benchmark.json` contains run 2, including all 20 ordinary edits and 20 edits demonstrably
+queued behind a Mermaid write. The probe reads the marker pixel from the static canvas and waits one
+more animation frame. It measures browser presentation, not physical display latency. Snapshot HTTP
+body bytes fell from 68,558 to zero on warm validation (304), with 392 incoming socket payload bytes
+at each open. A loaded machine could exceed the small warm and queued margins.
+
+The local gate passed 496 tests. Strict tailnet smoke on a disposable fixture had no failed requests
+or console errors. Two Chromium processes plus the CLI passed drag, text, reorder, delete, undo,
+offline and concurrent edits and reconnect. The Capacitor socket test passed five consecutive runs.
+No owner decisions are pending. Real-device measurement (5.6) remains deferred to the Android phase.
+The independent exit audit (5.8) belongs to the Mac orchestrator.

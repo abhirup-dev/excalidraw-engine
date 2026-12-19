@@ -1,89 +1,99 @@
 {
-  "queuedP95Ms": 145,
-  "peerP95Ms": 69,
+  "queuedP95Ms": 142,
+  "peerP95Ms": 71,
   "host": "omarchy.tail5d69e.ts.net",
   "cold": {
-    "httpBytes": 68560,
+    "httpBytes": 68558,
     "status": 200,
-    "ms": 2000,
+    "ms": 2016,
     "socketBytes": 392
   },
   "warm": {
     "httpBytes": 0,
     "status": 304,
-    "ms": 956,
+    "ms": 963,
     "socketBytes": 392
   },
   "samples": [
     {
       "ackBytes": 682,
-      "ackMs": 13,
-      "peerMs": 50
+      "ackMs": 14,
+      "peerMs": 57
     },
     {
       "ackBytes": 683,
-      "ackMs": 7,
-      "peerMs": 45
+      "ackMs": 8,
+      "peerMs": 71
     },
     {
       "ackBytes": 681,
       "ackMs": 7,
-      "peerMs": 46
+      "peerMs": 67
     },
     {
       "ackBytes": 680,
-      "ackMs": 8,
-      "peerMs": 60
-    },
-    {
-      "ackBytes": 683,
-      "ackMs": 7,
+      "ackMs": 5,
       "peerMs": 49
     },
     {
-      "ackBytes": 684,
+      "ackBytes": 683,
       "ackMs": 6,
-      "peerMs": 41
+      "peerMs": 51
+    },
+    {
+      "ackBytes": 684,
+      "ackMs": 8,
+      "peerMs": 65
+    },
+    {
+      "ackBytes": 684,
+      "ackMs": 11,
+      "peerMs": 57
     },
     {
       "ackBytes": 684,
       "ackMs": 9,
-      "peerMs": 45
-    },
-    {
-      "ackBytes": 684,
-      "ackMs": 5,
       "peerMs": 42
     },
     {
       "ackBytes": 683,
       "ackMs": 8,
-      "peerMs": 69
+      "peerMs": 45
     },
     {
       "ackBytes": 685,
-      "ackMs": 5,
-      "peerMs": 40
+      "ackMs": 8,
+      "peerMs": 42
     },
     {
       "ackBytes": 689,
       "ackMs": 6,
-      "peerMs": 41
-    },
-    {
-      "ackBytes": 686,
-      "ackMs": 6,
-      "peerMs": 41
+      "peerMs": 42
     },
     {
       "ackBytes": 686,
       "ackMs": 8,
-      "peerMs": 46
+      "peerMs": 42
+    },
+    {
+      "ackBytes": 686,
+      "ackMs": 9,
+      "peerMs": 62
     },
     {
       "ackBytes": 688,
-      "ackMs": 9,
-      "peerMs": 64
+      "ackMs": 6,
+      "peerMs": 47
+    },
+    {
+      "ackBytes": 687,
+      "ackMs": 5,
+      "peerMs": 44
+    },
+    {
+      "ackBytes": 689,
+      "ackMs": 7,
+      "peerMs": 52
     },
     {
       "ackBytes": 687,
@@ -91,132 +101,122 @@
       "peerMs": 42
     },
     {
-      "ackBytes": 689,
+      "ackBytes": 688,
       "ackMs": 5,
-      "peerMs": 41
+      "peerMs": 43
     },
     {
-      "ackBytes": 687,
-      "ackMs": 8,
+      "ackBytes": 689,
+      "ackMs": 5,
       "peerMs": 47
     },
     {
       "ackBytes": 688,
-      "ackMs": 9,
-      "peerMs": 51
-    },
-    {
-      "ackBytes": 689,
-      "ackMs": 6,
-      "peerMs": 49
-    },
-    {
-      "ackBytes": 688,
-      "ackMs": 9,
-      "peerMs": 69
+      "ackMs": 8,
+      "peerMs": 75
     }
   ],
   "queued": [
     {
       "ackBytes": 688,
-      "ackMs": 97,
-      "peerMs": 187
+      "ackMs": 98,
+      "peerMs": 191
+    },
+    {
+      "ackBytes": 688,
+      "ackMs": 28,
+      "peerMs": 138
+    },
+    {
+      "ackBytes": 687,
+      "ackMs": 28,
+      "peerMs": 142
+    },
+    {
+      "ackBytes": 687,
+      "ackMs": 29,
+      "peerMs": 109
+    },
+    {
+      "ackBytes": 687,
+      "ackMs": 26,
+      "peerMs": 135
+    },
+    {
+      "ackBytes": 688,
+      "ackMs": 36,
+      "peerMs": 125
+    },
+    {
+      "ackBytes": 689,
+      "ackMs": 23,
+      "peerMs": 96
+    },
+    {
+      "ackBytes": 687,
+      "ackMs": 27,
+      "peerMs": 110
     },
     {
       "ackBytes": 688,
       "ackMs": 31,
-      "peerMs": 121
-    },
-    {
-      "ackBytes": 687,
-      "ackMs": 32,
-      "peerMs": 122
-    },
-    {
-      "ackBytes": 687,
-      "ackMs": 41,
-      "peerMs": 134
-    },
-    {
-      "ackBytes": 687,
-      "ackMs": 33,
-      "peerMs": 117
-    },
-    {
-      "ackBytes": 688,
-      "ackMs": 26,
-      "peerMs": 117
+      "peerMs": 106
     },
     {
       "ackBytes": 689,
-      "ackMs": 27,
-      "peerMs": 111
-    },
-    {
-      "ackBytes": 687,
-      "ackMs": 21,
-      "peerMs": 104
-    },
-    {
-      "ackBytes": 688,
-      "ackMs": 21,
-      "peerMs": 122
-    },
-    {
-      "ackBytes": 689,
-      "ackMs": 28,
-      "peerMs": 118
+      "ackMs": 23,
+      "peerMs": 97
     },
     {
       "ackBytes": 691,
-      "ackMs": 19,
+      "ackMs": 25,
+      "peerMs": 98
+    },
+    {
+      "ackBytes": 690,
+      "ackMs": 35,
+      "peerMs": 101
+    },
+    {
+      "ackBytes": 688,
+      "ackMs": 23,
       "peerMs": 97
     },
     {
       "ackBytes": 690,
       "ackMs": 22,
-      "peerMs": 101
-    },
-    {
-      "ackBytes": 688,
-      "ackMs": 27,
-      "peerMs": 145
-    },
-    {
-      "ackBytes": 690,
-      "ackMs": 23,
-      "peerMs": 69
-    },
-    {
-      "ackBytes": 692,
-      "ackMs": 17,
-      "peerMs": 60
-    },
-    {
-      "ackBytes": 690,
-      "ackMs": 20,
-      "peerMs": 96
-    },
-    {
-      "ackBytes": 691,
-      "ackMs": 22,
-      "peerMs": 95
-    },
-    {
-      "ackBytes": 691,
-      "ackMs": 29,
-      "peerMs": 99
-    },
-    {
-      "ackBytes": 691,
-      "ackMs": 16,
-      "peerMs": 89
+      "peerMs": 91
     },
     {
       "ackBytes": 692,
       "ackMs": 21,
-      "peerMs": 91
+      "peerMs": 89
+    },
+    {
+      "ackBytes": 690,
+      "ackMs": 26,
+      "peerMs": 96
+    },
+    {
+      "ackBytes": 691,
+      "ackMs": 21,
+      "peerMs": 92
+    },
+    {
+      "ackBytes": 691,
+      "ackMs": 21,
+      "peerMs": 94
+    },
+    {
+      "ackBytes": 691,
+      "ackMs": 26,
+      "peerMs": 105
+    },
+    {
+      "ackBytes": 692,
+      "ackMs": 19,
+      "peerMs": 93
     }
   ],
-  "rssKiB": 230524
+  "rssKiB": 233540
 }
