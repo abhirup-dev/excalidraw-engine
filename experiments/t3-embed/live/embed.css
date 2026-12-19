@@ -1,0 +1,25 @@
+html,body{margin:0!important;padding:0!important}
+#stage{height:var(--board-height,612px);position:relative;isolation:isolate;overflow:hidden;border-radius:var(--radius,12px)}
+#mount,#wait{position:absolute;inset:0;overscroll-behavior:contain;overflow:hidden}
+#mount{z-index:1}
+#wait{z-index:2}
+#mount canvas.interactive,#wait canvas.interactive{touch-action:none!important;overscroll-behavior:none;-webkit-touch-callout:none}
+#wait .layer-ui__wrapper,#wait .App-menu,#wait button,#mount.pan .layer-ui__wrapper,#mount.pan .App-menu,#mount.pan button{display:none!important}
+#mount:not(.pan):not([inert]){top:56px}
+#tools{position:absolute;z-index:3;left:8px;right:8px;top:8px;display:flex;gap:6px;align-items:center;justify-content:space-between;color:var(--foreground,CanvasText);font:550 14px var(--font-sans,system-ui);touch-action:pan-y}
+#tools :is(label,button,summary,#options){border:1px solid var(--border,#8885);background:var(--card,Canvas);color:inherit;border-radius:22px;box-shadow:0 2px 9px #0002;box-sizing:border-box}
+#tools button,#tools select,#tools summary{font:inherit;cursor:pointer;min-height:44px}
+#tools label{display:flex;align-items:center;position:relative;min-width:0;flex:1;max-width:300px;margin-right:auto}
+#jump{border:0;padding:0 32px;color:inherit;background:transparent;appearance:none;width:100%;min-width:0;text-overflow:ellipsis;border-radius:22px}
+#jump option{background:var(--card,Canvas);color:var(--foreground,CanvasText)}
+#dot{position:absolute;left:14px;width:8px;height:8px;border-radius:50%;background:var(--warning,#df9f32);pointer-events:none}
+#tools label svg{position:absolute;right:11px;pointer-events:none}
+#tools svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#mode{padding:0 15px}
+#tools summary{width:44px;display:grid;place-items:center;list-style:none}
+#tools summary::-webkit-details-marker{display:none}
+#tools #options{position:absolute;top:50px;right:0;padding:6px;min-width:184px;border-radius:16px;background:var(--popover,Canvas)}
+#options #state{display:block;padding:10px;font-size:12px;color:var(--muted-foreground,#888)}
+#tools #options button{border:none;width:100%;display:block;text-align:left;box-shadow:none;background:transparent;padding:0 10px;border-radius:10px}
+#tools :is(button,summary):active,#tools #options button:hover{background:var(--accent,#8883)}
+#tools :focus-visible{outline:2px solid var(--ring,#8577ed)}

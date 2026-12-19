@@ -1,0 +1,604 @@
+{
+  "success": true,
+  "count": 30,
+  "elements": [
+    {
+      "id": "section-3",
+      "type": "text",
+      "x": 0,
+      "y": 1070,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "03   What happens when you drag?",
+      "fontFamily": 2,
+      "fontSize": 40,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "al"
+    },
+    {
+      "id": "arch-3-1",
+      "type": "text",
+      "x": 0,
+      "y": 1132,
+      "strokeColor": "#495057",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "A phone edits locally. The server applies operations and publishes the new revision.",
+      "fontFamily": 2,
+      "fontSize": 23,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "am"
+    },
+    {
+      "id": "arch-3-2",
+      "type": "line",
+      "x": 0,
+      "y": 1184,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          946,
+          0
+        ]
+      ],
+      "width": 946,
+      "height": 0,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "an"
+    },
+    {
+      "id": "arch-3-3",
+      "type": "rectangle",
+      "x": 5,
+      "y": 1216,
+      "strokeColor": "#6741d9",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "width": 210,
+      "height": 64,
+      "backgroundColor": "#e5dbff",
+      "fillStyle": "solid",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "ao"
+    },
+    {
+      "id": "arch-3-4",
+      "type": "text",
+      "x": 45,
+      "y": 1231,
+      "strokeColor": "#6741d9",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Editor",
+      "fontFamily": 2,
+      "fontSize": 27,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "ap"
+    },
+    {
+      "id": "arch-3-5",
+      "type": "line",
+      "x": 110,
+      "y": 1281,
+      "strokeColor": "#6741d9",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          521
+        ]
+      ],
+      "width": 0,
+      "height": 521,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "aq"
+    },
+    {
+      "id": "arch-3-6",
+      "type": "rectangle",
+      "x": 365,
+      "y": 1216,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "width": 210,
+      "height": 64,
+      "backgroundColor": "#d0ebff",
+      "fillStyle": "solid",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "ar"
+    },
+    {
+      "id": "arch-3-7",
+      "type": "text",
+      "x": 405,
+      "y": 1231,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Gateway",
+      "fontFamily": 2,
+      "fontSize": 27,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "as"
+    },
+    {
+      "id": "arch-3-8",
+      "type": "line",
+      "x": 470,
+      "y": 1281,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          521
+        ]
+      ],
+      "width": 0,
+      "height": 521,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "at"
+    },
+    {
+      "id": "arch-3-9",
+      "type": "rectangle",
+      "x": 725,
+      "y": 1216,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "width": 210,
+      "height": 64,
+      "backgroundColor": "#c3fae8",
+      "fillStyle": "solid",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "au"
+    },
+    {
+      "id": "arch-3-10",
+      "type": "text",
+      "x": 765,
+      "y": 1231,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Engine",
+      "fontFamily": 2,
+      "fontSize": 27,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "av"
+    },
+    {
+      "id": "arch-3-11",
+      "type": "line",
+      "x": 830,
+      "y": 1281,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          521
+        ]
+      ],
+      "width": 0,
+      "height": 521,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "aw"
+    },
+    {
+      "id": "arch-3-12",
+      "type": "arrow",
+      "x": 110,
+      "y": 1350,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          360,
+          0
+        ]
+      ],
+      "width": 360,
+      "height": 0,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "ax"
+    },
+    {
+      "id": "arch-3-13",
+      "type": "text",
+      "x": 127,
+      "y": 1320,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "1   Token in first socket message",
+      "fontFamily": 2,
+      "fontSize": 20,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "ay"
+    },
+    {
+      "id": "arch-3-14",
+      "type": "arrow",
+      "x": 470,
+      "y": 1422,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          360,
+          0
+        ]
+      ],
+      "width": 360,
+      "height": 0,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "az"
+    },
+    {
+      "id": "arch-3-15",
+      "type": "text",
+      "x": 487,
+      "y": 1392,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "2   Subscribe to one board",
+      "fontFamily": 2,
+      "fontSize": 20,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b00"
+    },
+    {
+      "id": "arch-3-16",
+      "type": "arrow",
+      "x": 830,
+      "y": 1494,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          -720,
+          0
+        ]
+      ],
+      "width": 720,
+      "height": 0,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b01"
+    },
+    {
+      "id": "arch-3-17",
+      "type": "text",
+      "x": 127,
+      "y": 1464,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "3   Full scene + revision",
+      "fontFamily": 2,
+      "fontSize": 20,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b02"
+    },
+    {
+      "id": "arch-3-18",
+      "type": "arrow",
+      "x": 110,
+      "y": 1566,
+      "strokeColor": "#6741d9",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          360,
+          0
+        ]
+      ],
+      "width": 360,
+      "height": 0,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b03"
+    },
+    {
+      "id": "arch-3-19",
+      "type": "text",
+      "x": 127,
+      "y": 1536,
+      "strokeColor": "#6741d9",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "4   Move a shape, send ops",
+      "fontFamily": 2,
+      "fontSize": 20,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b04"
+    },
+    {
+      "id": "arch-3-20",
+      "type": "arrow",
+      "x": 470,
+      "y": 1638,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          360,
+          0
+        ]
+      ],
+      "width": 360,
+      "height": 0,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b05"
+    },
+    {
+      "id": "arch-3-21",
+      "type": "text",
+      "x": 487,
+      "y": 1608,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "5   Check board and forward",
+      "fontFamily": 2,
+      "fontSize": 20,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b06"
+    },
+    {
+      "id": "arch-3-22",
+      "type": "arrow",
+      "x": 830,
+      "y": 1710,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          -720,
+          0
+        ]
+      ],
+      "width": 720,
+      "height": 0,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b07"
+    },
+    {
+      "id": "arch-3-23",
+      "type": "text",
+      "x": 127,
+      "y": 1680,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "6   Patch to subscribers",
+      "fontFamily": 2,
+      "fontSize": 20,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b08"
+    },
+    {
+      "id": "arch-3-24",
+      "type": "arrow",
+      "x": 110,
+      "y": 1782,
+      "strokeColor": "#c2410c",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          360,
+          0
+        ]
+      ],
+      "width": 360,
+      "height": 0,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b09"
+    },
+    {
+      "id": "arch-3-25",
+      "type": "text",
+      "x": 127,
+      "y": 1752,
+      "strokeColor": "#c2410c",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "7   Save a comment separately",
+      "fontFamily": 2,
+      "fontSize": 20,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b0A"
+    },
+    {
+      "id": "arch-3-26",
+      "type": "text",
+      "x": 0,
+      "y": 1830,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "What “Live” tells you",
+      "fontFamily": 2,
+      "fontSize": 26,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b0B"
+    },
+    {
+      "id": "arch-3-27",
+      "type": "text",
+      "x": 0,
+      "y": 1877,
+      "strokeColor": "#212529",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "The client has a scene and no reported pending change. It confirms edits from\nreturned state. There is no per-operation receipt proving the file reached disk.",
+      "fontFamily": 2,
+      "fontSize": 23,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b0C"
+    },
+    {
+      "id": "arch-3-28",
+      "type": "line",
+      "x": 0,
+      "y": 1980,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          946,
+          0
+        ]
+      ],
+      "width": 946,
+      "height": 0,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b0D"
+    },
+    {
+      "id": "arch-3-29",
+      "type": "text",
+      "x": 0,
+      "y": 2002,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "The long return arrows pass through the gateway. The editor never opens the engine’s REST port.",
+      "fontFamily": 2,
+      "fontSize": 21,
+      "createdAt": "2026-12-13T12:36:35.248Z",
+      "updatedAt": "2026-12-13T12:36:35.248Z",
+      "version": 1,
+      "index": "b0E"
+    }
+  ]
+}

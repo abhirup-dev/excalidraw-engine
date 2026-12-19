@@ -1,0 +1,378 @@
+{
+  "success": true,
+  "count": 20,
+  "elements": [
+    {
+      "id": "section-9",
+      "type": "text",
+      "x": 0,
+      "y": 4280,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "09   First  /  make releases repeatable",
+      "fontFamily": 2,
+      "fontSize": 40,
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1d"
+    },
+    {
+      "id": "arch-9-1",
+      "type": "text",
+      "x": 0,
+      "y": 4342,
+      "strokeColor": "#495057",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Do these before adding another platform. Each step has a concrete acceptance test.",
+      "fontFamily": 2,
+      "fontSize": 23,
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1e"
+    },
+    {
+      "id": "arch-9-2",
+      "type": "line",
+      "x": 0,
+      "y": 4394,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          946,
+          0
+        ]
+      ],
+      "width": 946,
+      "height": 0,
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1f"
+    },
+    {
+      "id": "arch-9-3",
+      "type": "rectangle",
+      "x": 0,
+      "y": 4424,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "width": 945,
+      "height": 143,
+      "backgroundColor": "#c3fae8",
+      "fillStyle": "solid",
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1g"
+    },
+    {
+      "id": "arch-9-4",
+      "type": "text",
+      "x": 18,
+      "y": 4439,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "01   Capture the working baseline",
+      "fontFamily": 2,
+      "fontSize": 27,
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1h"
+    },
+    {
+      "id": "arch-9-5",
+      "type": "text",
+      "x": 18,
+      "y": 4480,
+      "strokeColor": "#212529",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Review untracked files and deletions. Exclude secrets and generated builds.\nProve a fresh clone builds the CLI, gateway, APK, Mac app and Herdr mod.",
+      "fontFamily": 2,
+      "fontSize": 22,
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1i"
+    },
+    {
+      "id": "arch-9-6",
+      "type": "arrow",
+      "x": 463,
+      "y": 4570,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          38
+        ]
+      ],
+      "width": 0,
+      "height": 38,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1j"
+    },
+    {
+      "id": "arch-9-7",
+      "type": "rectangle",
+      "x": 0,
+      "y": 4611,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "width": 945,
+      "height": 143,
+      "backgroundColor": "#c3fae8",
+      "fillStyle": "solid",
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1k"
+    },
+    {
+      "id": "arch-9-8",
+      "type": "text",
+      "x": 18,
+      "y": 4626,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "02   Version the engine and wire format",
+      "fontFamily": 2,
+      "fontSize": 27,
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1l"
+    },
+    {
+      "id": "arch-9-9",
+      "type": "text",
+      "x": 18,
+      "y": 4667,
+      "strokeColor": "#212529",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Publish an immutable artifact with a checksum. Embed the engine revision\nin each build. Display client, server and protocol versions in status.",
+      "fontFamily": 2,
+      "fontSize": 22,
+      "createdAt": "2026-12-13T12:39:09.254Z",
+      "updatedAt": "2026-12-13T12:39:09.254Z",
+      "version": 1,
+      "index": "b1m"
+    },
+    {
+      "id": "arch-9-10",
+      "type": "arrow",
+      "x": 463,
+      "y": 4757,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          38
+        ]
+      ],
+      "width": 0,
+      "height": 38,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1n"
+    },
+    {
+      "id": "arch-9-11",
+      "type": "rectangle",
+      "x": 0,
+      "y": 4798,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "width": 945,
+      "height": 143,
+      "backgroundColor": "#d0ebff",
+      "fillStyle": "solid",
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1o"
+    },
+    {
+      "id": "arch-9-12",
+      "type": "text",
+      "x": 18,
+      "y": 4813,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "03   Exercise one shared fixture in CI",
+      "fontFamily": 2,
+      "fontSize": 27,
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1p"
+    },
+    {
+      "id": "arch-9-13",
+      "type": "text",
+      "x": 18,
+      "y": 4854,
+      "strokeColor": "#212529",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Open one scene with text, images, layers, arrows and a comment. Drag,\nundo, disconnect, reconnect and compare state across client versions.",
+      "fontFamily": 2,
+      "fontSize": 22,
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1q"
+    },
+    {
+      "id": "arch-9-14",
+      "type": "arrow",
+      "x": 463,
+      "y": 4944,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          38
+        ]
+      ],
+      "width": 0,
+      "height": 38,
+      "endArrowhead": "arrow",
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1r"
+    },
+    {
+      "id": "arch-9-15",
+      "type": "rectangle",
+      "x": 0,
+      "y": 4985,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "width": 945,
+      "height": 143,
+      "backgroundColor": "#d0ebff",
+      "fillStyle": "solid",
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1s"
+    },
+    {
+      "id": "arch-9-16",
+      "type": "text",
+      "x": 18,
+      "y": 5000,
+      "strokeColor": "#1864ab",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "04   Make recovery measurable",
+      "fontFamily": 2,
+      "fontSize": 27,
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1t"
+    },
+    {
+      "id": "arch-9-17",
+      "type": "text",
+      "x": 18,
+      "y": 5041,
+      "strokeColor": "#212529",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Back up both board files and SQLite. Restore onto a clean host. Confirm\nmedia, threads and snapshots return. Check what happens to old links.",
+      "fontFamily": 2,
+      "fontSize": 22,
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1u"
+    },
+    {
+      "id": "arch-9-18",
+      "type": "line",
+      "x": 0,
+      "y": 5190,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          946,
+          0
+        ]
+      ],
+      "width": 946,
+      "height": 0,
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1v"
+    },
+    {
+      "id": "arch-9-19",
+      "type": "text",
+      "x": 0,
+      "y": 5212,
+      "strokeColor": "#087f5b",
+      "roughness": 0,
+      "strokeWidth": 2,
+      "text": "Release gate: another developer can rebuild, install and recover without borrowing this Mac.",
+      "fontFamily": 2,
+      "fontSize": 21,
+      "createdAt": "2026-12-13T12:39:09.255Z",
+      "updatedAt": "2026-12-13T12:39:09.255Z",
+      "version": 1,
+      "index": "b1w"
+    }
+  ]
+}

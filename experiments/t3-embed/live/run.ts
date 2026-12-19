@@ -1,0 +1,10 @@
+import { startEngine } from "./src/sidecar/main";
+import { gateway } from "./src/sharing/gateway";
+import { openStore } from "./src/sharing/store";
+import { origin } from "./src/sharing/links";
+const store=openStore(":memory:");
+const board="t3-lab-gp3tf96j";
+const sidecar=startEngine();
+const gw=gateway(store,19848,"ws://127.0.0.1:19847/");
+await Bun.write('invite',store.grant(board,origin,7200000));
+console.log("ready",sidecar.port,gw.port);
