@@ -1,0 +1,53 @@
+# excalidraw-engine (Agent Boards)
+
+Live Excalidraw boards that agents (through the `excalidraw` CLI) and people (Herdr, the Agent Boards Mac
+app, the web viewer, Android) edit together. This repo holds the board engine, the sync sidecar, the agent
+CLI, the shared browser client, the share gateway, the mobile shell and the agent skill.
+
+Status: working prototype, being stabilized. The plan is in [docs/PLATFORM-PROPOSAL.md](docs/PLATFORM-PROPOSAL.md);
+work is tracked in Beads (`bd ready`, prefix `eng`).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/board`, `src/canvas` | Element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
+| `src/sidecar` | Sync server on `127.0.0.1:3077` (REST + WebSocket), board persistence |
+| `src/sharing` | Share links and the gateway on `:9443` (sqlite grants), serves `mobile/dist` |
+| `client/` | Browser sync client and comments, used by the Mac app and the web viewer |
+| `cli/excalidraw.ts` | Agent CLI (`excalidraw canvas ...`) |
+| `skills/excalidraw-live` | Agent skill documenting the CLI |
+| `mobile/` | Web viewer and Android (Capacitor) shell. WIP, not on the desktop path |
+| `experiments/` | Archived prototypes, excluded from tests |
+| `docs/` | Design and plan |
+
+## Set up (Linux or macOS)
+
+Requires Bun 1.4+ (on omarchy it comes from mise) and, for the viewer tests, Chromium.
+
+```sh
+bun install
+(cd mobile && bun install && bun run build)   # the viewer tests and the gateway serve mobile/dist
+CHROMIUM_EXECUTABLE=/usr/bin/chromium bun test # macOS falls back to Playwright's headless shell
+bunx tsc --noEmit
+ln -sfn "$PWD/cli/excalidraw.ts" ~/.local/bin/excalidraw
+```
+
+Smoke test:
+
+```sh
+export EXCALIDRAW_BOARD=smoke
+excalidraw canvas start
+excalidraw canvas add --one '{"id":"hello","type":"rectangle","x":0,"y":0,"width":240,"height":100,"label":{"text":"hi"}}'
+excalidraw canvas screenshot --out /tmp/smoke.png
+```
+
+State lives in `~/.local/state/herdr-draw/boards/*.excalidraw` and `~/.local/state/agent-boards-mobile/links.sqlite`.
+
+## Known gaps (tracked)
+
+- The sidecar is spawned on demand by whichever client starts first; nothing supervises it (Phase 0).
+- `canvas open` only knows the macOS app; `canvas share` prints a hard-coded tailnet origin unless
+  `AGENT_BOARDS_ORIGIN` is set, and doesn't start the gateway (`bun src/sharing/gateway.ts`).
+- Herdr consumes this package as a vendored tarball; the Mac app bundles `client/` at build time.
+  Keep them in step until releases are pinned (Phase 0).
