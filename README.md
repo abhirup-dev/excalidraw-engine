@@ -157,7 +157,7 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | Key | Env | Default |
 |---|---|---|
 | `port` | `CANVAS_SIDECAR_PORT` | `3077` |
-| `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1", "tailscale"]` (`tailscale` = this machine's Tailscale IPv4, re-checked every 30 s) |
+| `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1", "tailscale"]` (`tailscale` = this machine's Tailscale IPv4, re-checked every 30 s off the event loop; the Tailscale IPv6 is never bound; why there is no tailnet listener, e.g. tailscale not installed, is logged once) |
 | `state_dir` | `AGENT_BOARDS_STATE_DIR` | `$XDG_STATE_HOME/herdr-draw` (`~/.local/state/herdr-draw`) |
 | `boards_dir` | `HERDR_DRAW_BOARDS` | `<state_dir>/boards` (v1 board files: read for boards not yet in the store, never written) |
 | `logs_dir` | `HERDR_DRAW_LOGS` | `<state_dir>/logs` |
