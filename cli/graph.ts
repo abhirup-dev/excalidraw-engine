@@ -18,6 +18,7 @@ type Node = {
 type Graph = {
   board: string;
   rev: number;
+  epoch?: string;
   elements: Node[];
   comments: Thread[];
   blocks: { id: string; members: string[] }[];
@@ -32,6 +33,7 @@ export function graphSummary(graph: Graph, command: string) {
   return {
     board,
     rev,
+    epoch: graph.epoch,
     total: elements.length,
     ...(lastHumanEdit ? { lastHumanEdit } : {}),
     elements: elements.slice(0, 50).map((e) => ({
@@ -52,14 +54,12 @@ export function graphSummary(graph: Graph, command: string) {
     unresolved: comments.length,
     ...(comments.length
       ? {
-          comments: comments
-            .slice(0, 8)
-            .map((c) => ({
-              id: c.id,
-              on: clip(c.ids.slice(0, 8).join(" ")),
-              messages: c.messages.length,
-              latest: clip(c.messages.at(-1)?.text),
-            })),
+          comments: comments.slice(0, 8).map((c) => ({
+            id: c.id,
+            on: clip(c.ids.slice(0, 8).join(" ")),
+            messages: c.messages.length,
+            latest: clip(c.messages.at(-1)?.text),
+          })),
         }
       : {}),
     help: [command + " --full"],

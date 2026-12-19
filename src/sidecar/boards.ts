@@ -856,6 +856,7 @@ class Live {
     input: Extract<ClientMessageV2, { type: "tx" }>,
     preview: boolean,
     edit?: (draft: Board, images: object[]) => Promise<void>,
+    ifEpoch?: string,
   ) {
     return this.run(async () => {
       let m = input;
@@ -863,6 +864,14 @@ class Live {
       const sub: V2Sub = { client: { id: who.client, kind: "agent" }, actor: who.actor, send() {} };
       const row = this.canon.board(this.id);
       if (!row) throw new BoardError("No board", 404);
+      // Check inside the queue, before replaying a receipt from another history.
+      if (row.archived || (ifEpoch !== undefined && row.epoch !== ifEpoch))
+        return {
+          type: "nack" as const,
+          code: "precondition_failed",
+          message: "Board history changed. Read a fresh export.",
+          rev: row.rev,
+        };
       const retry = this.canon.findTx(this.id, who.client, m.id);
       if (edit && retry) {
         if (!preview) this.metrics.duplicate++;
