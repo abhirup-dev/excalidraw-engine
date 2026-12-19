@@ -265,6 +265,7 @@ export class ExcalidrawBinding {
   /** Remote states for elements that were mid-gesture when they arrived. */
   private readonly held = new Set<string>();
   private readonly fileInfo = new Map<string, FileInfo>();
+  private readonly downloaded = new Map<string, string>();
   private readonly fetching = new Set<string>();
   private applying = false;
   private unsubscribe: (() => void) | null = null;
@@ -547,7 +548,7 @@ export class ExcalidrawBinding {
     return value as EditorElement;
   }
 
-  /** Downloads image files the editor lacks for elements it shows. */
+  /** Downloads missing or replaced image bytes. A newer hash can arrive during a download. */
   private fetchFiles(): void {
     const files = this.opts.files;
     if (!files) return;
@@ -556,15 +557,21 @@ export class ExcalidrawBinding {
       const fileId = el.fileId;
       if (el.type !== "image" || el.isDeleted || typeof fileId !== "string") continue;
       const info = this.fileInfo.get(fileId);
-      if (!info || have[fileId] || this.fetching.has(fileId)) continue;
+      if (!info || this.fetching.has(fileId)) continue;
+      if (have[fileId] && (!info.hash || this.downloaded.get(fileId) === info.hash)) continue;
       this.fetching.add(fileId);
       files
         .download(fileId, info)
         .then((file) => {
-          if (file) this.editor.addFiles([file]);
+          if (!file || this.fileInfo.get(fileId)?.hash !== info.hash) return;
+          this.editor.addFiles([file]);
+          this.downloaded.set(fileId, info.hash);
         })
         .catch((e) => this.opts.onError?.(e))
-        .finally(() => this.fetching.delete(fileId));
+        .finally(() => {
+          this.fetching.delete(fileId);
+          if (this.session && this.fileInfo.get(fileId)?.hash !== info.hash) this.fetchFiles();
+        });
     }
   }
 }

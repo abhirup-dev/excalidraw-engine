@@ -563,3 +563,36 @@ test("direct web boards use the v2 session and binding exclusively", async () =>
   expect(direct).toContain("new ExcalidrawBinding(");
   expect(viewer + direct).not.toMatch(/startSync|client\/sync\.js|confirmationDelayed|awaitingConfirmation|echoGuard/);
 });
+
+test("file-only deltas replace cached images and discard superseded downloads", async () => {
+  const editor = new FakeEditor();
+  const hashes: string[] = [];
+  const slow = Promise.withResolvers<void>();
+  const binding = new ExcalidrawBinding({
+    editor,
+    files: {
+      upload: async () => {},
+      download: async (id, info) => {
+        hashes.push(info.hash);
+        if (info.hash === "second") await slow.promise;
+        return { id, mimeType: info.mime, dataURL: info.hash, created: 1 };
+      },
+    },
+  });
+  binding.attach(new FakeSession());
+  const image = complete({ id: "img", type: "image", fileId: "f", x: 0, y: 0, width: 10, height: 10 }, 1);
+  const update = (rev: number, hash: string) =>
+    binding.handlers.onDelta?.({
+      ...delta(rev, rev === 1 ? [image] : []),
+      files: { f: { hash, mime: "image/png", size: 1 } },
+    });
+  update(1, "first");
+  await until(() => editor.files.f?.dataURL === "first", "initial image");
+  update(2, "first");
+  update(3, "second");
+  update(4, "third");
+  slow.resolve();
+  await until(() => editor.files.f?.dataURL === "third", "latest image");
+  expect(hashes).toEqual(["first", "second", "third"]);
+  binding.stop();
+});
