@@ -164,3 +164,9 @@ The compatibility inventory comes from the Herdr checkout's source and tests. It
 Existing web and experimental client imports under `/client` remain available by their exact filenames,
 including sync.js and annotations. These existing paths are migration aids. New integrations use the
 public entry points above. Package exports deliberately exclude SQLite, internal handlers and test modules.
+
+Schema 6 records each named snapshot's image file IDs and hashes in
+`snapshot_files`. These references retain the original bytes across uploads
+and blob collection. Replacing a snapshot replaces its references. Older
+snapshots only recorded IDs, so migration pins the mapping available at
+upgrade. Earlier overwritten bytes cannot be reconstructed from an ID alone.

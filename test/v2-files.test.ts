@@ -163,3 +163,45 @@ test("portable CLI import preserves raster bytes and diagram blocks or rejects t
     engine.stop();
   }
 });
+
+test("named snapshots pin their image hashes across replacement, GC and engine reload", async () => {
+  const id = "pin";
+  await reg.lifecycle(id, "create");
+  const live = reg.get(id);
+  const who = { client: "test", actor: { kind: "agent" } };
+  const first = await live.publishFile("f", png(123), "image/png", who);
+  const pic = complete({ id: "photo", type: "image", fileId: "f", x: 0, y: 0, width: 12, height: 12 }, 1);
+  const tx = await reg.v2Transact(client("snap").sub, {
+    type: "tx",
+    board: id,
+    id: "snap",
+    ops: [
+      { op: "create", element: pic as never },
+      { op: "snapshot.save", name: "before" },
+    ],
+  });
+  expect(tx.type).toBe("ack");
+  await live.publishFile("f", png(124), "image/png", who);
+  blobs.gc();
+  expect(blobs.get(first.hash)).toEqual(png(123));
+  const reloaded = new Registry(
+    (raw) => prepareElements(raw),
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    { store: new SqliteStore(db), blobs },
+  );
+  const { agentApi } = await import("../src/sidecar/agent-api.ts");
+  const res = await agentApi(
+    reloaded,
+    new Request("http://localhost", {
+      method: "POST",
+      body: JSON.stringify({ id: "restore", name: "before", force: true }),
+    }),
+    id,
+    "restore-snapshot",
+  );
+  expect(res.status).toBe(200);
+  expect(blobs.file(id, "f")?.hash).toBe(first.hash);
+});

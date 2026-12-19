@@ -2,6 +2,7 @@
 // talks to the `Store` interface, so its logic is testable with any implementation; `SqliteStore` is the real one.
 import type { Database } from "bun:sqlite";
 import { type CanonicalElement, type DiagramBlock, GC_HORIZON_MS } from "../protocol/index.ts";
+import { pinSnapshotFiles } from "./schema.ts";
 
 export interface BoardRow {
   readonly id: string;
@@ -381,6 +382,7 @@ export class SqliteStore implements Store {
            content = excluded.content`,
       )
       .run(board, s.name, s.rev, s.createdAt, content);
+    pinSnapshotFiles(this.db, board, s.name, s.elements);
   }
 
   snapshot(board: string, name: string): SnapshotRow | null {
