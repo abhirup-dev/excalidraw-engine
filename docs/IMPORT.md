@@ -1,0 +1,112 @@
+# Importing v1 boards into the store
+
+`excalidraw import` is the one-time move from the v1 engine's board files (`<boards_dir>/<id>.excalidraw`) into the
+SQLite store (`<store_dir>/boards.db`, images in `<store_dir>/blobs/`). Design: `docs/PLATFORM-PROPOSAL.md`
+section 2.4, "Migration from today". Code: `src/core/legacy.ts` (per board), `src/legacy-import.ts` (the command).
+
+## Usage
+
+```sh
+excalidraw import --from ~/.local/state/herdr-draw/boards              # every <id>.excalidraw in the folder
+excalidraw import --from DIR --board t131                              # one board
+excalidraw import --from DIR --dry-run                                 # convert and verify into a throwaway store
+excalidraw import --from DIR --replace                                 # re-import boards already in the store
+excalidraw import --from DIR --store /tmp/try-store --json             # another store dir; JSON report
+```
+
+What it does per board:
+
+1. Loads the file read-only (`BoardSaver.load`): `herdrDraw.rawElements` (agent shorthand or editor elements, inline
+   images), `herdrDraw.blocks` and `herdrDraw.snapshots`, or the `elements` of a plain Excalidraw scene.
+2. Runs the raw elements through the live engine's path: Board rules, then ingest with the SDK step. Shorthand
+   becomes canonical elements (`label` → a bound `<id>-label` text, `start`/`end` → arrow bindings, `boundElements`
+   recomputed, z-order kept).
+3. Moves inline images (`customData.agentFile` or the scene's `files`) into content-addressed blobs. No stored
+   element keeps `customData.agentFile`.
+4. Commits the elements and `block.put` ops in transactions of at most 2000 ops (actor `{kind: "import"}`, client
+   `import`), and stores each snapshot (converted the same way, its original `createdAt` kept, `rev` = the board's
+   revision after the import). All of a board's writes happen in ONE SQLite transaction: a failure leaves nothing.
+5. Verifies: the live element count must equal what a whole-scene SDK conversion of the raw elements gives (what
+   the v1 viewer showed), every stored element (live and in snapshots) must be canonical with no shorthand and no
+   inline image, and every image's file must be in the blob store.
+
+Output: a table (`board raw expected imported blocks snapshots files status`) and a summary. `raw` is the number of
+saved raw elements; `expected` and `imported` are live canonical elements (labels count as their own elements, so
+they are usually higher than `raw`). Exit status 1 when any board failed to load or import, or did not verify.
+
+Re-runnable: a board that is already in the store with elements (or has nothing to import) is `skipped`; its counts
+are still verified. `--replace` tombstones the board's live elements and re-imports it in the same transaction
+(snapshots with the same name are overwritten).
+
+Safety:
+
+- The source folder is only read. Nothing is written, renamed or deleted there.
+- `links.sqlite` (comments, share links) is not opened or imported; the command prints where it stays.
+- The engine and the importer must not write the same store at once. If a live engine holds
+  `<boards_dir>/.engine.lock`, the import refuses unless `--store` points at another directory. Stop the engine
+  first (`excalidraw daemon stop`).
+
+## Rollback
+
+The importer never changes the old boards folder, so rollback is: stop using the store.
+
+```sh
+excalidraw daemon stop
+mkdir -p ~/agent-boards-rollback && mv ~/.local/state/agent-boards/boards.db* ~/.local/state/agent-boards/blobs ~/agent-boards-rollback/
+```
+
+Then run the previous engine version (it reads `<boards_dir>/*.excalidraw` as before) and start it. Paths above are
+the defaults; use your `store_dir` if configured. To import again later, put the store aside the same way (or use
+`--replace`) and rerun `excalidraw import --from <boards_dir>`.
+
+## Proof: the Mac snapshot on omarchy (2026-12-19)
+
+The Mac state snapshot (`~/scratch/agent-boards/mac-state-2026-12-19/`) was copied to a temp dir first; the
+snapshot itself was only read, and nothing from it is in the repo. Config, state and store were isolated in the
+temp dir:
+
+```sh
+P=<temp dir>; cp -a ~/scratch/agent-boards/mac-state-2026-12-19/herdr-draw/boards $P/boards
+(cd $P/boards && sha256sum * > $P/before.sha256)
+E="HOME=$P/home XDG_STATE_HOME=$P/state XDG_CONFIG_HOME=$P/config AGENT_BOARDS_CONFIG=$P/none.toml AGENT_BOARDS_STORE_DIR=$P/store AGENT_BOARDS_LINKS_DB=$P/links.sqlite HERDR_DRAW_BOARDS=$P/state/boards HERDR_DRAW_LOGS=$P/logs"
+env $E bun cli/excalidraw.ts import --from $P/boards            # exit 0
+env $E bun cli/excalidraw.ts import --from $P/boards --json     # exit 0, all 27 skipped
+(cd $P/boards && sha256sum -c --quiet $P/before.sha256)          # copy unchanged
+(cd ~/scratch/agent-boards/mac-state-2026-12-19/herdr-draw/boards && sha256sum -c --quiet $P/before.sha256)   # snapshot unchanged
+```
+
+Result: 27 boards, 27 imported, 0 failed; every board's imported count equals the expected count. The expected
+counts also equal each file's readable `elements` array (what v1 wrote for Excalidraw). Second run: 27 skipped, all
+verified. Both hash checks passed. `excalidraw export t131` from the new store wrote 670 elements.
+
+| board | raw | expected | imported | blocks | snapshots |
+|---|---:|---:|---:|---:|---:|
+| audit-gemini | 0 | 0 | 0 | 0 | 0 |
+| default | 0 | 0 | 0 | 0 | 0 |
+| gallery-mindmap | 23 | 23 | 23 | 1 | 0 |
+| gallery-motion | 7 | 11 | 11 | 0 | 0 |
+| gallery-pie | 13 | 13 | 13 | 1 | 0 |
+| gallery-recovery | 19 | 34 | 34 | 1 | 0 |
+| gallery-release | 38 | 44 | 44 | 1 | 0 |
+| gallery-sync | 59 | 94 | 94 | 1 | 0 |
+| gallery-traffic | 28 | 28 | 28 | 1 | 0 |
+| gallery-xychart | 43 | 43 | 43 | 1 | 0 |
+| inside-agent-boards-1213 | 198 | 198 | 198 | 0 | 4 |
+| merge-test | 0 | 0 | 0 | 0 | 0 |
+| phone-sync | 3 | 6 | 6 | 0 | 0 |
+| render-test | 8 | 8 | 8 | 0 | 0 |
+| savetest | 2 | 2 | 2 | 0 | 0 |
+| skilltest | 0 | 0 | 0 | 0 | 0 |
+| t10y | 31 | 31 | 31 | 0 | 0 |
+| t11q | 155 | 162 | 162 | 1 | 0 |
+| t11r | 88 | 88 | 88 | 0 | 0 |
+| t121 | 53 | 67 | 67 | 0 | 0 |
+| t122 | 25 | 25 | 25 | 1 | 0 |
+| t125 | 104 | 104 | 104 | 0 | 0 |
+| t131 | 618 | 670 | 670 | 0 | 0 |
+| t77 | 35 | 35 | 35 | 0 | 0 |
+| t7k | 41 | 41 | 41 | 0 | 0 |
+| t9f | 46 | 46 | 46 | 0 | 0 |
+| t9q | 41 | 41 | 41 | 0 | 0 |
+
+The snapshot has no image elements, so its import moved no blobs (images are covered by `test/legacy-import.test.ts`).

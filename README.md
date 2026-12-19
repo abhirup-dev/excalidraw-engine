@@ -18,7 +18,7 @@ work is tracked in Beads (`bd ready`, prefix `eng`). To get the issue database o
 | `src/config.ts` | Config file + env (see Configuration) |
 | `src/sharing` | Share links and the gateway on `:9443` (sqlite grants), serves `mobile/dist` |
 | `client/` | Browser sync client and comments, used by the Mac app and the web viewer |
-| `cli/excalidraw.ts` | CLI: board commands, `daemon`, `doctor`, `link`, `backup`, `restore` |
+| `cli/excalidraw.ts` | CLI: board commands, `daemon`, `doctor`, `link`, `backup`, `restore`, `import` |
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
 | `mobile/` | Web viewer (served by the engine at `/b/<board>`) and the Android (Capacitor) shell |
 | `experiments/` | Archived prototypes, excluded from tests |
@@ -105,6 +105,16 @@ excalidraw backup ~/agent-boards-$(date +%F).tar.gz   # boards, snapshots, inlin
 excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   # old state kept as *.pre-restore-*
 bun scripts/verify-restore.ts <state-dir> <work-dir> .  # restore a copied state dir into a temp dir and compare
 ```
+
+## Importing v1 boards into the store
+
+```sh
+excalidraw import --from ~/.local/state/herdr-draw/boards [--board B] [--replace] [--dry-run] [--store DIR] [--json]
+```
+
+Converts the v1 `.excalidraw` board files (shorthand, blocks, snapshots, inline images) into `<store_dir>/boards.db`
+and verifies each board's element count. The source folder is only read, `links.sqlite` is not imported, and re-runs
+skip boards already imported. Usage, verification, rollback and the Mac-snapshot proof: [docs/IMPORT.md](docs/IMPORT.md).
 
 ## Exporting a board from the store
 
