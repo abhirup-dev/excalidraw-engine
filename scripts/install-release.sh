@@ -66,9 +66,19 @@ done
 if [[ $ready != 1 ]]; then cat "$stage/probe.log" >&2; exit 1; fi
 stop_probe
 trap 'rm -rf "$stage"' EXIT
+if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
+  (cd "$dest" && bun -e 'import {activateRelease} from "./src/daemon/service.ts"; if(typeof activateRelease!=="function") throw Error("Target lacks verified service activation")')
+fi
 ln -s "$dest" "$stage/current"
 bun -e 'require("node:fs").renameSync(process.argv[1],process.argv[2])' "$stage/current" "$root/current"
 if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
-  AGENT_BOARDS_SERVICE_ROOT="$root/current" bun "$root/current/cli/excalidraw.ts" daemon install
-  bun "$root/current/cli/excalidraw.ts" daemon restart
+  (
+    cd "$root/current"
+    AGENT_BOARDS_SERVICE_ROOT="$root/current" bun -e '
+      import {activateRelease,currentSpec} from "./src/daemon/service.ts";
+      import {runtimeConfig} from "./src/config.ts";
+      import {BUILD} from "./src/version.ts";
+      const config=runtimeConfig();
+      await activateRelease(currentSpec(),config.logsDir,BUILD,config.port);'
+  )
 fi

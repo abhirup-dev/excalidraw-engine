@@ -160,3 +160,46 @@ export const installHint = [
   "excalidraw daemon install",
   "excalidraw daemon start",
 ].join("\n");
+
+type Identity = { version: string; git: string };
+async function probeRelease(port: number): Promise<Identity> {
+  const res = await fetch("http://127.0.0.1:" + port + "/health", {
+    signal: AbortSignal.timeout(1000),
+    redirect: "error",
+  });
+  if (!res.ok) throw Error("Engine health returned " + res.status);
+  return (await res.json()) as Identity;
+}
+
+/** Install and load the new unit, then require the selected version and revision on the actual service port. */
+export async function activateRelease(
+  spec: UnitSpec,
+  logs: string,
+  wanted: Identity,
+  port: number,
+  ops: ServiceOps & { probe?: (port: number) => Promise<Identity>; attempts?: number } = {},
+) {
+  const mac = (ops.platform ?? process.platform) === "darwin";
+  const previous = installed(ops);
+  const requireSuccess = (r: ReturnType<Run>) => {
+    if (r.status !== 0) throw Error(r.stderr.trim() || "Service activation failed");
+  };
+  mkdirSync(logs, { recursive: true });
+  install(spec, logs, ops);
+  if (mac && control("status", ops).status === 0) requireSuccess(control("stop", ops));
+  requireSuccess(control("start", ops));
+  if (!mac && previous) requireSuccess(control("restart", ops));
+  const attempts = ops.attempts ?? 50;
+  for (let i = 0; i < attempts; i++) {
+    if (i) await Bun.sleep(200);
+    const actual = await (ops.probe ?? probeRelease)(port).catch(() => null);
+    if (actual?.version === wanted.version && actual.git === wanted.git) return;
+  }
+  throw Error(
+    "Service does not report the selected build " +
+      wanted.version +
+      " (" +
+      wanted.git +
+      "). Check service logs before retrying.",
+  );
+}

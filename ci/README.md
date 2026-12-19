@@ -25,3 +25,9 @@ engine serving writes and deploy a compatible fix. To recover a pre-upgrade
 backup, stop writes, back up the current store, restore the older backup to
 a separate state directory with its matching engine, and reconcile later
 edits before cutover. Never overwrite the newer store to force a downgrade.
+
+The supervised installer requires a target with verified service activation.
+It enables the Linux user service or bootstraps the macOS agent and checks
+the version and git revision returned by the configured loopback health
+endpoint. A failed check is an installation error. Inspect service logs and
+the database schema before attempting rollback.
