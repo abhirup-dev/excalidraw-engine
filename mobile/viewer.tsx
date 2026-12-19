@@ -81,7 +81,7 @@ function launch(raw: string) {
   const { socket: socketUrl, reviewScope } = boardConnection(link);
   const reviewKey = "agentboards:review:v1:" + reviewScope;
   const pendingKey = reviewKey + ":pending";
-  let version = -1;
+  let version = -1, epoch="";
   function notice(message: string) {
     const el = document.getElementById("notice")!;
     el.hidden = !message;
@@ -122,7 +122,7 @@ function launch(raw: string) {
       if (socket?.readyState !== 1 || version < 0 || localStorage.getItem(pendingKey)) return false;
       const next=readReview(value);
       const msg = JSON.stringify({
-        version, requestId:randomId(),ops:commentDiff(readReview(localStorage.getItem(reviewKey)),next),labels:next.labels
+        epoch, version, requestId:randomId(),ops:commentDiff(readReview(localStorage.getItem(reviewKey)),next),labels:next.labels
       });
       localStorage.setItem(pendingKey, msg);
       socket.send(msg);
@@ -135,12 +135,13 @@ function launch(raw: string) {
     function onControl({ review,accepted }: any) {
       if (!review) return;
       version = review.version;
+      epoch = review.epoch;
       reviewStatus(false);
       const saved = localStorage.getItem(pendingKey);
       if (saved) {
         const pending = JSON.parse(saved);
         if (!(accepted && pending.requestId===accepted) && review.value !== pending.value) {
-          if (version === pending.version) {
+          if (epoch && epoch === pending.epoch && version === pending.version) {
             socket!.send(saved);
             return;
           }

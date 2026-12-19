@@ -128,6 +128,7 @@ const rawSnapshot = (s: SnapshotRow, inline: (e: CanonicalElement) => BoardEleme
 class Live {
   importError: string | undefined;
   readonly store: Board;
+  readonly reviewers = new Set<{ close(code: number, reason: string): void; send(data: string): unknown }>();
   readonly viewers = new Set<Viewer>();
   readonly writer: Writer;
   /** Live canonical elements by id: what the mods see. */
@@ -611,10 +612,13 @@ class Live {
     this.v2.add(sub);
   }
 
-  changeComments(change: DiscussionChange, who: Author) {
+  changeComments(change: DiscussionChange, who: Author, epoch?: string) {
     return this.run(() => {
       const comments = this.core.comments;
       if (!comments) throw Error("Comments unavailable");
+      const row = this.canon.board(this.id);
+      if (!row || row.archived || (epoch !== undefined && epoch !== row.epoch))
+        return { review: comments.read(this.id), conflict: true };
       const ack = comments.commit(this.id, change, who);
       if (ack) this.afterCommit(() => this.committed(ack));
       return { review: comments.read(this.id), conflict: !ack };
@@ -1063,7 +1067,7 @@ export class Registry implements Boards {
     return live.run(() => {
       store.setArchived(id, true);
       this.live.delete(id);
-      for (const peer of [...live.v2, ...live.viewers]) {
+      for (const peer of [...live.v2, ...live.viewers, ...live.reviewers]) {
         try {
           peer.close?.(4404, "Board archived");
         } catch {
@@ -1072,6 +1076,7 @@ export class Registry implements Boards {
       }
       live.v2.clear();
       live.viewers.clear();
+      live.reviewers.clear();
       return { id, archived: true };
     });
   }

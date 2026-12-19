@@ -217,3 +217,41 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
     await proc.exited;
   }
 });
+
+test("review-only peers close on archive and a queued old-epoch edit conflicts at the same version", async () => {
+  const root = mkdtempSync(join(scratch, "reviews-"));
+  const engine = await spawnEngine(root);
+  const url = engine.base + "/v2/boards/discuss";
+  const change = async (method: string, path = "") =>
+    expect((await fetch(url + path, { method, headers: { "content-type": "application/json" } })).ok).toBe(true);
+  const connect = () => {
+    const ws = new WebSocket(engine.socket + "b/discuss/socket?reviews", { headers: { origin: engine.base } });
+    const receive = () =>
+      new Promise<{ review: { epoch: string; version: number }; conflict?: boolean }>((resolve, reject) => {
+        ws.onmessage = (e) => resolve(JSON.parse(String(e.data)));
+        ws.onerror = () => reject(Error("review socket failed"));
+      });
+    return { ws, receive };
+  };
+  try {
+    await change("POST");
+    const a = connect();
+    const before = (await a.receive()).review;
+    await change("DELETE");
+    for (let i = 0; i < 50 && a.ws.readyState !== 3; i++) await Bun.sleep(10);
+    expect(a.ws.readyState).toBe(3);
+    await change("POST", "/restore");
+    const b = connect();
+    const current = (await b.receive()).review;
+    expect(current.version).toBe(before.version);
+    expect(current.epoch).not.toBe(before.epoch);
+    const response = b.receive();
+    b.ws.send(
+      JSON.stringify({ epoch: before.epoch, version: before.version, requestId: "stale", ops: [], labels: {} }),
+    );
+    expect(await response).toMatchObject({ conflict: true, review: current });
+    b.ws.close();
+  } finally {
+    await engine.stop();
+  }
+});

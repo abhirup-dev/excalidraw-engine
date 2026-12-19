@@ -163,10 +163,10 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
 
   // Web viewers: one per socket on /b/<board>/socket, fed through the same registry as mods (paints stripped).
   const viewerProxies = new WeakMap<Socket, { send(data: string): void }>();
-  const reviewers = new Map<string, Set<Socket>>();
+  const discussions = new WeakMap<Socket, { epoch: string; live: ReturnType<typeof boards.get> }>();
   function reviewFrame(board: string) {
     const { version, value } = comments.read(board);
-    return { version, value };
+    return { version, value, epoch: boards.revision(board)?.epoch };
   }
   async function viewerOpen(ws: Socket, board: string) {
     if (!boards.exists(board)) return ws.close(4404, "Board not found");
@@ -180,9 +180,11 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
       },
     };
     viewerProxies.set(ws, proxy);
-    const peers = reviewers.get(board) ?? new Set<Socket>();
-    reviewers.set(board, peers);
-    peers.add(ws);
+    const row = boards.revision(board);
+    if (!row || row.archived) return ws.close(4404, "Board unavailable");
+    const live = boards.get(board);
+    discussions.set(ws, { epoch: row.epoch, live });
+    live.reviewers.add(ws);
     ws.send(JSON.stringify({ review: reviewFrame(board) }));
     if (ws.data?.reviewsOnly) return;
     boards.onClient(proxy, board, { type: "subscribe" }).catch((err: unknown) => refused(ws, board, "subscribe", err));
@@ -203,14 +205,15 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
         .onClient(proxy, board, m.msg, authorOf(proxy, "viewer", ws.data?.tailscale))
         .catch((err: unknown) => refused(ws, board, "ops", err));
     else if (m.kind === "review") {
-      void boards
-        .get(board)
-        .changeComments(m, authorOf(proxy, "viewer", ws.data?.tailscale))
+      const discussion = discussions.get(ws);
+      if (!discussion || !discussion.live.reviewers.has(ws)) return;
+      void discussion.live
+        .changeComments(m, authorOf(proxy, "viewer", ws.data?.tailscale), m.epoch ?? discussion.epoch)
         .then(({ review, conflict }) => {
-          const frame = { review: { version: review.version, value: review.value }, conflict };
+          const frame = { review: { version: review.version, value: review.value, epoch: discussion.epoch }, conflict };
           ws.send(JSON.stringify({ ...frame, ...(!conflict && m.requestId ? { accepted: m.requestId } : {}) }));
           if (!conflict)
-            for (const peer of reviewers.get(board) ?? []) if (peer !== ws) peer.send(JSON.stringify(frame));
+            for (const peer of discussion.live.reviewers) if (peer !== ws) peer.send(JSON.stringify(frame));
         })
         .catch((error) => {
           log(`${board} discussion refused: ${String(error)}`);
@@ -221,7 +224,8 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
   function viewerClose(ws: Socket, board: string) {
     const proxy = viewerProxies.get(ws);
     if (proxy) boards.unsubscribe(proxy as unknown as Socket);
-    reviewers.get(board)?.delete(ws);
+    discussions.get(ws)?.live.reviewers.delete(ws);
+    discussions.delete(ws);
   }
 
   // Listeners: every literal address in `listen` (127.0.0.1 by default) plus, for "tailscale", this machine's

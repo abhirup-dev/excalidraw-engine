@@ -108,7 +108,7 @@ export function stripPaints(data: string): string {
 export type ViewerMessage =
   | { readonly kind: "ignore" }
   | { readonly kind: "ops"; readonly msg: Extract<ClientMessage, { type: "ops" }> }
-  | ({ readonly kind: "review"; readonly requestId?: string } & DiscussionChange);
+  | ({ readonly kind: "review"; readonly requestId?: string; readonly epoch?: string } & DiscussionChange);
 
 /** Parses one message from a viewer socket for `board`. Throws on anything a viewer may not send. */
 export function parseViewerMessage(board: string, data: string): ViewerMessage {
@@ -126,6 +126,8 @@ export function parseViewerMessage(board: string, data: string): ViewerMessage {
     return { kind: "ops", msg: f.msg };
   }
   const msg = JSON.parse(data) as { token?: unknown; version?: unknown; value?: unknown };
+  if ("epoch" in msg && (typeof msg.epoch !== "string" || !msg.epoch)) throw Error("Invalid review epoch");
+  const history = "epoch" in msg ? { epoch: msg.epoch as string } : {};
   // A link-era client still sends its token first; there is nothing to check.
   if (msg && typeof msg === "object" && "token" in msg && !("value" in msg)) return { kind: "ignore" };
   if (
@@ -144,6 +146,7 @@ export function parseViewerMessage(board: string, data: string): ViewerMessage {
   ) {
     return {
       kind: "review",
+      ...history,
       version: msg.version,
       ops: msg.ops,
       labels: msg.labels as Record<string, string>,
@@ -153,5 +156,5 @@ export function parseViewerMessage(board: string, data: string): ViewerMessage {
   if (typeof msg.value !== "string" || msg.value.length > MAX_REVIEW || !Number.isSafeInteger(msg.version))
     throw new Error("invalid review");
   readReview(msg.value);
-  return { kind: "review", version: msg.version as number, value: msg.value };
+  return { kind: "review", ...history, version: msg.version as number, value: msg.value };
 }
