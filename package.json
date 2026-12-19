@@ -21,7 +21,7 @@
     "postinstall": "cd mobile && bun install",
     "start": "bun src/sidecar/main.ts",
     "test": "bun test",
-    "check": "tsc --noEmit && bun test",
+    "check": "tsc --noEmit && tsc --noEmit -p mobile/tsconfig.json && bun test",
     "lint": "biome lint",
     "ci": "bun install --frozen-lockfile && biome lint && bun run check",
     "test:chaos": "bun test/chaos.ts",
