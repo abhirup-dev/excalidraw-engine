@@ -322,3 +322,13 @@ and `comment.delete` removes the thread. The engine compares the discussion vers
 the changes in the board queue and advances the board revision once. A stale version returns
 the current discussion with `conflict:true`. Older clients can still submit a serialized review.
 On first board load, the engine reads any legacy review from the old database without modifying it.
+
+### HTTP bootstrap
+
+GET `/v2/boards/<id>/snapshot` returns the complete board state (epoch,
+revision, elements, blocks, file metadata and comments). The weak ETag
+identifies the same epoch and revision across gzip and identity encodings.
+Send it in If-None-Match for a 304. Subscribe on the socket with the
+snapshot's epoch and revision in `since`. The resume delta includes edits
+committed during bootstrap. A history change or expired revision causes a
+full socket snapshot instead.

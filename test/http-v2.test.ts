@@ -144,3 +144,28 @@ test("a quiet long poll outlasts Bun's default socket timeout", async () => {
   expect(timeout).toMatchObject({ status: 200, timedOut: true, rev: 0 });
   expect(wake).toMatchObject({ status: 200, timedOut: false, rev: 1 });
 }, 25000);
+
+test("compressed snapshot validates epoch and revision and resumes through an intervening edit", async () => {
+  await call("bootstrap", {});
+  const url = root + "bootstrap/snapshot";
+  const first = await fetch(url, { headers: { "accept-encoding": "gzip" } });
+  expect(first.status).toBe(200);
+  expect(first.headers.get("content-encoding")).toBe("gzip");
+  const state = (await first.json()) as { epoch: string; rev: number };
+  const etag = first.headers.get("etag")!;
+  expect(etag).toContain(state.epoch + ":0");
+  const conditional = () => fetch(url, { headers: { "if-none-match": etag } });
+  expect((await conditional()).status).toBe(304);
+  await call("bootstrap/tx", { id: "gap", ops: [{ op: "create", element: rect("gap") }] });
+  const answers: unknown[] = [];
+  await engine.boards.v2Subscribe(
+    { client: { id: "test", kind: "web" }, actor: { kind: "human" }, send: (s) => answers.push(JSON.parse(s)) },
+    "bootstrap",
+    state,
+  );
+  expect(answers).toMatchObject([{ type: "delta", from: 0, rev: 1, elements: [{ id: "gap" }] }]);
+  expect((await conditional()).status).toBe(200);
+  await engine.boards.lifecycle("bootstrap", "archive");
+  await engine.boards.lifecycle("bootstrap", "restore");
+  expect((await conditional()).headers.get("etag")).not.toContain(state.epoch);
+});
