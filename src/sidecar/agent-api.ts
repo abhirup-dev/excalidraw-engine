@@ -31,7 +31,13 @@ const error = (status: number, code: string, message: string, extra: Body = {}) 
 
 async function edit(draft: Board, action: string, b: Body, images: object[]) {
   switch (action) {
-    case "add":
+    case "add": {
+      const list = b.elements === undefined ? [b.element] : b.elements;
+      if (!Array.isArray(list) || !list.length || (b.elements !== undefined && b.element !== undefined))
+        throw new BoardError("Supply either element or a nonempty elements array");
+      applyPatch(draft, { create: list.map(object) });
+      break;
+    }
     case "image":
       applyPatch(draft, { create: [object(b.element)] });
       break;

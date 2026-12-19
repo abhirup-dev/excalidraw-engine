@@ -121,8 +121,30 @@ export function sidecarFetch(
       }
     }
     // Board files take raw image bodies, so they go before the JSON-only rule.
+    // The Mac webview runs on a different loopback port. Only expose the image routes.
+    const origin = req.headers.get("origin");
+    const localFiles =
+      origin &&
+      LOOPBACK_ORIGIN.test(origin) &&
+      LOOPBACK_HOSTS.some((name) => host === `${name}:${server.port}`) &&
+      /^\/b\/[^/]+\/files(?:\/[^/]*)?$/.test(pathname);
+    if (localFiles && req.method === "OPTIONS" && opts.blobs) {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": origin,
+          "Access-Control-Allow-Methods": "GET, POST",
+          "Access-Control-Allow-Headers": "Content-Type",
+          Vary: "Origin",
+        },
+      });
+    }
     const file = await opts.blobs?.(req, tailscale);
-    if (file) return file;
+    if (file) {
+      file.headers.append("Vary", "Origin");
+      if (localFiles) file.headers.set("Access-Control-Allow-Origin", origin);
+      return file;
+    }
 
     if (write && !hasJsonOrEmptyBody(req)) return reject("Content-Type must be application/json", 415);
 

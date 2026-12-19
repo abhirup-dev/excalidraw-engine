@@ -148,7 +148,7 @@ async function eventually(check: () => unknown | Promise<unknown>) {
 }
 
 const bundle = await Bun.build({
-  entrypoints: [new URL("../src/excalidrawz/sync.js", import.meta.url).pathname],
+  entrypoints: [new URL("./support/legacy-editor.js", import.meta.url).pathname],
   target: "browser",
   format: "iife",
 });

@@ -1,37 +1,55 @@
-import {test,expect} from "bun:test";
-import {chromium} from "playwright";
-test('private VPS editor',async()=>{
-const browser=await chromium.launch({executablePath:process.env.HOME+"/Library/Caches/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell"});
-try{
-const page=await browser.newPage();
-page.on("pageerror",e=>console.log(e.message.slice(0,120)));
-await page.setContent('<iframe sandbox="allow-scripts allow-forms allow-popups allow-downloads" width="728" height="570"></iframe>');
-const load=async()=>{
-await page.evaluate(html=>document.querySelector("iframe").srcdoc=html,await Bun.file("board.html").text());
-const f=page.frames()[1];
-await f.waitForFunction(()=>window.lastStatus?.phase==='synced',null,{timeout:90000}).catch(async e=>{console.log(await f.evaluate(()=>window.lastStatus));throw e});
-expect(await f.evaluate(()=>window.origin)).toBe('null');
-return f;
-};
-let f=await load();
-const base='http://127.0.0.1:19847/b/t3-lab-gp3tf96j';
-const x=await f.evaluate(()=>window.reviewEditor.getSceneElements().find(e=>e.id==='client').x)+12;
-const color=await f.evaluate(()=>window.reviewEditor.getSceneElements().find(e=>e.id==='vps').backgroundColor)==='#ffec99'?'#d0bfff':'#ffec99';
-const proc=Bun.spawn(['bun','src/board/cli.ts','update','vps','--set',JSON.stringify({backgroundColor:color})],{cwd:process.env.HOME+'/Codes/Personal/excalidraw-engine',env:{...process.env,EXPRESS_SERVER_URL:base}});
-expect(await proc.exited).toBe(0);
-await f.waitForFunction(c=>window.reviewEditor.getSceneElements().find(e=>e.id==='vps').backgroundColor===c,color);
-console.log("Agent to iframe OK");
-await f.evaluate(x=>window.reviewEditor.mutateElement(window.reviewEditor.getSceneElements().find(e=>e.id==='client'),{x}),x);
-for(let n=0;n<40;n++){if((await (await fetch(base+'/api/elements/client')).json()).element.x===x)break;await Bun.sleep(150)}
-expect((await (await fetch(base+'/api/elements/client')).json()).element.x).toBe(x);
-console.log("iframe to agent OK",x);
-await page.evaluate(()=>document.querySelector("iframe").srcdoc="");await page.waitForTimeout(300);
-f=await load();
-expect(await f.evaluate(()=>window.reviewEditor.getSceneElements().find(e=>e.id==='client').x)).toBe(x);
-console.log("reload",await f.evaluate(()=>window.lastStatus.rev));
-const mobile=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-await mobile.goto((await Bun.file('invite').text()).trim(),{waitUntil:'commit'});
-await mobile.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('Live'),null,{timeout:90000});
-console.log("mobile browser Live");
-}finally{await browser.close()}
-},110000)
+import { test, expect } from "bun:test";
+import { chromium } from "playwright-core";
+import { chromiumExecutable } from "../../../test/support/chromium";
+import { spawnEngine } from "../../../test/support/engine-process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("same-origin embed syncs edits and a sandbox offers the direct board link", async () => {
+  const tmp = await mkdtemp(join(tmpdir(), "embed-v2-"));
+  const engine = await spawnEngine(tmp);
+  const browser = await chromium.launch({ executablePath: chromiumExecutable() });
+  try {
+    const base = engine.base + "/v2/boards/lab";
+    const post = (path: string, body: object) =>
+      fetch(base + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    expect((await post("", {})).ok).toBe(true);
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const link = engine.base + "/b/lab";
+    const html = (await Bun.file(join(import.meta.dir, "board.html")).text()).replace(
+      /(<script type="application\/json" id="scene">).*?(<\/script>)/,
+      "$1" + JSON.stringify(link) + "$2",
+    );
+    await page.goto(engine.base + "/health");
+    await page.setContent(html);
+    await page.waitForFunction(() => window.lastStatus?.state === "live");
+    expect(
+      (
+        await post("/add", {
+          id: "seed",
+          element: { type: "rectangle", id: "card", x: 4, y: 5, width: 30, height: 50 },
+        })
+      ).ok,
+    ).toBe(true);
+    await page.waitForFunction(() => window.reviewEditor.getSceneElements().some((e) => e.id === "card"));
+    await page.evaluate(() => window.reviewEditor.mutateElement(window.reviewEditor.getSceneElements()[0], { x: 44 }));
+    await page.waitForFunction(() => window.lastStatus.rev === 2);
+    expect((await (await fetch(base + "/snapshot")).json()).elements[0].x).toBe(44);
+    expect((await post("/camera", { action: "zoom", zoom: 1.25, duration: 0 })).ok).toBe(true);
+    await page.waitForFunction(() => window.reviewEditor.getAppState().zoom.value === 1.25);
+    await page.setContent('<iframe sandbox="allow-scripts allow-popups"></iframe>');
+    await page.evaluate((value) => (document.querySelector("iframe").srcdoc = value), html);
+    const frame = page.frameLocator("iframe");
+    expect(await frame.locator("#state a").getAttribute("href")).toBe(link);
+  } finally {
+    await browser.close();
+    await engine.stop();
+    await rm(tmp, { recursive: true, force: true });
+  }
+}, 45000);
