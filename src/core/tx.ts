@@ -121,7 +121,12 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
       }
       const seen = store.findTx(board, client, tx.id);
       if (seen) {
-        const ack = seen.ack as { results?: OpResult[] };
+        // The original ack, replayed (rows written before acks stored their elements replay without them).
+        const ack = seen.ack as {
+          results?: OpResult[];
+          elements?: CanonicalElement[];
+          blocks?: { id: string; block: DiagramBlock | null }[];
+        };
         return {
           ok: true,
           board,
@@ -131,7 +136,8 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
           client,
           actor: (seen.actor as Actor | null) ?? actor,
           results: ack.results ?? [],
-          elements: [],
+          elements: ack.elements ?? [],
+          ...(ack.blocks?.length ? { blocks: ack.blocks } : {}),
           duplicate: true,
         };
       }
@@ -259,7 +265,12 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
         actor,
         at,
         summary: { ops: summary, changed: changed.size },
-        ack: { rev, results },
+        ack: {
+          rev,
+          results,
+          elements: [...changed.values()],
+          ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),
+        },
       });
       return {
         ok: true,

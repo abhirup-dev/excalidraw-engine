@@ -14,6 +14,7 @@ import type { CanvasElement } from "../canvas/types.ts";
 import { loadConfig } from "../config.ts";
 import { blobRoutes } from "../core/blob-routes.ts";
 import { BlobStore } from "../core/blobs.ts";
+import { collectAll } from "../core/gc.ts";
 import { ExportMirror } from "../core/mirror.ts";
 import { openDatabase } from "../core/schema.ts";
 import { SqliteStore } from "../core/store.ts";
@@ -62,6 +63,17 @@ export function startEngine(host: Host = {}) {
   const mirror = config.exportDir ? new ExportMirror({ store, blobs, dir: config.exportDir, log }) : undefined;
   const saver = new BoardSaver(config.boardsDir, log);
   const boards = new Registry(convert, log, host.relay, saver, decorate, { store, blobs, mirror });
+  // Hourly (and a minute after start): tombstones past each board's horizon and tx rows past the dedupe window.
+  const gc = () => {
+    try {
+      for (const r of collectAll(store, { txRetentionMs: config.txRetentionMs }))
+        log(`gc ${r.board}: ${r.purged.length} tombstones purged (gcRev ${r.gcRev}), ${r.trimmedTx} tx rows trimmed`);
+    } catch (e) {
+      log(`gc failed: ${String(e)}`);
+    }
+  };
+  setTimeout(gc, 60_000).unref();
+  setInterval(gc, 3_600_000).unref();
   let exiting = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {

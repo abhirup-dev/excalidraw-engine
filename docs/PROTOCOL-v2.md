@@ -89,7 +89,17 @@ exactly one revision: the client's last known revision is `from` for the next `d
 `ack`. A gap (or an invalid message) means the client resubscribes with `since` its last applied revision.
 
 The originating client gets an `ack`, never a `delta`, for its own transaction, so there is nothing to recognise as
-an echo.
+an echo. A `duplicate` ack (below) is the exception to the one-revision rule: it reports an old revision and does
+not move the client's position.
+
+## Resends
+
+The engine remembers every committed transaction by `(board, client id, tx id)` for the retention window (default
+7 days, config `tx_retention_days`). A `tx` resent with the same ids (after a lost ack, a reconnect or an engine
+restart) is not applied again: the answer is the original `ack` (same `rev`, `results`, `elements` and `blocks`)
+with `duplicate: true`, and no delta goes out. A nacked transaction was never applied, so its resend is applied
+normally. After the window the ids are forgotten (the engine's hourly GC trims them, together with tombstones past
+each board's horizon) and a resend is a new transaction.
 
 ## Resume
 
