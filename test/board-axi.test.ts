@@ -1,0 +1,122 @@
+import { afterAll, expect, test } from "bun:test";
+import { decode } from "@toon-format/toon";
+import { startEngine } from "./support/v2-engine.ts";
+import { version } from "../package.json";
+const engine = startEngine();
+const origin = engine.url.replace("ws:", "http:").slice(0, -3);
+afterAll(engine.stop);
+async function run(args: string[], input = "", cli = "board", target = origin) {
+  const proc = Bun.spawn([process.execPath, "cli/" + cli + ".ts", ...args], {
+    env: {
+      ...process.env,
+      BOARD_URL: target,
+      BOARD: "",
+      EXCALIDRAW_BOARD: "",
+      HC_TERMINAL_ID: "",
+      CANVAS_SIDECAR_PORT: String(engine.server.port),
+    },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (input) proc.stdin.write(input);
+  proc.stdin.end();
+  const [text, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { text, err, code };
+}
+test("read-only home, scoped help, output formats and validation before IO", async () => {
+  const home = await run([]);
+  expect(home.code).toBe(0);
+  expect(decode(home.text)).toMatchObject({ total: 0, boards: [], message: "No active boards" });
+  let hits = 0;
+  const trap = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch() {
+      hits++;
+      return Response.json({});
+    },
+  });
+  try {
+    for (const args of [
+      ["add", "--board", "x"],
+      ["get", "a", "--board", "x", "--dry-run"],
+      ["unknown"],
+      ["list", "--fields", "bad"],
+      ["create", "--board"],
+      ["wait", "--board", "a", "--since", "-1"],
+      ["apply", "{}", "--board", "a"],
+      ["clear", "--board", "a"],
+    ]) {
+      const r = await run([...args, "--json"], "", "board", trap.url.origin);
+      expect(r.code).toBe(2);
+      expect(r.err).toBe("");
+      expect(JSON.parse(r.text)).toMatchObject({ code: "usage" });
+    }
+    const h = await run(["update", "--help"], "", "board", trap.url.origin);
+    expect(h.text).toContain("--if-rev");
+    expect(h.text).not.toContain("--force");
+    expect(hits).toBe(0);
+  } finally {
+    trap.stop(true);
+  }
+});
+test("executable dry-run, conflicts, recovery and byte-clean legacy output", async () => {
+  const scope = ["--board", "axi"];
+  expect((await run(["create", ...scope])).code).toBe(0);
+  const list = await run(["list", "--fields", "id", "--json"]);
+  expect(JSON.parse(list.text).boards).toEqual([{ id: "axi" }]);
+  const element = JSON.stringify({ id: "card", type: "rectangle", x: 0, y: 0 });
+  const args = ["add", "-", ...scope, "--if-rev", "0", "--tx-id", "edit"];
+  expect(decode((await run([...args, "--dry-run"], element)).text)).toMatchObject({ rev: 0, dryRun: true });
+  expect(decode((await run(args, element)).text)).toMatchObject({ rev: 1, touched: ["card"] });
+  const stale = await run(["delete", "card", ...scope, "--if-rev", "0", "--json"]);
+  expect(stale.code).toBe(1);
+  expect(JSON.parse(stale.text).code).toBe("precondition_failed");
+  expect(stale.text).toContain("board describe --target " + origin + " --board axi");
+  expect(decode((await run(["board", "status", ...scope], "", "excalidraw")).text)).toMatchObject({ rev: 1 });
+  const longText = "alpha ".repeat(200);
+  expect(
+    (await run(["add", JSON.stringify({ type: "text", id: "long", x: 20, y: 40, text: longText }), ...scope])).code,
+  ).toBe(0);
+  const detail = await run(["get", "long", ...scope]);
+  expect(detail.text).toContain("1200 characters total");
+  expect(detail.text).toContain("--full");
+  const expanded = await run(["get", "long", "--full", "--json", ...scope]);
+  expect(JSON.parse(expanded.text).element.text).toBe(longText);
+  const raw = await run(["canvas", "export", ...scope], "", "excalidraw");
+  expect(raw.err).toBe("");
+  expect(JSON.parse(raw.text).elements[0].id).toBe("card");
+  const legacy = await run(
+    ["canvas", "add", "-", ...scope],
+    JSON.stringify([{ id: "next", type: "ellipse", x: 20, y: 20 }]),
+    "excalidraw",
+  );
+  expect(legacy.code).toBe(0);
+  expect(JSON.parse((await run(["get", "next", ...scope, "--json"])).text).rev).toBe(3);
+});
+test("version stays on the startup path and the CLI bundle excludes jsdom at startup", async () => {
+  const start = performance.now();
+  for (let i = 0; i < 3; i++) Bun.spawnSync([process.execPath, "-e", "console.log(1)"]);
+  const floor = performance.now() - start;
+  const probe = performance.now();
+  for (const flag of ["-v", "-V", "--version"]) expect((await run([flag])).text.trim()).toBe(version);
+  expect(performance.now() - probe).toBeLessThan(floor * 8);
+  const inspect = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `const {runBoard}=await import("./cli/commands.ts"); await runBoard(["list","--target","${origin}"]); if(Object.keys(require.cache).some(k=>k.includes("/jsdom/")))process.exit(9)`,
+    ],
+    { stdout: "ignore" },
+  );
+  expect(await inspect.exited).toBe(0);
+  const build = await Bun.build({ entrypoints: ["cli/board.ts"], target: "bun", splitting: true });
+  expect(build.success).toBe(true);
+  const entry = build.outputs.find((o) => o.kind === "entry-point")!;
+  expect(await entry.text()).not.toContain("jsdom");
+});

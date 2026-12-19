@@ -10,6 +10,7 @@
     "skills"
   ],
   "bin": {
+    "board": "./cli/board.ts",
     "excalidraw": "./cli/excalidraw.ts"
   },
   "exports": {
@@ -33,6 +34,7 @@
     "@excalidraw/element": "0.18.0-4ce8305",
     "@excalidraw/mermaid-to-excalidraw": "3.6.0",
     "@resvg/resvg-js": "^2.6.2",
+    "@toon-format/toon": "^4.4.0",
     "jsdom": "26.1.0",
     "path-data-parser": "0.1.0",
     "roughjs": "4.6.6"
