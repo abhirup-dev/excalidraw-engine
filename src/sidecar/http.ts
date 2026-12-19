@@ -165,6 +165,9 @@ export function sidecarFetch(
       req.method === "POST" && (api?.[2] === "screenshot" || /^\/b\/[^/]+\/api\/export\/image$/.test(pathname));
     let res: Response;
     try {
+      // The engine bounds long polls at 60 seconds. Bun's shorter idle
+      // timeout otherwise drops quiet waits before they can return JSON.
+      if (req.method === "GET" && api?.[2] === "wait") server.timeout(req, 65);
       if (api?.[1] && api[2] && boards instanceof Registry)
         return await agentApi(boards, req, api[1], api[2], tailscale);
       res = await handle(boards, req, tailscale);

@@ -128,3 +128,19 @@ test("v2 agent shorthand normalizes top-level text and both arrow endpoint forms
     }
   }
 });
+
+test("a quiet long poll outlasts Bun's default socket timeout", async () => {
+  await call("quiet", {});
+  const [timeout, wake] = await Promise.all([
+    call("quiet/wait?since=0&timeout=13000"),
+    (async () => {
+      await call("delayed", {});
+      const waiting = call("delayed/wait?since=0");
+      await Bun.sleep(11500);
+      await call("delayed/tx", { id: "wake", ops: [{ op: "create", element: rect("wake") }] });
+      return waiting;
+    })(),
+  ]);
+  expect(timeout).toMatchObject({ status: 200, timedOut: true, rev: 0 });
+  expect(wake).toMatchObject({ status: 200, timedOut: false, rev: 1 });
+}, 25000);
