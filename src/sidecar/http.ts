@@ -48,6 +48,7 @@ function hasJsonOrEmptyBody(req: Request): boolean {
 
 const reject = (error: string, status: number) => Response.json({ success: false, error }, { status });
 const BOARD_PAGE = /^\/b\/([^/]+)\/?$/;
+const DISCUSSION_SOCKET = /^\/v2\/boards\/([^/]+)\/discussion$/;
 const VIEWER_SOCKET = /^\/b\/([^/]+)\/socket$/;
 
 export function sidecarFetch(
@@ -75,13 +76,16 @@ export function sidecarFetch(
     const tailscale = upgrade || write ? await identity(server.requestIP?.(req)?.address) : undefined;
     const peer = tailscale ? { tailscale } : {};
     if (upgrade) {
-      const viewer = VIEWER_SOCKET.exec(pathname)?.[1];
+      const discussion = DISCUSSION_SOCKET.exec(pathname)?.[1];
+      const viewer = discussion ?? VIEWER_SOCKET.exec(pathname)?.[1];
       if (pathname === "/" && server.upgrade(req, { data: tailscale ? peer : undefined })) return;
       if (pathname === "/v2" && server.upgrade(req, { data: { v2: true, ...peer } })) return;
       if (
         viewer &&
         isLocalBoardId(viewer) &&
-        server.upgrade(req, { data: { ...peer, viewer, reviewsOnly: new URL(req.url).searchParams.has("reviews") } })
+        server.upgrade(req, {
+          data: { ...peer, viewer, reviewsOnly: !!discussion || new URL(req.url).searchParams.has("reviews") },
+        })
       )
         return;
       return reject("Not a websocket endpoint", 400);

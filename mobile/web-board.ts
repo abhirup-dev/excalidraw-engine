@@ -21,7 +21,7 @@ export function connectBoard(
   socketUrl: string,
   fit: () => void,
   notice: (s: string) => void,
-  authenticate: (ws: WebSocket) => void,
+  onDiscussionSocket: (ws: WebSocket) => void,
   onControl: (data: unknown) => void,
   reviewStatus: (connecting: boolean) => void,
   loading: ReturnType<typeof loadSnapshot>,
@@ -51,9 +51,9 @@ export function connectBoard(
   });
   const camera = browserCamera(api);
   function discussion() {
-    const ws = new WebSocket(socketUrl + "?reviews");
+    const ws = new WebSocket(socketUrl);
     reviews = ws;
-    authenticate(ws);
+    onDiscussionSocket(ws);
     ws.onmessage = (e) => {
       if (!stopped) onControl(JSON.parse(e.data));
     };

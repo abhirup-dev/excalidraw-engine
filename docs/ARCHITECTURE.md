@@ -139,13 +139,15 @@ sequenceDiagram
 
 The engine page at `/b/<board>` uses `mobile/web-board.ts` to attach the Excalidraw binding to a v2 session on
 `/v2`. Each tab claims an IndexedDB outbox slot. Image bytes travel over the file routes. The discussion socket
-uses `?reviews` and carries no scene subscription or drawing operations.
+uses `/v2/boards/<board>/discussion` and rejects scene subscriptions and drawing operations.
+The Mac bridge and same-origin embeds share the browser session in `client/browser-session.ts`.
+Sandboxed embeds link to the editor on the engine origin so it can store drafts.
 
 ### Compatibility paths and retirement
 
 | Remaining path | Current consumers | Removal issue |
 | --- | --- | --- |
-| v1 socket and shared `client/sync.js` instead of v2 Session | ExcalidrawZ, experimental embeds | eng-2xt.18.1 |
+| v1 socket and `client/sync.js` | Previously installed bridges, cached viewers and legacy tests | eng-2xt.18.1 |
 | v1 Writer history alongside per-session v2 undo | Legacy mod clients | eng-2xt.18.1 |
 | Shorthand REST projection and inline image frames alongside canonical elements and blobs | CLI and v1 subscribers, using the shared helpers in `src/core/media.ts` | eng-2xt.18.1 |
 | Legacy board files alongside SQLite | First-open import and offline repair | eng-2xt.18.2 |

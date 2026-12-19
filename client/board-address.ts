@@ -13,5 +13,5 @@ export function parseBoardPath(raw:string,trusted?:string){
 }
 export function boardConnection(link:{board:string;url:string}){
  const base=new URL(link.url).origin;
- return {socket:base.replace(/^http/,"ws")+"/b/"+link.board+"/socket",reviewScope:link.url};
+ return {socket:base.replace(/^http/,"ws")+"/v2/boards/"+link.board+"/discussion",reviewScope:link.url};
 }

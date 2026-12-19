@@ -530,13 +530,13 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
       };
     }, links[0]);
     page.on("websocket",ws=>{
-      const board=/^\/b\/([^/]+)\/socket$/.exec(new URL(ws.url()).pathname)?.[1];
+      const board=/^\/v2\/boards\/([^/]+)\/discussion$/.exec(new URL(ws.url()).pathname)?.[1];
       if(board) opened.push(board);
     });
     for(const id of ["first","second"]) await fetch(engine.base+"/v2/boards/"+id,{method:"POST"});
     // Editor liveness and the discussion socket are independent signals.
     const discussion = (id:string) => page.waitForEvent("websocket", {
-      predicate: ws => new URL(ws.url()).pathname === "/b/"+id+"/socket",
+      predicate: ws => new URL(ws.url()).pathname === "/v2/boards/"+id+"/discussion",
       timeout: 4000,
     });
     await Promise.all([discussion("first"), page.goto(links[0])]);

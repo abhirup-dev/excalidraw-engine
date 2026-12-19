@@ -321,7 +321,8 @@ Snapshots include current threads and their ordered messages in `comments`. Delt
 changed thread or a deletion marker `{id, deleted:true}`. Thread targets are element IDs. Messages
 carry their original server-assigned actor even after another editor changes the text.
 
-The web comment panel sends `{version, requestId, ops, labels}` on the board discussion socket.
+The web comment panel sends `{epoch, version, requestId, ops, labels}` to
+`/v2/boards/<board>/discussion` over WebSocket. This channel accepts discussion changes only.
 `comment.put` supplies one thread with its messages, `comment.resolve` sets its resolved flag,
 and `comment.delete` removes the thread. The engine compares the discussion version, commits
 the changes in the board queue and advances the board revision once. A stale version returns

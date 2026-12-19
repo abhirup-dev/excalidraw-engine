@@ -230,7 +230,7 @@ test("review-only peers close on archive and a queued old-epoch edit conflicts a
   const change = async (method: string, path = "") =>
     expect((await fetch(url + path, { method, headers: { "content-type": "application/json" } })).ok).toBe(true);
   const connect = () => {
-    const ws = new WebSocket(engine.socket + "b/discuss/socket?reviews", { headers: { origin: engine.base } });
+    const ws = new WebSocket(engine.socket + "v2/boards/discuss/discussion", { headers: { origin: engine.base } });
     const receive = () =>
       new Promise<{ review: { epoch: string; version: number }; conflict?: boolean }>((resolve, reject) => {
         ws.onmessage = (e) => resolve(JSON.parse(String(e.data)));
@@ -255,7 +255,11 @@ test("review-only peers close on archive and a queued old-epoch edit conflicts a
       JSON.stringify({ epoch: before.epoch, version: before.version, requestId: "stale", ops: [], labels: {} }),
     );
     expect(await response).toMatchObject({ conflict: true, review: current });
-    b.ws.close();
+    const closed = new Promise<number>((resolve) => {
+      b.ws.onclose = (event) => resolve(event.code);
+    });
+    b.ws.send(JSON.stringify({ kind: "board", board: "discuss", msg: { type: "subscribe" } }));
+    expect(await closed).toBe(4000);
   } finally {
     await engine.stop();
   }
