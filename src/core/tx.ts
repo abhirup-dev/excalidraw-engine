@@ -1,17 +1,8 @@
 // The core transaction engine (docs/PLATFORM-PROPOSAL.md sections 2.2-2.3): a list of ops is applied to one
 // board atomically, gets the next revision, and leaves a tx row behind (audit trail and resend dedupe).
 // Pure logic: all state goes through the injected `Store`; time and randomness are injectable.
-import {
-  type CanonicalElement,
-  type Clock,
-  bumpClock,
-  clockOf,
-  elementProblems,
-  isBoardId,
-  SERVER_FIELDS,
-  sameClock,
-  supersedes,
-} from "../protocol/index.ts";
+import { type CanonicalElement, type Clock, clockOf, elementProblems, isBoardId, SERVER_FIELDS } from "../protocol/index.ts";
+import { createClock, editorClock, revive, tombstone, withClock } from "./clock.ts";
 import type { Store, StoredElement } from "./store.ts";
 
 /** Upper bound on ops per transaction (section 2.3 limits). */
@@ -91,6 +82,8 @@ export interface TxOptions {
   readonly random?: () => number;
   /** Create the board on first write instead of answering `not_found`. */
   readonly create?: boolean;
+  /** Tombstone horizon for a board this call creates (default GC_HORIZON_MS, 30 days). */
+  readonly gcHorizonMs?: number;
 }
 
 /** Thrown inside the store transaction to abort it; turned into a nack outside. */
@@ -186,7 +179,10 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
       let row = store.board(board);
       if (!row) {
         if (!options.create) throw new Abort("not_found", `board ${board} does not exist`);
-        row = store.createBoard(board, { now: at });
+        row = store.createBoard(board, {
+          now: at,
+          ...(options.gcHorizonMs === undefined ? {} : { gcHorizonMs: options.gcHorizonMs }),
+        });
       }
       const seen = store.findTx(board, client, tx.id);
       if (seen) {
@@ -230,14 +226,12 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
               results.push({ status: "exists", id: op.element.id });
               break;
             }
-            // Re-creating over a tombstone must still move the clock forward, or peers would ignore it.
-            let element: CanonicalElement = { ...op.element, isDeleted: false };
-            let status: OpStatus = "ok";
-            if (stored && !supersedes(clockOf(element), clockOf(stored.element))) {
-              const clock = bumpClock(clockOf(stored.element), clockOf(element), random);
-              element = { ...element, version: clock.version, versionNonce: clock.nonce };
-              status = "rebased";
-            }
+            const { clock, status } = createClock(
+              clockOf(op.element),
+              stored ? clockOf(stored.element) : undefined,
+              random,
+            );
+            const element = withClock({ ...op.element, isDeleted: false }, clock);
             write(element, where);
             results.push({ status, id: element.id });
             break;
@@ -252,19 +246,9 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
               results.push({ status: "gone", id: op.id });
               break;
             }
-            const was = clockOf(stored.element);
-            // Fast path: the client edited exactly what is stored and assigned a newer clock itself.
-            const fast = op.base && op.clock && sameClock(op.base, was) && supersedes(op.clock, was);
-            const clock = fast ? (op.clock as Clock) : bumpClock(was, op.clock, random);
-            const element: CanonicalElement = {
-              ...stored.element,
-              updated: at,
-              ...op.fields,
-              version: clock.version,
-              versionNonce: clock.nonce,
-            };
-            write(element, where);
-            results.push({ status: fast ? "ok" : "rebased", id: op.id });
+            const { clock, status } = editorClock(clockOf(stored.element), op.base, op.clock, random);
+            write(withClock({ ...stored.element, updated: at, ...op.fields }, clock), where);
+            results.push({ status, id: op.id });
             break;
           }
           case "delete":
@@ -280,17 +264,7 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
                 results.push({ status: "noop", id });
                 continue;
               }
-              const clock = bumpClock(clockOf(stored.element), undefined, random);
-              write(
-                {
-                  ...stored.element,
-                  isDeleted: deleting,
-                  updated: at,
-                  version: clock.version,
-                  versionNonce: clock.nonce,
-                },
-                where,
-              );
+              write((deleting ? tombstone : revive)(stored.element, at, random), where);
               results.push({ status: "ok", id });
             }
             break;
