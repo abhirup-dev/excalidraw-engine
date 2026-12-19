@@ -59,7 +59,11 @@ try {
       return { ackBytes, ackMs, peerMs: Math.round(performance.now() - start) };
     }
     const samples = [];
-    for (let i = 0; i < 5; i++) samples.push(await commit("bench-" + i));
+    await page.waitForLoadState("networkidle");
+    for (let i = 0; i < 20; i++) {
+      await Bun.sleep(100);
+      samples.push(await commit("bench-" + i));
+    }
     const slow = write("/b/large/api/blocks/flow", "PUT", { source: "flowchart LR\n A[Start] --> B[End]" });
     await Bun.sleep(5);
     const [queued] = await Promise.all([commit("queued"), slow]);
@@ -69,7 +73,8 @@ try {
         .trim(),
     );
     assert.ok(rssKiB > 0);
-    const result = { host, cold, warm, samples, queued, rssKiB };
+    const peerP95Ms = samples.map((s) => s.peerMs).sort((a, b) => a - b)[18];
+    const result = { peerP95Ms, host, cold, warm, samples, queued, rssKiB };
     console.log(JSON.stringify(result, null, 2));
     if (process.argv.includes("--record"))
       await Bun.write("docs/benchmark.json", JSON.stringify(result, null, 2) + "\n");
