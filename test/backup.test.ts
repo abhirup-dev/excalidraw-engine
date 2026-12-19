@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, readBackup, restore } from "../src/backup.ts";
-import { openStore } from "../src/sharing/store.ts";
+import { openStore } from "./support/legacy-reviews.ts";
 import { acquireLock, lockPath } from "../src/sidecar/lock.ts";
 import { BoardSaver } from "../src/sidecar/save.ts";
 import { FIXTURE_BOARD, REVIEW_PATH, SCENE_PATH } from "./fixtures/base.ts";

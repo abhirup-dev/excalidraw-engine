@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { configPath, DEFAULT_GATEWAY_ORIGIN, loadConfig } from "../src/config.ts";
+import { configPath, loadConfig } from "../src/config.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-boards-config-"));
 const file = join(dir, "config.toml");
@@ -20,8 +20,6 @@ test("defaults with no file and no env", () => {
     storeDir: "/home/someone/.local/state/agent-boards",
     exportDir: null,
     txRetentionMs: 7 * 24 * 3600 * 1000,
-    gatewayPort: 9443,
-    gatewayOrigin: DEFAULT_GATEWAY_ORIGIN,
     file: null,
   });
   expect(configPath({ HOME: "/h" })).toBe("/h/.config/agent-boards/config.toml");
@@ -35,8 +33,6 @@ test("file overrides defaults, env overrides file", () => {
 listen = ["127.0.0.1", "100.64.0.1"]
 state_dir = "~/boards-state"
 public_origin = "http://box.example.ts.net:4000"
-gateway_port = 9500
-gateway_origin = "https://box.example.ts.net:9500"
 export_dir = "~/mirror"
 tx_retention_days = 2
 `,
@@ -48,8 +44,6 @@ tx_retention_days = 2
     stateDir: "/home/someone/boards-state",
     boardsDir: "/home/someone/boards-state/boards",
     publicOrigin: "http://box.example.ts.net:4000",
-    gatewayPort: 9500,
-    gatewayOrigin: "https://box.example.ts.net:9500",
     exportDir: "/home/someone/mirror",
     txRetentionMs: 2 * 24 * 3600 * 1000,
     file,
@@ -61,8 +55,6 @@ tx_retention_days = 2
     AGENT_BOARDS_STATE_DIR: "/srv/state",
     HERDR_DRAW_BOARDS: "/srv/b",
     AGENT_BOARDS_PUBLIC_ORIGIN: "http://other:5000",
-    AGENT_BOARDS_GATEWAY_PORT: "9600",
-    AGENT_BOARDS_ORIGIN: "https://other:9600",
     AGENT_BOARDS_EXPORT_DIR: "/srv/mirror",
     AGENT_BOARDS_TX_RETENTION_DAYS: "0.5",
   });
@@ -73,8 +65,6 @@ tx_retention_days = 2
     boardsDir: "/srv/b",
     logsDir: "/srv/state/logs",
     publicOrigin: "http://other:5000",
-    gatewayPort: 9600,
-    gatewayOrigin: "https://other:9600",
     exportDir: "/srv/mirror",
     txRetentionMs: 12 * 3600 * 1000,
   });

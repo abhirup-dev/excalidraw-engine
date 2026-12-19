@@ -11,7 +11,7 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   open        Open this board (Agent Boards app on macOS, the browser elsewhere)
   doctor      Check the engine: service, one process, versions, port owner (exit 1 on failure)
   link B      Print the board's address for other tailnet machines: http://<machine>:<port>/b/<board>
-  share       Create a 7-day mobile edit link, or revoke all links with --revoke
+  share       Alias of link for --board NAME
   status      Show board and viewer counts, engine version
   backup F    Write boards, snapshots, images and comments to F (.tar.gz); safe while the engine runs
   export B [F]  Write board B from the SQLite store (store_dir) as a .excalidraw file to F, or stdout with no F
@@ -167,7 +167,8 @@ async function main() {
     console.log(text);
     return ok ? 0 : 1;
   }
-  if (cmd === "link") {
+  if (cmd === "link" || cmd === "share") {
+    if (cmd === "share" && argv.includes("--revoke")) throw Error("Plain tailnet addresses have no grants to revoke.");
     const name = argv[1] ?? board;
     if (!name || argv.length > 2 || !isLocalBoardId(name)) throw Error("Usage: excalidraw link <board>");
     const { boardOrigin, tailnet } = await import("../src/sidecar/tailnet.ts");
@@ -218,13 +219,6 @@ async function main() {
     return exportFromStore(argv[1], argv[2]);
   }
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
-  if (cmd === "share" && board) {
-    if (port !== loadConfig().port || argv.length > 2 || (argv[1] && argv[1] !== "--revoke"))
-      throw Error("Use canvas share --board NAME [--revoke] on the default engine");
-    const { shareBoard } = await import("../src/sharing/share.ts");
-    console.log(await shareBoard(board, argv[1] === "--revoke"));
-    return 0;
-  }
   const base = await ensure(port);
   if (cmd === "list") {
     console.log(await (await fetch(base + "/boards")).text());

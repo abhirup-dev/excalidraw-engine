@@ -3,7 +3,7 @@ import type { Server } from "bun";
 import { type Boards, handle } from "../board/http.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
 import { BUILD } from "../version.ts";
-import { boardList, boardPage, viewerAsset, wantsHtml } from "./viewer.ts";
+import { boardList, boardPage, retiredLink, viewerAsset, wantsHtml } from "./viewer.ts";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
@@ -91,6 +91,8 @@ export function sidecarFetch(
     // Browsers: the board list, a board's viewer page, and the viewer's static files.
     if (opts.viewerDir && req.method === "GET") {
       if (pathname === "/" && wantsHtml(req)) return boardList(boards.list(), host, `${BUILD.version} (${BUILD.git})`);
+      const old = /^\/boards\/([^/]+)\/?$/.exec(pathname)?.[1];
+      if (old && isLocalBoardId(old)) return retiredLink(old, host);
       const page = BOARD_PAGE.exec(pathname)?.[1];
       if (page && isLocalBoardId(decodeURIComponent(page)) && wantsHtml(req)) return boardPage(opts.viewerDir, host);
       const asset = await viewerAsset(opts.viewerDir, pathname, host);

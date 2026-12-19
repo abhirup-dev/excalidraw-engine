@@ -233,7 +233,7 @@ export function formatReport(report: ImportReport, linksDb: string): string {
     report.dryRun
       ? "Store untouched."
       : `Store: ${join(report.store, "boards.db")} (blobs in ${join(report.store, "blobs")}).`,
-    `Source files were only read. Comments and share links stay in ${linksDb}; they are not imported.`,
+    `Source files were only read. The daemon migrates old reviews from ${linksDb} on first board load.`,
   );
   return out.join("\n");
 }

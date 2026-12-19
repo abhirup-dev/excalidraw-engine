@@ -2,7 +2,7 @@
 
 Live Excalidraw boards that agents (through the `excalidraw` CLI) and people (Herdr, the Agent Boards Mac
 app, the web viewer, Android) edit together. This repo holds the board engine, the sync sidecar, the agent
-CLI, the shared browser client, the share gateway, the mobile shell and the agent skill.
+CLI, the shared browser client, the mobile shell and the agent skill.
 
 Status: working prototype, being stabilized. The plan is in [docs/PLATFORM-PROPOSAL.md](docs/PLATFORM-PROPOSAL.md);
 work is tracked in Beads (`bd ready`, prefix `eng`). To get the issue database on a new machine run
@@ -24,7 +24,6 @@ How the pieces fit, with the v1 and v2 data flow: [docs/ARCHITECTURE.md](docs/AR
 | `src/excalidrawz` | Sync script bundled into the ExcalidrawZ Mac app (board sync, camera and flow helpers) |
 | `src/daemon` | systemd/launchd units and `excalidraw doctor` |
 | `src/config.ts` | Config file + env (see Configuration) |
-| `src/sharing` | Share links and the gateway on `:9443` (sqlite grants), serves `mobile/dist` |
 | `client/` | v2 reference client (`Session`, `Outbox`, `ExcalidrawBinding`) and the older browser sync client and comments |
 | `cli/excalidraw.ts` | CLI: board commands, `daemon`, `doctor`, `link`, `backup`, `restore`, `import` |
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
@@ -166,14 +165,11 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `export_dir` | `AGENT_BOARDS_EXPORT_DIR` | none (mirror off). When set, the store-backed engine also writes each board one way to `<export_dir>/<board>.excalidraw` about a second after a commit (atomic writes). The folder is never read back. |
 | `tx_retention_days` | `AGENT_BOARDS_TX_RETENTION_DAYS` | `7` (how long resent v2 transactions are recognised; the engine's hourly GC trims older tx rows and tombstones past each board's horizon) |
 | `viewer_dir` | `AGENT_BOARDS_VIEWER_DIR` | `<repo>/mobile/dist` |
-| `gateway_port` (legacy) | `AGENT_BOARDS_GATEWAY_PORT` | `9443` |
-| `gateway_origin` (legacy) | `AGENT_BOARDS_ORIGIN` | the old Mac tailnet origin |
 
 Boards persist in the store, `<store_dir>/boards.db` (elements, blocks, snapshots, revisions) with images in
 `<store_dir>/blobs/`. The engine never writes `<boards_dir>`: a board the store does not have yet is read from
 `<boards_dir>/<board>.excalidraw` on first use and committed to the store by its first derivation (or move them all
-at once with `excalidraw import`, below). Set `export_dir` for readable `.excalidraw` copies. Legacy share links and
-comments live in `~/.local/state/agent-boards-mobile/links.sqlite`.
+at once with `excalidraw import`, below). Set `export_dir` for readable `.excalidraw` copies. The engine reads legacy reviews from the old mobile database on first board load. New comments live in the board store.
 
 ## Browser smoke
 
@@ -183,7 +179,7 @@ over REST and waits for it live, drags it with the mouse and checks the server a
 again, and writes `artifacts/smoke/viewer.png` plus `console-errors.txt` (git-ignored). About 6 s.
 
 ```sh
-bun run e2e:smoke                       # self-contained: own engine (free port, temp state) + gateway, fixture board
+bun run e2e:smoke                       # self-contained: own engine (free port, temp state), fixture board
 bun run e2e:smoke -- --restart          # also stop and restart the engine; the page must reconnect, board intact
 bun run e2e:smoke -- --strict           # fail on any console error or failed request (also STRICT=1)
 bun run e2e:smoke -- --url '<viewer link>' --rest http://127.0.0.1:3077/b/<board> [--restart-cmd '<shell>']
@@ -197,8 +193,6 @@ strict restart mode (`test/e2e/smoke.test.ts`).
 
 ## Known gaps (tracked)
 
-- The share gateway on `:9443` and `links.sqlite` grants are legacy; the engine's own `/b/<board>` pages replace
-  them, and the gateway is retired in Phase 3. `canvas share` still mints gateway links.
 - Herdr consumes this package as a vendored tarball; the Mac app bundles `client/` at build time. Keep them in
   step until releases are pinned.
 - CI: the GitHub workflow waits in `ci/` for a token with the `workflow` scope (see `ci/README.md`); run

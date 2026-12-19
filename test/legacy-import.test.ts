@@ -368,7 +368,7 @@ test("CLI: excalidraw import --from <dir> end to end, re-runnable, refuses while
   expect(r.code).toBe(0);
   expect(r.out).toMatch(/^short\s+3\s+5\s+5\s+0\s+0\s+0\s+imported$/m);
   expect(r.out).toContain("2 board(s)");
-  expect(r.out).toContain(`Comments and share links stay in ${join(root, "links.sqlite")}; they are not imported.`);
+  expect(r.out).toContain(`The daemon migrates old reviews from ${join(root, "links.sqlite")} on first board load.`);
   expect(readdirSync(root)).not.toContain("links.sqlite");
 
   const again = await run("import", "--from", src, "--json");

@@ -6,8 +6,7 @@
     "build": "bun build.ts",
     "apk": "bash android-build.sh",
     "check": "bun run build && tsc -p tsconfig.json && bun test",
-    "share": "bun share.ts",
-    "start": "bun ../src/sharing/gateway.ts"
+    "start": "bun ../src/sidecar/main.ts"
   },
   "dependencies": {
     "@capacitor/android": "8",
