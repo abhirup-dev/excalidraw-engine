@@ -1,0 +1,1 @@
+{"extends":"../tsconfig.base.json","compilerOptions":{"jsx":"react-jsx","lib":["ES2023","DOM","DOM.Iterable"],"types":["bun","react","react-dom"],"allowJs":true,"noUncheckedIndexedAccess":false,"exactOptionalPropertyTypes":false},"include":["*.tsx","*.ts","../client/annotations/*.ts"]}

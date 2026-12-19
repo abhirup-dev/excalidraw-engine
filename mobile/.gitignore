@@ -1,0 +1,3 @@
+*.sqlite*
+*.apk
+.well-known/

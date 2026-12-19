@@ -1,0 +1,246 @@
+.phone-ui {
+  display: none;
+}
+@media (max-width: 699px) {
+  /* Compact app bar: 56px, back 48, overflow sits in the 64px right gutter */
+  #app > header {
+    min-height: 56px;
+    padding: 4px calc(64px + env(safe-area-inset-right)) 4px 4px;
+    gap: 4px;
+  }
+  #app > header .filled,
+  #app > header [aria-label="Fit drawing"] {
+    display: none;
+  }
+  #app > header .title {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    justify-content: space-between;
+  }
+  #app > header .title strong {
+    min-width: 0;
+  }
+  #app > header .title small {
+    max-width: 45%;
+    flex-shrink: 0;
+  }
+  #app > header .title small[data-live="true"]::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 4px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 1px;
+  }
+  #app > header [aria-label="Back"] {
+    background: transparent;
+    color: var(--ab-ink);
+  }
+  body:not(.classic-editor) #editor :is(.App-bottom-bar, .App-toolbar-content) {
+    display: none !important;
+  }
+
+  .phone-ui {
+    display: block;
+    --edge: max(12px, env(safe-area-inset-bottom));
+    font: var(--ab-label);
+    color: var(--ab-ink);
+  }
+  .phone-ui button {
+    border: none;
+    color: inherit;
+    font: inherit;
+    background: none;
+    min-width: 48px;
+    min-height: 48px;
+    cursor: pointer;
+    border-radius: 999px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 0;
+    touch-action: manipulation;
+  }
+  .phone-ui button:active,
+  .phone-ui button.active {
+    background: var(--ab-tonal);
+    color: var(--ab-on-tonal);
+  }
+  .phone-ui button:focus-visible {
+    outline: 2px solid var(--ab-primary);
+    outline-offset: -2px;
+  }
+  .phone-ui svg {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+
+  /* Overflow: aligned to the 56px app bar */
+  .phone-overflow {
+    position: absolute;
+    top: calc(4px + env(safe-area-inset-top));
+    right: calc(8px + env(safe-area-inset-right));
+    z-index: 6;
+  }
+
+  /* Floating toolbar + palette share one surface */
+  .phone-dock,
+  .phone-palette {
+    position: fixed;
+    bottom: var(--edge);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(400px, calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    border: 1px solid var(--ab-line);
+    background: var(--ab-bg);
+    box-shadow: var(--ab-shadow);
+    z-index: 7;
+    touch-action: pan-y;
+  }
+  .phone-dock {
+    touch-action: none;
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+  }
+  /* Grab handle: hints swipe-up to comments */
+  .phone-dock::before {
+    content: "";
+    position: absolute;
+    top: -12px;
+    left: 50%;
+    width: 32px;
+    height: 4px;
+    margin-left: -16px;
+    border-radius: 2px;
+    background: var(--ab-muted);
+    opacity: 0.4;
+  }
+  .phone-dock button {
+    flex: 1;
+    min-width: 0;
+    min-height: 56px;
+    flex-direction: column;
+    gap: 4px;
+    font: var(--ab-meta);
+    touch-action: none;
+  }
+  .phone-dock button.active {
+    font-weight: 650;
+  }
+  .phone-dock button span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .phone-dock button > * {
+    pointer-events: none;
+  }
+
+  .phone-ui .veil {
+    position: fixed;
+    inset: 0;
+    border-radius: 0;
+    background: #1c1b2229;
+    z-index: 6;
+    width: 100%;
+  }
+
+  .phone-palette {
+    display: block;
+    bottom: calc(80px + var(--edge));
+    padding: 8px 16px 8px;
+    border-radius: 20px;
+    max-height: calc(100dvh - var(--edge) - 96px - env(safe-area-inset-top));
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .palette-title {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 0 -8px 8px 4px;
+    min-height: 48px;
+  }
+  .palette-title strong {
+    font: var(--ab-title);
+  }
+  .phone-palette .choices,
+  .phone-palette .colors {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .phone-palette .choices button {
+    flex-direction: column;
+    gap: 4px;
+    min-height: 64px;
+    font: var(--ab-meta);
+    background: var(--ab-surface);
+    border-radius: 20px;
+  }
+  .phone-palette .choices button.active {
+    background: var(--ab-tonal);
+    color: var(--ab-on-tonal);
+  }
+  .phone-palette .colors button {
+    min-height: 48px;
+    border: 1px solid var(--ab-line);
+    color: var(--ab-ink);
+  }
+  .phone-palette .colors button:focus-visible {
+    outline-offset: 2px;
+  }
+  .phone-palette .advanced {
+    width: 100%;
+    margin-top: 8px;
+    padding: 0 16px;
+    color: var(--ab-primary);
+  }
+  .phone-palette .advanced:active {
+    background: var(--ab-tonal);
+    color: var(--ab-on-tonal);
+  }
+
+  .editing-label .phone-ui {
+    display: none;
+  }
+  @media (max-width: 340px) {
+    .phone-palette .choices {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .phone-dock {
+      gap: 0;
+    }
+  }
+  @media (prefers-color-scheme: dark) {
+    .phone-ui .veil {
+      background: #0008;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .phone-palette {
+      animation: reveal-tools 0.18s ease-out;
+    }
+    .phone-dock button {
+      transition: background-color 0.15s;
+    }
+  }
+  @keyframes reveal-tools {
+    from {
+      opacity: 0;
+      translate: 0 16px;
+    }
+  }
+}

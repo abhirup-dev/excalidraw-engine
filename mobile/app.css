@@ -1,0 +1,209 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font: var(--ab-body);
+  color: var(--ab-ink);
+  background: var(--ab-bg);
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+#app {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+/* App bar */
+#app > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--ab-surface);
+  border-bottom: 1px solid var(--ab-line);
+  min-height: 64px;
+}
+header .title {
+  flex: 1;
+  min-width: 0;
+}
+header strong,
+header small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+header strong {
+  font: var(--ab-title);
+}
+header small {
+  font: var(--ab-meta);
+  color: var(--ab-muted);
+}
+header small[data-live="true"] {
+  color: var(--ab-live);
+}
+
+/* Buttons: app bar + launch */
+#app > header button,
+form.launch button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font: var(--ab-label);
+  padding: 0 16px;
+  border: none;
+  border-radius: 999px;
+  min-height: 48px;
+  min-width: 48px;
+  cursor: pointer;
+  transition:
+    transform 0.1s,
+    filter 0.15s;
+}
+#app > header button:active,
+form.launch button:active {
+  transform: scale(0.97);
+}
+@media (hover: hover) {
+  #app > header button:hover,
+  form.launch button:hover {
+    filter: brightness(1.06);
+  }
+}
+#app > header button:focus-visible,
+form.launch button:focus-visible,
+form.launch input:focus-visible {
+  outline: 2px solid var(--ab-primary);
+  outline-offset: 2px;
+}
+#app > header .tonal {
+  background: var(--ab-tonal);
+  color: var(--ab-on-tonal);
+  padding: 0;
+}
+#app > header .filled,
+form.launch button {
+  background: var(--ab-primary);
+  color: var(--ab-on-primary);
+}
+#app > header svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+#editor {
+  min-height: 0;
+  flex: 1;
+  position: relative;
+}
+
+/* Launch */
+form.launch {
+  margin: auto;
+  width: min(400px, calc(100% - 32px));
+  display: grid;
+  justify-items: stretch;
+  gap: 16px;
+  padding: 32px 24px 24px;
+  background: var(--ab-surface);
+  border: 1px solid var(--ab-line);
+  border-radius: 20px;
+}
+form.launch .logo {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 20px;
+  background: var(--ab-tonal);
+  color: var(--ab-on-tonal);
+}
+form.launch .logo svg {
+  width: 28px;
+  height: 28px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+form.launch h1 {
+  margin: 8px 0 0;
+  font: 650 28px / 36px var(--ab-font);
+  letter-spacing: -0.4px;
+}
+form.launch p {
+  margin: 0 0 8px;
+  font: var(--ab-body);
+  color: var(--ab-muted);
+}
+form.launch input {
+  /* 16px keeps iOS from zooming on focus */
+  font: 400 16px / 24px var(--ab-font);
+  color: var(--ab-ink);
+  background: var(--ab-bg);
+  border: 1px solid var(--ab-line);
+  padding: 12px 20px;
+  border-radius: 999px;
+  min-height: 48px;
+  width: 100%;
+}
+form.launch input::placeholder {
+  color: var(--ab-muted);
+}
+form.launch input:focus-visible {
+  outline-offset: 0;
+  border-color: var(--ab-primary);
+}
+
+#notice {
+  background: var(--ab-warn-bg);
+  color: var(--ab-warn);
+  font: var(--ab-meta);
+  padding: 8px 16px;
+}
+@media (max-width: 460px) {
+  #app > header button span {
+    display: none;
+  }
+  #app > header .filled {
+    padding: 0;
+  }
+}
+@media (min-width: 700px) {
+  #app > header {
+    padding: 8px 20px;
+    min-height: 64px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app > header button,
+  form.launch button {
+    transition: none;
+  }
+}
+
+form.launch input[aria-invalid="true"] {
+  outline-color: var(--ab-danger);
+  border-color: var(--ab-danger);
+}
+#link-error {
+  font: var(--ab-meta);
+  color: var(--ab-danger);
+  padding-inline: 12px;
+  margin-top: -8px;
+}
+#app:has(form.launch) {
+  overflow: auto;
+}

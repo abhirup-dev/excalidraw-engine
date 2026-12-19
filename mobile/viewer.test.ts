@@ -1,0 +1,598 @@
+import { capture, reviewThreads, reviewExample } from "./visual-review";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+import { gateway } from "../src/sharing/gateway";
+import { openStore } from "../src/sharing/store";
+
+const root = join(import.meta.dir, "..");
+let browser: Browser;
+beforeAll(async () => {
+  const local = join(
+    homedir(),
+    "Library/Caches/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+  );
+  const executablePath =
+    process.env.CHROMIUM_EXECUTABLE ?? ((await Bun.file(local).exists()) ? local : undefined);
+  browser = await chromium.launch({ headless: true, executablePath });
+});
+afterAll(async () => {
+  await browser?.close();
+});
+
+async function eventually<T>(label: string, read: () => Promise<T>, accept: (v: T) => unknown) {
+  let value: T | undefined;
+  const deadline = Date.now() + 8000;
+  do {
+    value = await read();
+    if (accept(value)) return value;
+    await Bun.sleep(50);
+  } while (Date.now() < deadline);
+  throw new Error(`${label}: ${JSON.stringify(value)}`);
+}
+
+test("phone and tablet sync drawing, edits, comments and reload through isolated gateway", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "mobile-viewer-test-"));
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = probe.port;
+  await probe.stop(true);
+  if (port === 3077) throw new Error("Refusing live sidecar port 3077");
+  const origin = `http://127.0.0.1:${port}`;
+  const board = `${origin}/b/mobile-test`;
+  const child = Bun.spawn([process.execPath, "src/sidecar/main.ts"], {
+    cwd: root,
+    env: {
+      ...process.env,
+      PATH: "/usr/bin:/bin",
+      CANVAS_SIDECAR_PORT: String(port),
+      HERDR_DRAW_BOARDS: join(scratch, "boards"),
+      HERDR_DRAW_LOGS: join(scratch, "logs"),
+      HERDR_APP_HOME: join(scratch, "home"),
+    },
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  const store = openStore(":memory:");
+  const server = gateway(store, 0, `ws://127.0.0.1:${port}/`, { root: process.env.BOARDS_BUILD_DIR });
+  const pages: Page[] = [];
+  try {
+    await eventually(
+      "sidecar health",
+      async () => {
+        try {
+          return await (await fetch(`${origin}/health`)).json();
+        } catch {
+          return null;
+        }
+      },
+      (v) => v?.pid === child.pid && v.service === "herdr-draw-sidecar",
+    );
+    const url = store.grant("mobile-test", `http://127.0.0.1:${server.port}`);
+    const errors: string[] = [];
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 820, height: 1180 },
+    ]) {
+      const page = await browser.newPage({
+        colorScheme: process.env.BOARDS_THEME === "dark" ? "dark" : "light",
+        viewport,
+        isMobile: true,
+        hasTouch: true,
+        deviceScaleFactor: 1,
+      });
+      pages.push(page);
+      page.on("pageerror", (error) => errors.push(String(error)));
+      expect((await page.goto(url))?.status()).toBe(200);
+      await page.getByRole("status").filter({ hasText: "Live" }).waitFor({ timeout: 15000 });
+    }
+    const [phone, tablet] = pages;
+    const command = Bun.spawn([process.execPath, "src/board/cli.ts", "add"], {
+      cwd: root,
+      env: { ...process.env, EXPRESS_SERVER_URL: board },
+      stdin: new Blob([
+        JSON.stringify([
+          {
+            id: "shape",
+            type: "rectangle",
+            x: 180,
+            y: 180,
+            width: 110,
+            height: 80,
+            backgroundColor: "#a5d8ff",
+            fillStyle: "solid",
+          },
+          { id: "text", type: "text", x: 320, y: 180, fontSize: 24, text: "original" },
+        ]),
+      ]),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(command.stdout).text(),
+      new Response(command.stderr).text(),
+      command.exited,
+    ]);
+    if (code !== 0) throw new Error(`CLI add failed: ${err} ${out}`);
+    const element = (page: Page, id: string) =>
+      page.evaluate(
+        (id) =>
+          (window as any).reviewEditor?.getSceneElementsIncludingDeleted().find((e: any) => e.id === id),
+        id,
+      );
+    const remote = async (id: string) => {
+      const res = await fetch(`${board}/api/elements/${id}`);
+      return res.ok ? (await res.json()).element : null;
+    };
+    for (const page of pages)
+      await eventually(
+        "remote add reaches viewer",
+        () => element(page, "shape"),
+        (e) => e?.x === 180,
+      );
+    const center = (page: Page, id: string) =>
+      page.evaluate((id) => {
+        const api = (window as any).reviewEditor;
+        const e = api.getSceneElements().find((x: any) => x.id === id);
+        const s = api.getAppState();
+        return {
+          x: s.offsetLeft + (e.x + e.width / 2 + s.scrollX) * s.zoom.value,
+          y: s.offsetTop + (e.y + e.height / 2 + s.scrollY) * s.zoom.value,
+          zoom: s.zoom.value,
+        };
+      }, id);
+    await phone.getByRole("button", { name: "Fit drawing" }).click();
+    phone.setDefaultTimeout(3000);
+    const tap = async (id: string) => {
+      const { x, y } = await center(phone, id);
+      await phone.touchscreen.tap(x, y);
+    };
+    const control = (name: string) => phone.getByRole("button", { name, exact: true });
+    const snap = (name: string) => capture(phone, name);
+    await snap("dock");
+    await capture(tablet, "tablet");
+    await control("Draw").tap();
+    await control("Box").waitFor();
+    await phone.waitForTimeout(210);
+    await snap("palette");
+    await control("Close tools").tap();
+    await phone.evaluate(() => {
+      const w = window as any;
+      const api = w.reviewEditor;
+      const e = api.getSceneElements().find((e: any) => e.id === "shape");
+      const a = api.getAppState();
+      api.updateScene({
+        appState: { scrollY: (590 - a.offsetTop) / a.zoom.value - e.y - e.height / 2 },
+        captureUpdate: "NEVER",
+      });
+      const original = api.updateScene;
+      w.cameraWrites = 0;
+      api.updateScene = (next: any) => {
+        if (next.appState?.scrollY !== undefined) w.cameraWrites++;
+        return original(next);
+      };
+    });
+    const shapePoint = await eventually(
+      "camera reposition applied",
+      () => center(phone, "shape"),
+      (p) => Math.abs(p.y - 590) < 2,
+    );
+    await phone.touchscreen.tap(shapePoint.x, shapePoint.y);
+    expect(await phone.evaluate(() => (window as any).reviewEditor.getAppState().selectedElementIds)).toEqual(
+      {},
+    );
+    await phone.touchscreen.tap(shapePoint.x, shapePoint.y);
+    const composer = phone.getByRole("textbox", { name: "Add a comment…" });
+    await phone.waitForTimeout(350);
+    await snap("double");
+    await composer.waitFor();
+    if (process.env.BOARDS_SCREENSHOTS) {
+      await phone.evaluate(() => {
+        window.reviewConnecting = true;
+        window.dispatchEvent(new Event("review-connection"));
+      });
+      await snap("reconnecting");
+      await phone.evaluate(() => {
+        window.reviewConnecting = false;
+        window.dispatchEvent(new Event("review-connection"));
+      });
+    }
+    expect(await phone.locator(".excalidraw-wysiwyg").count()).toBe(0);
+    expect(await phone.evaluate(() => (window as any).cameraWrites)).toBe(1);
+    await control("Close comments").tap();
+    const textTarget = await center(phone, "text");
+    await phone.mouse.dblclick(textTarget.x, textTarget.y);
+    await composer.waitFor();
+    expect(await phone.locator(".excalidraw-wysiwyg").count()).toBe(0);
+    await control("Close comments").tap();
+    const pinch = await phone.context().newCDPSession(phone);
+    const pinchTarget = await center(phone, "shape");
+    const surfaceY = pinchTarget.y;
+    await pinch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: pinchTarget.x, y: surfaceY, id: 1 }],
+    });
+    await pinch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [
+        { x: pinchTarget.x, y: surfaceY, id: 1 },
+        { x: pinchTarget.x + 60, y: surfaceY, id: 2 },
+      ],
+    });
+    await pinch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [
+        { x: pinchTarget.x - 35, y: surfaceY, id: 1 },
+        { x: pinchTarget.x + 95, y: surfaceY, id: 2 },
+      ],
+    });
+    await pinch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await eventually(
+      "pinch changes zoom",
+      () => center(phone, "shape"),
+      (p) => p.zoom > pinchTarget.zoom * 1.1,
+    );
+    await control("Fit drawing").tap();
+    const clear = async () => {
+      if (await control("Close").isVisible()) await control("Close").tap();
+    };
+    await clear();
+    const dock = phone.locator(".phone-dock");
+    const box = (await dock.boundingBox())!;
+    await phone.mouse.move(box.x + 100, box.y + 30);
+    await phone.mouse.down();
+    await phone.mouse.move(box.x + 100, box.y - 65, { steps: 6 });
+    await phone.mouse.up();
+    const grip = phone.getByRole("button", { name: /Resize sheet/ });
+    await grip.waitFor();
+    await snap("empty-comments");
+    if (process.env.BOARDS_SCREENSHOTS) {
+      await grip.press("ArrowDown");
+      await snap("peek");
+      await grip.press("ArrowUp");
+    }
+    await grip.tap();
+    await phone.waitForTimeout(320);
+    expect((await grip.boundingBox())!.y).toBeLessThan(120);
+    await snap("expanded");
+    await control("Close comments").tap();
+    await phone.waitForTimeout(100);
+    await tap("text");
+    await control("Edit text").waitFor();
+    await snap("text-selected");
+    await control("Edit text").tap();
+    const area = phone.locator("textarea.excalidraw-wysiwyg");
+    await area.waitFor();
+    await phone.setViewportSize({ width: 390, height: 484 });
+    await phone.waitForTimeout(200);
+    await snap("editing");
+    const rect = (await area.boundingBox())!;
+    expect(rect.y).toBeGreaterThan(48);
+    expect(rect.y + rect.height).toBeLessThan(418);
+    await area.fill("Discard me");
+    await control("Cancel").tap();
+    await area.waitFor({ state: "hidden" });
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await eventually(
+      "cancel restores original",
+      () => element(phone, "text"),
+      (e) => e?.text === "original",
+    );
+    await clear();
+    await control("Fit drawing").tap();
+    await phone.waitForTimeout(380);
+    await tap("text");
+    await control("Edit text").tap();
+    await area.fill("mobile");
+    await control("Done").tap();
+    await eventually(
+      "Done reaches tablet",
+      () => element(tablet, "text"),
+      (e) => e?.text === "mobile",
+    );
+    await clear();
+    await control("Fit drawing").tap();
+    await tap("text");
+    await control("Edit text").tap();
+    await area.fill("Back commits");
+    await control("Back").tap();
+    await area.waitFor({ state: "hidden" });
+    await eventually(
+      "Back commits text without closing the board",
+      () => element(tablet, "text"),
+      (e) => e?.text === "Back commits",
+    );
+    await clear();
+    await control("Fit drawing").tap();
+    const point = await center(phone, "shape");
+    await phone.touchscreen.tap(point.x, point.y);
+    await phone.getByRole("button", { name: "Edit text" }).waitFor({ timeout: 1800 });
+    await snap("selection");
+    if (process.env.BOARDS_SCREENSHOTS) {
+      await control("Style").tap();
+      await snap("style");
+      await control("Close tools").tap();
+    }
+    const cdp = await phone.context().newCDPSession(phone);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: point.x, y: point.y }],
+    });
+    for (const dx of [5, 10, 15, 30, 50]) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: point.x + dx, y: point.y }],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await eventually(
+      "drag persists",
+      () => remote("shape"),
+      (e) => e && Math.abs(e.x - 180) > 10,
+    );
+    const moved = await remote("shape");
+    await eventually(
+      "drag reaches tablet",
+      () => element(tablet, "shape"),
+      (e) => Math.abs(e?.x - moved.x) < 0.1,
+    );
+    await control("Board options").tap();
+    await snap("options");
+    await phone.locator(".phone-palette").getByRole("button", { name: "Undo" }).tap();
+    await eventually(
+      "Undo reaches tablet",
+      () => element(tablet, "shape"),
+      (e) => Math.abs(e?.x - 180) < 1,
+    );
+    await phone.locator(".phone-palette").getByRole("button", { name: "Redo" }).tap();
+    await eventually(
+      "Redo reaches tablet",
+      () => element(tablet, "shape"),
+      (e) => Math.abs(e?.x - moved.x) < 1,
+    );
+    await control("Close tools").tap();
+    await tablet.getByRole("button", { name: "Fit drawing" }).click();
+    const textPoint = await center(tablet, "text");
+    await tablet.mouse.dblclick(textPoint.x, textPoint.y);
+    const editor = tablet.locator("textarea.excalidraw-wysiwyg");
+    await editor.waitFor({ timeout: 5000 });
+    await editor.fill("edited on tablet");
+    await tablet.keyboard.press("Escape");
+    await eventually(
+      "text edit persists after Escape",
+      () => remote("text"),
+      (e) => e?.text === "edited on tablet",
+    );
+    await eventually(
+      "text edit reaches phone",
+      () => element(phone, "text"),
+      (e) => e?.text === "edited on tablet",
+    );
+    await phone.getByRole("button", { name: "Comments" }).click();
+    const p = await center(phone, "shape");
+    await phone.touchscreen.tap(p.x, p.y);
+    await phone.getByRole("textbox", { name: "Add a comment…" }).fill("Review from phone");
+    await phone.getByRole("button", { name: "Comment", exact: true }).click();
+    await eventually(
+      "comment persisted by gateway",
+      async () => store.read("mobile-test"),
+      (v) => v.value?.includes("Review from phone"),
+    );
+    await tablet.getByRole("button", { name: "Comments" }).click();
+    await tablet.getByText("Review from phone").waitFor();
+    await capture(tablet, "tablet-comments");
+    await eventually(
+      "text confirmation despite browser font metrics",
+      () => tablet.evaluate(() => (window as any).agentBoardSync.status.pending),
+      (count) => count === 0,
+    );
+    await tablet.reload();
+    try {
+      await tablet.getByRole("status").filter({ hasText: "Live" }).waitFor({ timeout: 15000 });
+    } catch (error) {
+      console.log("reload diagnostics", {
+        body: (await tablet.locator("body").innerText()).slice(0, 1000),
+        errors,
+      });
+      await tablet.screenshot({ path: "/tmp/agent-boards-reload-failure.png" });
+      throw error;
+    }
+    await eventually(
+      "reload restores shape",
+      () => element(tablet, "shape"),
+      (e) => Math.abs(e?.x - moved.x) < 0.1,
+    );
+    await tablet.getByRole("button", { name: "Comments" }).click();
+    await tablet.getByText("Review from phone").waitFor();
+    await control("Close comments").tap();
+    await phone.locator(".ab-pin").tap();
+    await control("Resolve").waitFor();
+    expect(await phone.getByText("Review from phone").isVisible()).toBe(true);
+    const urlBefore = phone.url();
+    const lengthBefore = await phone.evaluate(() => history.length);
+    async function browserBack() {
+      await phone.goBack({ timeout: 3000 });
+      await phone.waitForURL(urlBefore, { timeout: 1500 });
+      expect(await phone.evaluate(() => history.length)).toBe(lengthBefore);
+    }
+    // A pin is a shortcut. Return directly to the selection beneath the sheet.
+    await browserBack();
+    await control("Edit text").waitFor();
+    await control("Style").tap();
+    await browserBack();
+    expect(await control("Yellow").isVisible()).toBe(false);
+    await control("Back").tap();
+    await control("Canvas").waitFor();
+    await control("Comments").tap();
+    await control("Open thread").tap();
+    const reply = phone.getByRole("textbox", { name: "Reply…" });
+    await reply.fill("draft");
+    await control("Link a canvas element").tap();
+    await browserBack();
+    expect(await reply.inputValue()).toBe("draft");
+    await control("Delete comment").tap();
+    await browserBack();
+    expect(await control("Confirm deletion").isVisible()).toBe(false);
+    await control("Edit comment").tap();
+    await phone.getByRole("textbox", { name: "Edit comment" }).fill("unsaved edit");
+    await control("Back in comments").tap();
+    expect(await phone.getByText("Review from phone").isVisible()).toBe(true);
+    await control("Edit comment").tap();
+    expect(await phone.getByRole("textbox", { name: "Edit comment" }).inputValue()).toBe("unsaved edit");
+    await control("Cancel").tap();
+    await control("Change targets").tap();
+    await control("Back").tap();
+    await control("Resolve").waitFor();
+    const beforeJump = await center(phone, "shape");
+    await phone.locator(".targets .chip").tap();
+    await eventually(
+      "link focuses component",
+      () => center(phone, "shape"),
+      (v) => v.zoom > beforeJump.zoom,
+    );
+    await browserBack();
+    await eventually(
+      "Back restores previous camera",
+      () => center(phone, "shape"),
+      (v) => Math.abs(v.zoom - beforeJump.zoom) < 0.001,
+    );
+    await control("Resolve").waitFor();
+    await browserBack();
+    await control("Open thread").waitFor();
+    await control("Open thread").tap();
+    expect(await reply.inputValue()).toBe("draft");
+    await reply.fill("");
+    await control("Back in comments").tap();
+    await phone.getByLabel("Search comments").fill("absent");
+    await browserBack();
+    await control("Open thread").waitFor();
+    await grip.tap();
+    await browserBack();
+    expect(await grip.getAttribute("aria-label")).toContain("Expand");
+    await browserBack();
+    await control("Canvas").waitFor();
+    await control("Board options").tap();
+    await control("Full Excalidraw tools").tap();
+    await browserBack();
+    await control("Canvas").waitFor();
+    await control("Draw").tap();
+    await control("Box").tap();
+    await browserBack();
+    expect(await control("Canvas").getAttribute("class")).toBe("active");
+    await phone.locator(".ab-pin").tap();
+    await control("Resolve").waitFor();
+    if (process.env.BOARDS_SCREENSHOTS) {
+      await reviewThreads(phone);
+      await reviewExample(phone, store.grant("device-sync", `http://127.0.0.1:${server.port}`), origin);
+    }
+    if (!process.env.BOARDS_SCREENSHOTS) {
+      await browserBack();
+      await phone.goBack();
+      await phone.getByLabel("Board link").waitFor();
+      await phone.goForward();
+      await phone.locator("#status[data-live=true]").waitFor();
+      expect(phone.url()).toBe(urlBefore);
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    await Promise.all(pages.map((p) => p.close()));
+    await server.stop(true);
+    store.db.close();
+    child.kill();
+    await child.exited;
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 60000);
+
+test("Capacitor cold start, warm board switch and invalid links use the same isolated editor", async () => {
+  const store = openStore(":memory:");
+  const server = gateway(store, 0, undefined, { root: process.env.BOARDS_BUILD_DIR });
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    colorScheme: "dark",
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const links = [store.grant("first"), store.grant("second")];
+  const opened: string[] = [];
+  try {
+    // Emulate the Capacitor plugin contract, never contact the real tailnet.
+    await page.addInitScript((url) => {
+      const w = window as any;
+      w.androidBridge = {};
+      w.Capacitor = {
+        PluginHeaders: [
+          {
+            name: "App",
+            methods: [
+              { name: "minimizeApp", rtype: "promise" },
+              { name: "getLaunchUrl", rtype: "promise" },
+              { name: "addListener", rtype: "callback" },
+            ],
+          },
+        ],
+        nativeCallback(_plugin: string, _name: string, options: any, cb: any) {
+          w[options.eventName] = cb;
+          return "123";
+        },
+        nativePromise: async (_plugin: string, name: string) => {
+          if (name === "minimizeApp") w.minimized = true;
+          return { url };
+        },
+      };
+    }, links[0]);
+    await page.routeWebSocket(/.*/, (ws) => {
+      const board = new URL(ws.url()).pathname.split("/").pop()!;
+      opened.push(board);
+      ws.onMessage((data) => {
+        if (typeof data === "string" && store.allowed(board, JSON.parse(data).token)) {
+          ws.send(JSON.stringify({ review: store.read(board) }));
+          ws.send(JSON.stringify({ kind: "board", board, msg: { type: "scene", rev: 1, elements: [] } }));
+        }
+      });
+    });
+    await page.goto("http://127.0.0.1:" + server.port + "/");
+    await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
+    expect(await page.locator("header strong").innerText()).toBe("first");
+    await page.evaluate(() =>
+      (window as any).appUrlOpen({ url: "https://untrusted.invalid/boards/first#invalid" }),
+    );
+    expect(await page.locator("header strong").innerText()).toBe("first");
+    await page.getByRole("button", { name: "Comments" }).click();
+    await page.evaluate((url) => (window as any).appUrlOpen({ url }), links[1]);
+    await page.locator("header strong").filter({ hasText: "second" }).waitFor({ timeout: 4000 });
+    await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
+    expect(await page.evaluate(() => !!(window as any).agentComments)).toBe(false);
+    expect(opened).toEqual(["first", "second"]);
+    const hardwareBack = () => page.evaluate(() => (window as any).backButton({ canGoBack: false }));
+    const btn = (name: string) => page.getByRole("button", { name, exact: true });
+    await page.locator(".phone-dock").getByLabel("Draw", { exact: true }).tap();
+    await hardwareBack();
+    expect(await btn("Close tools").isVisible()).toBe(false);
+    await btn("Comments").tap();
+    await btn("New comment").tap();
+    await btn("Link a canvas element").tap();
+    await hardwareBack();
+    await page.getByRole("textbox", { name: "Add a comment…" }).waitFor();
+    await hardwareBack();
+    await btn("New comment").waitFor();
+    await hardwareBack();
+    await btn("Canvas").waitFor();
+    await hardwareBack();
+    await page.getByLabel("Board link").waitFor();
+    await hardwareBack();
+    expect(await page.evaluate(() => (window as any).minimized)).toBe(true);
+    await page.getByRole("textbox", { name: "Board link" }).fill(links[0]);
+    await page.getByRole("button", { name: "Open board" }).click();
+    await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
+    expect(opened).toEqual(["first", "second", "first"]);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+    await server.stop(true);
+    store.close();
+  }
+}, 25000);

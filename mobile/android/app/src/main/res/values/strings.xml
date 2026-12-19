@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Agent Boards</string>
+    <string name="title_activity_main">Agent Boards</string>
+    <string name="package_name">dev.abhirup.agentboards</string>
+    <string name="custom_url_scheme">dev.abhirup.agentboards</string>
+</resources>

@@ -1,0 +1,44 @@
+/* Shared by the app shell and annotation shadow root. Canvas colours belong
+   to the drawing and must never inherit interface theme overrides. */
+:root {
+  color-scheme: light dark;
+  --ab-tablet-inset: 64px;
+  --ab-font: system-ui, -apple-system, "Roboto", sans-serif;
+  --ab-body: 400 14px / 20px var(--ab-font);
+  --ab-label: 550 14px / 20px var(--ab-font);
+  --ab-meta: 500 12px / 16px var(--ab-font);
+  --ab-strong: 650 14px / 20px var(--ab-font);
+  --ab-title: 650 18px / 24px var(--ab-font);
+  --ab-bg: #fdfbff;
+  --ab-surface: #f1eff9;
+  --ab-ink: #1d1b26;
+  --ab-muted: #605d70;
+  --ab-line: #dad6e6;
+  --ab-primary: #584ac6;
+  --ab-on-primary: #ffffff;
+  --ab-tonal: #e7e2ff;
+  --ab-on-tonal: #392d91;
+  --ab-danger: #b3261e;
+  --ab-shadow: 0 2px 6px #1c1b2214, 0 8px 24px #1c1b221f;
+  --ab-live: #116d50;
+  --ab-warn-bg: #fff1cd;
+  --ab-warn: #593a14;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ab-bg: #1c1b23;
+    --ab-surface: #272630;
+    --ab-ink: #f0edf8;
+    --ab-muted: #c2bed1;
+    --ab-line: #44424f;
+    --ab-primary: #c7bfff;
+    --ab-on-primary: #291b86;
+    --ab-tonal: #3c365f;
+    --ab-on-tonal: #e8e2ff;
+    --ab-danger: #ffb4ab;
+    --ab-shadow: 0 2px 6px #0006, 0 8px 24px #0008;
+    --ab-live: #80e2be;
+    --ab-warn-bg: #4a3a14;
+    --ab-warn: #ffe2a0;
+  }
+}
