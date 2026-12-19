@@ -79,3 +79,21 @@ test("coarse writes, Mermaid, images, rendering and camera", async () => {
   expect(await call("media/tx", { id: "bad", ops: [null] })).toMatchObject({ status: 400 });
   expect(await call("missing/status")).toMatchObject({ status: 404 });
 });
+
+test("legacy routes keep their bodies and point to the same v2 board", async () => {
+  const old = engine.url.replace("ws:", "http:").slice(0, -3) + "/b/compat/api/elements";
+  const created = await fetch(old, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: "box", type: "rectangle", x: 0, y: 0 }),
+  });
+  expect(created.headers.get("deprecation")).toMatch(/^@\d+$/);
+  expect(created.headers.get("link")).toContain("/v2/boards/compat/status");
+  expect(await created.json()).toMatchObject({ success: true, element: { id: "box" } });
+  const status = await fetch(root + "compat/status");
+  expect(status.headers.has("deprecation")).toBe(false);
+  expect(await status.json()).toMatchObject({ rev: 1, elements: 1 });
+  const missing = await fetch(old + "/absent");
+  expect(missing.status).toBe(404);
+  expect(missing.headers.has("deprecation")).toBe(true);
+});

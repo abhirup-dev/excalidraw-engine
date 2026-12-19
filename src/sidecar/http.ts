@@ -141,6 +141,15 @@ export function sidecarFetch(
     const api = /^\/v2\/boards\/([^/]+)\/([^/]+)$/.exec(pathname);
     if (api?.[1] && api[2] && boards instanceof Registry) return agentApi(boards, req, api[1], api[2], tailscale);
     const res = await handle(boards, req, tailscale);
+    // Keep the v1 wire format for one release, including errors and raw CLI pipelines.
+    const legacy = /^\/b\/([^/]+)\/(?:api\/|health$)/.exec(pathname)?.[1];
+    if (legacy && isLocalBoardId(legacy)) {
+      res.headers.set("Deprecation", "@1797638400"); // 2026-12-19 UTC
+      res.headers.set("Link", `</v2/boards/${legacy}/status>; rel="successor-version"`);
+    } else if (pathname === "/boards") {
+      res.headers.set("Deprecation", "@1797638400");
+      res.headers.set("Link", '</v2/boards>; rel="successor-version"');
+    }
     if (!["/health", "/"].includes(pathname))
       debug(`rest ${req.method} ${pathname} -> ${res.status} (${(performance.now() - t).toFixed(0)} ms)`);
     return res;
