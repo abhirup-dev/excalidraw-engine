@@ -270,3 +270,15 @@ test("import holds the guard through asynchronous conversion and releases on fai
   expect(report.ok).toBe(false);
   acquireLock(lockPath(target.storeDir), 0)();
 });
+
+test("restore without legacy comments cannot migrate newer destination reviews", async () => {
+  const source = seed(join(scratch, "no-reviews"));
+  rmSync(source.linksDb);
+  const file = join(scratch, "no-reviews.tar.gz");
+  expect(backup(file, source).linksDb).toBeNull();
+  const target = seed(join(scratch, "newer-reviews"));
+  const original = summary(target).review;
+  const result = await restore(file, target);
+  expect(existsSync(target.linksDb)).toBe(false);
+  expect(summary({ ...target, linksDb: result.previous.linksDb! }).review).toEqual(original);
+});
