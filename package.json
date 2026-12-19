@@ -23,7 +23,8 @@
     "test": "bun test",
     "check": "tsc --noEmit && bun test",
     "lint": "biome lint",
-    "ci": "bun install --frozen-lockfile && biome lint && bun run check"
+    "ci": "bun install --frozen-lockfile && biome lint && bun run check",
+    "e2e:smoke": "bun test/e2e/smoke.ts"
   },
   "dependencies": {
     "@excalidraw/common": "0.18.0-4ce8305",
@@ -37,6 +38,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.4",
     "@types/bun": "1.4.4",
+    "playwright-core": "1.58.2",
     "typescript": "7.0.2"
   }
 }

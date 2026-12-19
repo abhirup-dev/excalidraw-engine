@@ -80,6 +80,26 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 Boards are saved as `<boards_dir>/*.excalidraw`; legacy share links live in
 `~/.local/state/agent-boards-mobile/links.sqlite`.
 
+## Browser smoke
+
+`test/e2e/smoke.ts` drives the web viewer in headless system Chromium (`playwright-core`, no browser download) and
+exits non-zero on any failure. It opens the viewer, checks the canvas holds every board element, pushes an element
+over REST and waits for it live, drags it with the mouse and checks the server and a second tab see it, deletes it
+again, and writes `artifacts/smoke/viewer.png` plus `console-errors.txt` (git-ignored). About 6 s.
+
+```sh
+bun run e2e:smoke                       # self-contained: own engine (free port, temp state) + gateway, fixture board
+bun run e2e:smoke -- --restart          # also stop and restart the engine; the page must reconnect, board intact
+bun run e2e:smoke -- --strict           # fail on any console error or failed request (also STRICT=1)
+bun run e2e:smoke -- --url '<viewer link>' --rest http://127.0.0.1:3077/b/<board> [--restart-cmd '<shell>']
+```
+
+The default mode never touches `:3077` or `~/.local/state`: it seeds `test/fixtures/base.excalidraw` and builds the
+viewer into a temp dir (`--dist <dir>` reuses a build). With `--url` the REST base defaults to the URL itself when
+it is a board URL (`http://<host>:<port>/b/<board>`); `--restart` there needs `--restart-cmd`. Other flags:
+`--browser <path>` (default from `test/support/chromium.ts`), `--out <dir>`, `--headed`. `bun test` runs it once in
+strict restart mode (`test/e2e/smoke.test.ts`).
+
 ## Known gaps (tracked)
 
 - `canvas open` only knows the macOS app; `canvas share` prints a hard-coded tailnet origin unless

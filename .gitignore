@@ -9,3 +9,6 @@ dist/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Browser smoke screenshots and console logs
+artifacts/
