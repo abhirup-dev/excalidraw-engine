@@ -1,44 +1,120 @@
 {
+  "peerP95Ms": 70,
   "host": "omarchy.tail5d69e.ts.net",
   "cold": {
-    "ms": 1294,
+    "ms": 1519,
     "socketBytes": 1169230
   },
   "warm": {
-    "ms": 445,
+    "ms": 453,
     "socketBytes": 1169230
   },
   "samples": [
     {
       "ackBytes": 618,
-      "ackMs": 15,
-      "peerMs": 900
+      "ackMs": 17,
+      "peerMs": 70
     },
     {
       "ackBytes": 620,
-      "ackMs": 11,
-      "peerMs": 418
+      "ackMs": 7,
+      "peerMs": 76
     },
     {
       "ackBytes": 619,
-      "ackMs": 8,
-      "peerMs": 541
+      "ackMs": 11,
+      "peerMs": 62
     },
     {
       "ackBytes": 617,
       "ackMs": 7,
-      "peerMs": 355
+      "peerMs": 57
     },
     {
       "ackBytes": 619,
+      "ackMs": 6,
+      "peerMs": 63
+    },
+    {
+      "ackBytes": 620,
+      "ackMs": 8,
+      "peerMs": 53
+    },
+    {
+      "ackBytes": 620,
+      "ackMs": 7,
+      "peerMs": 51
+    },
+    {
+      "ackBytes": 620,
+      "ackMs": 7,
+      "peerMs": 58
+    },
+    {
+      "ackBytes": 619,
+      "ackMs": 5,
+      "peerMs": 42
+    },
+    {
+      "ackBytes": 621,
+      "ackMs": 10,
+      "peerMs": 56
+    },
+    {
+      "ackBytes": 625,
+      "ackMs": 6,
+      "peerMs": 40
+    },
+    {
+      "ackBytes": 623,
+      "ackMs": 7,
+      "peerMs": 45
+    },
+    {
+      "ackBytes": 624,
+      "ackMs": 7,
+      "peerMs": 45
+    },
+    {
+      "ackBytes": 625,
+      "ackMs": 10,
+      "peerMs": 50
+    },
+    {
+      "ackBytes": 623,
       "ackMs": 9,
-      "peerMs": 363
+      "peerMs": 54
+    },
+    {
+      "ackBytes": 625,
+      "ackMs": 6,
+      "peerMs": 39
+    },
+    {
+      "ackBytes": 623,
+      "ackMs": 6,
+      "peerMs": 39
+    },
+    {
+      "ackBytes": 624,
+      "ackMs": 6,
+      "peerMs": 43
+    },
+    {
+      "ackBytes": 625,
+      "ackMs": 6,
+      "peerMs": 49
+    },
+    {
+      "ackBytes": 624,
+      "ackMs": 9,
+      "peerMs": 45
     }
   ],
   "queued": {
-    "ackBytes": 615,
-    "ackMs": 81,
-    "peerMs": 842
+    "ackBytes": 616,
+    "ackMs": 86,
+    "peerMs": 579
   },
-  "rssKiB": 172004
+  "rssKiB": 182880
 }

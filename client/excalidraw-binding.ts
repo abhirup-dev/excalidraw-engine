@@ -494,7 +494,17 @@ export class ExcalidrawBinding {
     const current = this.read();
     const touched = new Set([...ids, ...pending.keys(), ...this.held]);
     if (full) for (const id of current.keys()) touched.add(id);
-    const next = new Map(current);
+    // Keep the editor's own objects for unchanged elements. The baseline is an
+    // independent copy and must never be given back to the mutable editor.
+    const next = new Map(this.editor.getSceneElementsIncludingDeleted().map((e) => [e.id, e]));
+    const isolated: EditorElement[] = [];
+    let repair = full;
+    const standalone = (e: EditorElement) =>
+      ["rectangle", "ellipse", "diamond"].includes(e.type) &&
+      !e.isDeleted &&
+      !e.frameId &&
+      !(e.boundElements as unknown[] | undefined)?.length &&
+      !(e.groupIds as unknown[] | undefined)?.length;
     let changed = false;
     for (const id of touched) {
       if (active.has(id)) {
@@ -508,14 +518,20 @@ export class ExcalidrawBinding {
       if (server && !this.types.has(server.type)) continue;
       const value = this.merge(server, pending.get(id), cur, full || reverted.has(id));
       if (!value || (cur && sameContent(cur, value))) continue;
+      if (!standalone(value) || (cur && !standalone(cur))) repair = true;
+      isolated.push(value);
       next.set(id, value);
       changed = true;
     }
     if (changed) {
-      const elements = withoutDeletedBindings(orderedForRestore([...next.values()]));
+      if (isolated.length !== 1) repair = true;
+      if (!repair && this.opts.restore) {
+        for (const el of this.opts.restore(isolated)) next.set(el.id, el);
+      }
+      const elements = orderedForRestore([...next.values()]);
       this.applying = true;
       try {
-        this.editor.updateScene({ elements: this.opts.restore?.(elements) ?? elements, captureUpdate: "NEVER" });
+        this.editor.updateScene({ elements: repair ? this.restoreScene(elements) : elements, captureUpdate: "NEVER" });
       } finally {
         this.applying = false;
       }
@@ -523,6 +539,11 @@ export class ExcalidrawBinding {
       for (const [id, el] of this.read()) if (!active.has(id)) this.baseline.set(id, el);
     }
     this.fetchFiles();
+  }
+
+  private restoreScene(elements: EditorElement[]) {
+    const cleaned = withoutDeletedBindings(elements);
+    return this.opts.restore?.(cleaned) ?? cleaned;
   }
 
   private merge(

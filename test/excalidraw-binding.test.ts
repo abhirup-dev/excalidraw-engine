@@ -627,3 +627,24 @@ for (const resume of ["snapshot", "delta"])
     ]);
     expect(editor.get("box")?.x).toBe(20);
   });
+
+test("one independent shape restores alone, but a binding change repairs the scene", () => {
+  const editor = new FakeEditor(),
+    session = new FakeSession();
+  const batches: number[] = [];
+  const binding = new ExcalidrawBinding({
+    editor,
+    coalesceMs: 0,
+    restore: (elements) => {
+      batches.push(elements.length);
+      return elements;
+    },
+  });
+  binding.attach(session);
+  const box = rect("box");
+  binding.handlers.onSnapshot?.(snapshot([box, rect("other")]), { epochChanged: false });
+  binding.handlers.onDelta?.(delta(2, [bumped(box, { x: 12 })]));
+  binding.handlers.onDelta?.(delta(3, [bumped(box, { boundElements: [{ id: "other", type: "arrow" }] }, 2)]));
+  expect(batches).toEqual([2, 1, 2]);
+  expect(session.sent).toEqual([]);
+});
