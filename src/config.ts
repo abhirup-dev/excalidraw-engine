@@ -3,13 +3,13 @@
 // only the defaults used here.
 //
 //   # ~/.config/agent-boards/config.toml (every key optional)
-//   port = 3077                          # engine HTTP/WebSocket port          env CANVAS_SIDECAR_PORT
+//   port = 3077                          # engine HTTP/WebSocket port          env AGENT_BOARDS_PORT
 //   listen = ["127.0.0.1", "tailscale"]  # addresses to bind, never 0.0.0.0   env AGENT_BOARDS_LISTEN (comma list)
 //                                        # "tailscale" = this machine's Tailscale IPv4, re-checked every 30 s
 //   state_dir = "~/.local/state/herdr-draw"  # boards/ and logs/ live here    env AGENT_BOARDS_STATE_DIR
-//   boards_dir = "<state_dir>/boards"   # v1 board files, read-only fallback  env HERDR_DRAW_BOARDS
-//   logs_dir = "<state_dir>/logs"                                             env HERDR_DRAW_LOGS
-//   public_origin = "http://omarchy:3077"  # how other machines reach this one env AGENT_BOARDS_PUBLIC_ORIGIN
+//   boards_dir = "<state_dir>/boards"   # v1 board files, read-only fallback  env AGENT_BOARDS_BOARDS_DIR
+//   logs_dir = "<state_dir>/logs"                                             env AGENT_BOARDS_LOGS_DIR
+//   public_origin = "http://host:3077"  # how other machines reach this one env AGENT_BOARDS_PUBLIC_ORIGIN
 //   store_dir = "~/.local/state/agent-boards"  # boards.db + blobs/ (the store)  env AGENT_BOARDS_STORE_DIR
 //   export_dir = "~/boards-mirror"     # optional one-way .excalidraw mirror   env AGENT_BOARDS_EXPORT_DIR
 //   tx_retention_days = 7              # resend dedupe window (tx rows kept)  env AGENT_BOARDS_TX_RETENTION_DAYS
@@ -46,6 +46,58 @@ export interface Config {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
+const aliases: Record<string, string> = {
+  AGENT_BOARDS_PORT: "CANVAS_SIDECAR_PORT",
+  AGENT_BOARDS_BOARDS_DIR: "HERDR_DRAW_BOARDS",
+  AGENT_BOARDS_LOGS_DIR: "HERDR_DRAW_LOGS",
+  AGENT_BOARDS_ALLOWED_ORIGINS: "HERDR_DRAW_ALLOWED_ORIGINS",
+  AGENT_BOARDS_DEBUG: "HERDR_DRAW_DEBUG",
+  AGENT_BOARDS_RENDER_TIMEOUT_MS: "EXCALIDRAW_RENDER_TIMEOUT_MS",
+  AGENT_BOARDS_RENDER_MAX_DIM: "EXCALIDRAW_RENDER_MAX_DIM",
+  AGENT_BOARDS_BOARD: "EXCALIDRAW_BOARD",
+  AGENT_BOARDS_TARGET: "BOARD_URL",
+  AGENT_BOARDS_LEGACY_URL: "EXPRESS_SERVER_URL",
+};
+function normalized(env: Env) {
+  const out = { ...env };
+  for (const [key, old] of Object.entries(aliases))
+    if (out[key] === undefined && env[old] !== undefined) out[key] = env[old];
+  return out;
+}
+// Capture one environment per process. Explicit inputs to loadConfig remain independent for tests and tools.
+const runtime = normalized(process.env);
+export const settings = {
+  board: runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
+  selectedBoard: runtime.BOARD || runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
+  target: runtime.AGENT_BOARDS_TARGET,
+  legacyUrl: runtime.AGENT_BOARDS_LEGACY_URL,
+  git: runtime.AGENT_BOARDS_GIT,
+  debug: runtime.AGENT_BOARDS_DEBUG !== "0",
+  journal: !!runtime.JOURNAL_STREAM,
+  renderTimeoutMs: Number(runtime.AGENT_BOARDS_RENDER_TIMEOUT_MS),
+  renderMaxDim: Number(runtime.AGENT_BOARDS_RENDER_MAX_DIM),
+  allowedOrigins: runtime.AGENT_BOARDS_ALLOWED_ORIGINS ?? "",
+  serviceRoot: runtime.AGENT_BOARDS_SERVICE_ROOT,
+};
+export const childEnvironment = (port: number) => ({
+  ...runtime,
+  AGENT_BOARDS_PORT: String(port),
+  CANVAS_SIDECAR_PORT: String(port),
+});
+export const serviceEnvironment = () =>
+  Object.fromEntries(Object.entries(runtime).filter(([k, v]) => k.startsWith("AGENT_BOARDS_") && v !== undefined));
+let current: Config | undefined;
+export function runtimeConfig() {
+  current ??= loadConfig(runtime);
+  return current;
+}
+export function loggingDirectory(env?: Env) {
+  try {
+    return (env ? loadConfig(env) : runtimeConfig()).logsDir;
+  } catch {
+    return join(env?.HOME ?? runtime.HOME ?? homedir(), ".local/state/herdr-draw/logs");
+  }
+}
 const KEYS = new Set([
   "port",
   "listen",
@@ -80,7 +132,8 @@ function listen(value: unknown, name: string): string[] {
   if (!Array.isArray(list) || !list.length || list.some((a) => typeof a !== "string" || !a))
     throw new Error(`Invalid ${name}: ${JSON.stringify(value)}`);
   for (const a of list as string[])
-    if (a === "0.0.0.0" || a === "::" || a === "[::]") throw new Error(`${name}: refusing to bind all interfaces (${a})`);
+    if (a === "0.0.0.0" || a === "::" || a === "[::]")
+      throw new Error(`${name}: refusing to bind all interfaces (${a})`);
   return list as string[];
 }
 
@@ -111,7 +164,8 @@ function readFile(path: string): Record<string, unknown> | null {
   return data;
 }
 
-export function loadConfig(env: Env = process.env): Config {
+export function loadConfig(input: Env = process.env): Config {
+  const env = normalized(input);
   const path = configPath(env);
   const raw = readFile(path);
   const file = raw ?? {};
@@ -126,15 +180,18 @@ export function loadConfig(env: Env = process.env): Config {
   const stateDir =
     str("AGENT_BOARDS_STATE_DIR", "state_dir") ??
     join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "herdr-draw");
-  const p = pick("CANVAS_SIDECAR_PORT", "port");
+  const p = pick("AGENT_BOARDS_PORT", "port");
   const l = pick("AGENT_BOARDS_LISTEN", "listen");
   const po = pick("AGENT_BOARDS_PUBLIC_ORIGIN", "public_origin");
   return {
-    port: p === undefined ? DEFAULT_PORT : port(p, where("CANVAS_SIDECAR_PORT", "port")),
+    port:
+      p === undefined
+        ? DEFAULT_PORT
+        : port(p, where(input.AGENT_BOARDS_PORT === undefined ? "CANVAS_SIDECAR_PORT" : "AGENT_BOARDS_PORT", "port")),
     listen: l === undefined ? ["127.0.0.1", "tailscale"] : listen(l, where("AGENT_BOARDS_LISTEN", "listen")),
     stateDir,
-    boardsDir: str("HERDR_DRAW_BOARDS", "boards_dir") ?? join(stateDir, "boards"),
-    logsDir: str("HERDR_DRAW_LOGS", "logs_dir") ?? join(stateDir, "logs"),
+    boardsDir: str("AGENT_BOARDS_BOARDS_DIR", "boards_dir") ?? join(stateDir, "boards"),
+    logsDir: str("AGENT_BOARDS_LOGS_DIR", "logs_dir") ?? join(stateDir, "logs"),
     publicOrigin: po === undefined ? null : origin(po, where("AGENT_BOARDS_PUBLIC_ORIGIN", "public_origin")),
     linksDb:
       str("AGENT_BOARDS_LINKS_DB", "links_db") ??
@@ -145,7 +202,9 @@ export function loadConfig(env: Env = process.env): Config {
     exportDir: str("AGENT_BOARDS_EXPORT_DIR", "export_dir") ?? null,
     txRetentionMs: (() => {
       const v = pick("AGENT_BOARDS_TX_RETENTION_DAYS", "tx_retention_days");
-      return v === undefined ? 7 * 24 * 3600 * 1000 : days(v, where("AGENT_BOARDS_TX_RETENTION_DAYS", "tx_retention_days"));
+      return v === undefined
+        ? 7 * 24 * 3600 * 1000
+        : days(v, where("AGENT_BOARDS_TX_RETENTION_DAYS", "tx_retention_days"));
     })(),
     viewerDir: str("AGENT_BOARDS_VIEWER_DIR", "viewer_dir") ?? join(import.meta.dir, "../mobile/dist"),
     file: raw ? path : null,

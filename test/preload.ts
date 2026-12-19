@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "agent-boards-test-"));
+for (const key of Object.keys(process.env)) if (key.startsWith("AGENT_BOARDS_")) delete process.env[key];
 Object.assign(process.env, {
   XDG_STATE_HOME: join(root, "xdg-state"),
   XDG_CONFIG_HOME: join(root, "xdg-config"),

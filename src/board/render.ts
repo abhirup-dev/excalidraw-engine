@@ -6,13 +6,14 @@ import { isCanvasElement } from "../canvas/types.ts";
 import { labelWarnings } from "./layout.ts";
 import type { MermaidOptions, Skeleton } from "./mermaid-convert.ts";
 import { RenderPool } from "./render-pool.ts";
+import { settings } from "../config.ts";
 import type { RenderOptions, RenderResult } from "./upstream/core/render/index.js";
 
 let pool: RenderPool | undefined;
 
 /** The process-wide render worker pool. `EXCALIDRAW_RENDER_TIMEOUT_MS` overrides the 30 s job timeout. */
 export function renderPool(): RenderPool {
-  const timeoutMs = Number(process.env.EXCALIDRAW_RENDER_TIMEOUT_MS);
+  const timeoutMs = Number(settings.renderTimeoutMs);
   pool ??= new RenderPool(timeoutMs > 0 ? { timeoutMs } : {});
   return pool;
 }

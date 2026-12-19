@@ -7,14 +7,14 @@
 import fs from "node:fs";
 
 import path from "node:path";
-import { loadConfig } from "../config.ts";
+import { loggingDirectory, settings } from "../config.ts";
 
 /** Debug logging, on unless HERDR_DRAW_DEBUG=0. shortcut: on by default for now; flip the default once stable. */
-export const DEBUG = process.env.HERDR_DRAW_DEBUG !== "0";
+export const DEBUG = settings.debug;
 const MAX_BYTES = 5 << 20;
 
 /** Config logs_dir / env HERDR_DRAW_LOGS, default <state_dir>/logs. */
-export const logDir = (env = process.env) => env.HERDR_DRAW_LOGS ?? loadConfig(env).logsDir;
+export const logDir = loggingDirectory;
 
 /**
  * @typedef {((msg: string | Record<string,unknown>) => void) & { debug: (msg: string) => void, file: string }} Logger
@@ -45,7 +45,7 @@ export function logger(component) {
           pid: process.pid,
           ...(typeof msg === "string" ? { message: msg } : msg),
         }) + "\n";
-      if (component === "sidecar" && process.env.JOURNAL_STREAM) process.stderr.write(line);
+      if (component === "sidecar" && settings.journal) process.stderr.write(line);
       if (!ready) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;

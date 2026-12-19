@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isLocalBoardId } from "../src/canvas/protocol.ts";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, runtimeConfig, childEnvironment, settings } from "../src/config.ts";
 import { logDir } from "../src/log/log.mjs";
 
 const usage = `excalidraw canvas <command> --board <name> [options]
@@ -26,11 +26,11 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   help        List shared drawing commands
 Use EXCALIDRAW_BOARD or a Herdr terminal ID as the default board.`;
 
-export function target(args: string[], env = process.env) {
+export function target(args: string[], env?: NodeJS.ProcessEnv) {
   const argv = [...args];
   if (argv[0] === "canvas") argv.shift();
   const at = argv.findIndex((a) => a === "--board" || a.startsWith("--board="));
-  let board = env.EXCALIDRAW_BOARD || env.HC_TERMINAL_ID;
+  let board = env ? env.AGENT_BOARDS_BOARD || env.EXCALIDRAW_BOARD || env.HC_TERMINAL_ID : settings.board;
   if (at >= 0) {
     const [flag, value] = argv.splice(at, argv[at] === "--board" ? 2 : 1);
     board = flag === "--board" ? value : flag?.slice(8);
@@ -40,7 +40,7 @@ export function target(args: string[], env = process.env) {
     throw Error(
       "Invalid board name. Use 1–64 letters, numbers, dots, hyphens or underscores, starting with a letter or number.",
     );
-  const { port } = loadConfig(env);
+  const { port } = env ? loadConfig(env) : runtimeConfig();
   return { argv, board, port };
 }
 
@@ -85,7 +85,7 @@ async function ensure(port: number) {
   } else if (host) {
     const started = spawnSync(host, ["canvas", "start"], {
       stdio: "inherit",
-      env: { ...process.env, CANVAS_SIDECAR_PORT: String(port) },
+      env: childEnvironment(port),
     });
     if (started.status !== 0) throw Error(`Herdr could not start the engine.\n${service.installHint}`);
   } else throw Error(service.installHint);
@@ -102,7 +102,7 @@ async function exportFromStore(board: string, file: string | undefined): Promise
   const { resolve } = await import("node:path");
   const { isBoardId } = await import("../src/protocol/index.ts");
   if (!isBoardId(board)) throw Error(`Invalid board name ${JSON.stringify(board)}. ${EXPORT_USAGE}`);
-  const { storeDir } = loadConfig();
+  const { storeDir } = runtimeConfig();
   const path = join(storeDir, "boards.db");
   if (!existsSync(path)) throw Error(`No board store at ${path}, so no board ${board}`);
   const { openReadOnly } = await import("../src/core/schema.ts");
@@ -126,11 +126,10 @@ async function exportFromStore(board: string, file: string | undefined): Promise
 }
 
 const DAEMON_USAGE = "Usage: excalidraw daemon run|install|start|stop|restart|status";
-async function daemon(args: string[], port: number): Promise<number> {
+async function daemon(args: string[]): Promise<number> {
   const [action, ...rest] = args;
   if (rest.length) throw Error(DAEMON_USAGE);
   if (action === "run") {
-    process.env.CANVAS_SIDECAR_PORT = String(port);
     const { startEngine } = await import("../src/sidecar/main.ts");
     startEngine();
     return new Promise<number>(() => {}); // serve until signalled
@@ -159,7 +158,7 @@ export async function legacy(input: string[]) {
     const { run } = await import("../src/board/cli.ts");
     return run(["help", ...argv.slice(1)], { url: "" });
   }
-  if (cmd === "daemon") return daemon(argv.slice(1), port);
+  if (cmd === "daemon") return daemon(argv.slice(1));
   if (cmd === "doctor") {
     if (argv.length !== 1) throw Error("Usage: excalidraw doctor");
     const { diagnose, gather, report } = await import("../src/daemon/doctor.ts");
@@ -172,14 +171,14 @@ export async function legacy(input: string[]) {
     const name = argv[1] ?? board;
     if (!name || argv.length > 2 || !isLocalBoardId(name)) throw Error("Usage: excalidraw link <board>");
     const { boardOrigin, tailnet } = await import("../src/sidecar/tailnet.ts");
-    const config = loadConfig();
+    const config = runtimeConfig();
     console.log(`${boardOrigin(config.port, config.publicOrigin, tailnet())}/b/${name}`);
     return 0;
   }
   if (cmd === "backup" || cmd === "restore") {
     if (argv.length !== 2 || !argv[1]) throw Error(`Usage: excalidraw ${cmd} <file.tar.gz>`);
     const { backup, restore } = await import("../src/backup.ts");
-    const config = loadConfig();
+    const config = runtimeConfig();
     if (cmd === "backup") {
       const m = backup(argv[1], config);
       const store = m.store ? `the store (${m.store.length - 1} image blobs), ` : "";
@@ -203,7 +202,7 @@ export async function legacy(input: string[]) {
     const flagged = input.some((a) => a === "--board" || a.startsWith("--board="));
     const { formatReport, parseImportArgs, runImport } = await import("../src/legacy-import.ts");
     const args = parseImportArgs(argv.slice(1), flagged ? board : undefined);
-    const config = loadConfig();
+    const config = runtimeConfig();
     try {
       const report = await runImport(args, config);
       console.log(args.json ? JSON.stringify(report, null, 2) : formatReport(report, config.linksDb));

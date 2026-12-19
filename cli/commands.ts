@@ -3,7 +3,7 @@ import { opsProblem } from "../src/protocol/ops.ts";
 import { encode } from "@toon-format/toon";
 import { homedir } from "node:os";
 import { isLocalBoardId } from "../src/canvas/protocol.ts";
-import { loadConfig } from "../src/config.ts";
+import { runtimeConfig, settings } from "../src/config.ts";
 import { version } from "../package.json";
 
 type Data = Record<string, unknown>;
@@ -221,7 +221,7 @@ function preview(value: unknown, command: string) {
 async function operate(cmd: string, arg: string | undefined) {
   if (cmd === "backup") {
     const { backup } = await import("../src/backup.ts");
-    const m = backup(arg!, loadConfig());
+    const m = backup(arg!, runtimeConfig());
     return { file: arg, createdAt: m.createdAt };
   }
   if (cmd === "doctor") {
@@ -263,12 +263,10 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       print(data);
       return "ok" in data && !data.ok ? 1 : 0;
     }
-    const board = unscoped.has(cmd)
-      ? undefined
-      : (o.board ?? process.env.BOARD ?? process.env.EXCALIDRAW_BOARD ?? process.env.HC_TERMINAL_ID);
+    const board = unscoped.has(cmd) ? undefined : (o.board ?? settings.selectedBoard);
     if (!unscoped.has(cmd))
       check(board && isLocalBoardId(board), "Supply --board ID or BOARD (1–64 path-safe characters)");
-    const target = o.target ?? process.env.BOARD_URL ?? "http://127.0.0.1:" + loadConfig().port;
+    const target = o.target ?? settings.target ?? "http://127.0.0.1:" + runtimeConfig().port;
     const url = URL.parse(target);
     check(
       url &&

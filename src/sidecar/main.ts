@@ -12,7 +12,7 @@ import { SIDECAR_SERVICE } from "../board/http.ts";
 import { frame, parseClientFrame, type ServerMessage } from "../canvas/protocol.ts";
 import { elementPaints } from "../canvas/shape.ts";
 import type { CanvasElement } from "../canvas/types.ts";
-import { loadConfig } from "../config.ts";
+import { runtimeConfig, settings } from "../config.ts";
 import { blobRoutes } from "./blob-routes.ts";
 import { BlobStore } from "../core/blobs.ts";
 import { collectAll } from "../core/gc.ts";
@@ -39,8 +39,7 @@ export interface Host {
   follow?(ws: Socket, board: string, on: boolean): void;
   close?(ws: Socket): void;
 }
-export function startEngine(host: Host = {}) {
-  const config = loadConfig();
+export function startEngine(host: Host = {}, config = runtimeConfig()) {
   const { port } = config;
   const log = logger("sidecar");
   // One engine per state dir; throws LockHeld when another live engine owns it.
@@ -233,7 +232,7 @@ export function startEngine(host: Host = {}) {
     if (config.publicOrigin) names.push(new URL(config.publicOrigin).hostname);
     return names;
   };
-  const fetch = sidecarFetch(boards, process.env.HERDR_DRAW_ALLOWED_ORIGINS ?? "", log.debug, {
+  const fetch = sidecarFetch(boards, settings.allowedOrigins, log.debug, {
     hosts: extraHosts,
     viewerDir: config.viewerDir,
     blobs: blobRoutes(blobs, boards),

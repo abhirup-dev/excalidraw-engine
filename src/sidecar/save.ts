@@ -11,14 +11,14 @@ import {
   type Snapshot,
 } from "../board/store.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
-import { loadConfig } from "../config.ts";
+import { loadConfig, runtimeConfig } from "../config.ts";
 import { logger } from "../log/log.mjs";
 
 const debug = logger("sidecar").debug;
 const suffix = ".excalidraw";
 
 /** Where boards are saved: config boards_dir / env HERDR_DRAW_BOARDS, default <state_dir>/boards. */
-export const boardsDir = (env = process.env): string => loadConfig(env).boardsDir;
+export const boardsDir = (env?: NodeJS.ProcessEnv): string => (env ? loadConfig(env) : runtimeConfig()).boardsDir;
 
 type Log = (msg: string) => void;
 interface SceneExtras {

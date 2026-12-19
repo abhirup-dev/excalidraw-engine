@@ -16,7 +16,7 @@ export function engineEnv(root: string, extra: Record<string, string> = {}): Rec
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "hc"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("AGENT_BOARDS_")) env[k] = v;
   return {
     ...env,
     PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
