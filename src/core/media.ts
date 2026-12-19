@@ -1,0 +1,100 @@
+// Images in the canonical store: elements carry only `fileId`; bytes live in the blob store (core/blobs.ts).
+// detachMedia moves today's inline form (customData.agentFile, or a portable file's top-level `files` entry) into
+// blobs. fileEntry / attachMedia rebuild the inline form for the v1 wire and for .excalidraw export.
+import { type Attachment, attachment } from "../board/media.ts";
+import { BLOB_MIMES, BlobError, type BlobStore, type FileRef } from "./blobs.ts";
+
+type Media = { readonly type?: unknown; readonly fileId?: unknown; readonly customData?: Record<string, unknown> };
+
+const DATA_URL = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]*)$/;
+
+/** The bytes and type of a base64 image data URL, or a BlobError. */
+export function decodeDataURL(dataURL: string): { bytes: Uint8Array<ArrayBuffer>; mime: string } {
+  const m = DATA_URL.exec(dataURL);
+  if (!m) throw new BlobError("Not a base64 image data URL", 400);
+  const mime = m[1] as string;
+  if (!BLOB_MIMES.includes(mime)) throw new BlobError(`Unsupported image type ${mime}`, 415);
+  return { bytes: new Uint8Array(Buffer.from(m[2] as string, "base64")), mime };
+}
+
+export const encodeDataURL = (bytes: Uint8Array, mime: string): string =>
+  `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+
+/** The element without `customData.agentFile` (customData dropped when nothing else was in it). */
+function withoutAgentFile<T extends object>(el: T): T {
+  const custom = (el as Media).customData;
+  if (!custom || !Object.hasOwn(custom, "agentFile")) return el;
+  const { agentFile: _file, ...rest } = custom;
+  if (Object.keys(rest).length) return { ...el, customData: rest };
+  const { customData: _custom, ...bare } = el as T & Media;
+  return bare as T;
+}
+
+export interface DetachOptions {
+  /** A portable .excalidraw's top-level `files` dictionary, consulted when the element has no inline attachment. */
+  readonly files?: unknown;
+  /** Throw when an image element's data is missing or unsupported and the board has no such file yet. */
+  readonly strict?: boolean;
+}
+
+/**
+ * Moves an image element's inline data into the blob store and references it from `board`. Returns the element
+ * without `customData.agentFile` (other customData and `fileId` kept). Non-image elements come back unchanged.
+ */
+export function detachMedia<T extends object>(
+  element: T,
+  blobs: BlobStore,
+  board: string,
+  opts: DetachOptions = {},
+): T {
+  const item = element as Media;
+  if (item.type !== "image" || typeof item.fileId !== "string" || !item.fileId) return withoutAgentFile(element);
+  const fileId = item.fileId;
+  const file =
+    attachment(element) ??
+    (opts.files && typeof opts.files === "object" && Object.hasOwn(opts.files, fileId)
+      ? attachment({
+          type: "image",
+          fileId,
+          customData: { agentFile: (opts.files as Record<string, unknown>)[fileId] },
+        })
+      : undefined);
+  if (file) {
+    const { bytes, mime } = decodeDataURL(file.dataURL);
+    const blob = blobs.put(bytes, mime);
+    const current = blobs.file(board, fileId);
+    if (current?.hash !== blob.hash)
+      blobs.attach(board, fileId, blob.hash, Number.isFinite(file.created) ? file.created : Date.now());
+  } else if (opts.strict && !blobs.file(board, fileId)) {
+    throw new BlobError(`Missing or unsupported raster attachment: ${fileId}`, 400);
+  }
+  return withoutAgentFile(element);
+}
+
+/** The legacy inline entry `{id, dataURL, mimeType, created}` for a board's file, or undefined. */
+export function fileEntry(blobs: BlobStore, board: string, fileId: string): Attachment | undefined {
+  const ref: FileRef | null = blobs.file(board, fileId);
+  const bytes = ref && blobs.get(ref.hash);
+  if (!ref || !bytes) return;
+  return { id: fileId, dataURL: encodeDataURL(bytes, ref.mime), mimeType: ref.mime, created: ref.createdAt };
+}
+
+/** The element with `customData.agentFile` rebuilt from the blob store (unchanged when there is no such file). */
+export function attachMedia<T extends object>(element: T, blobs: BlobStore, board: string): T {
+  const item = element as Media;
+  if (item.type !== "image" || typeof item.fileId !== "string" || !item.fileId) return element;
+  const file = fileEntry(blobs, board, item.fileId);
+  return file ? { ...element, customData: { ...item.customData, agentFile: file } } : element;
+}
+
+/** The portable `files` dictionary for a board's image elements (for .excalidraw export). */
+export function filesOf(elements: readonly object[], blobs: BlobStore, board: string): Record<string, Attachment> {
+  const out: Record<string, Attachment> = {};
+  for (const el of elements) {
+    const id = (el as Media).fileId;
+    if ((el as Media).type !== "image" || typeof id !== "string" || Object.hasOwn(out, id)) continue;
+    const file = fileEntry(blobs, board, id);
+    if (file) out[id] = file;
+  }
+  return out;
+}

@@ -16,6 +16,8 @@ export interface FetchOptions {
   readonly hosts?: () => Iterable<string>;
   /** The built web viewer; without it, browsers get no viewer pages. */
   readonly viewerDir?: string;
+  /** Board file routes (core/blob-routes.ts); without it, /b/<board>/files is not served. */
+  readonly blobs?: (req: Request) => Promise<Response | null>;
 }
 
 function allowedOrigin(req: Request, extraOrigins: ReadonlySet<string>): boolean {
@@ -64,6 +66,10 @@ export function sidecarFetch(
       if (viewer && isLocalBoardId(viewer) && server.upgrade(req, { data: { viewer } })) return;
       return reject("Not a websocket endpoint", 400);
     }
+
+    // Board files take raw image bodies, so they go before the JSON-only rule.
+    const file = await opts.blobs?.(req);
+    if (file) return file;
 
     if (write && !hasJsonOrEmptyBody(req)) return reject("Content-Type must be application/json", 415);
 

@@ -1,0 +1,235 @@
+// Content-addressed image blobs (docs/PLATFORM-PROPOSAL.md sections 2.2 and 2.4).
+// Bytes live at <dir>/<first 2 hex>/<sha256>; the `blobs` table holds one row per hash and the `files` table maps a
+// board's fileId to a hash. A files row is the reference: a blob nobody refers to is removed by gc().
+import type { Database } from "bun:sqlite";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
+
+/** Raster types the engine accepts (the same set board/media.ts allows inline). */
+export const BLOB_MIMES: readonly string[] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+export const MAX_BLOB_BYTES = 16 * 1024 * 1024;
+
+const HASH = /^[0-9a-f]{64}$/;
+const FILE_ID = /^[A-Za-z0-9._-]{1,128}$/;
+export const isBlobHash = (hash: string): boolean => HASH.test(hash);
+/** Excalidraw file ids: sha1 hex or nanoid-style. Kept path-safe. */
+export const isFileId = (id: string): boolean => FILE_ID.test(id);
+
+/** A blob failure with the HTTP status a route should answer with. */
+export class BlobError extends Error {
+  override readonly name = "BlobError";
+  constructor(
+    message: string,
+    readonly status: 400 | 404 | 413 | 415,
+  ) {
+    super(message);
+  }
+}
+
+export interface BlobInfo {
+  readonly hash: string;
+  readonly mime: string;
+  readonly size: number;
+}
+
+/** A board's reference to a blob: what Excalidraw calls a file. */
+export interface FileRef extends BlobInfo {
+  readonly board: string;
+  readonly fileId: string;
+  readonly createdAt: number;
+}
+
+export interface GcResult {
+  /** Blobs (row and bytes) that no files row referred to. */
+  readonly removed: BlobInfo[];
+  /** Files in the blob dir with no row (interrupted writes), removed too. */
+  readonly strays: string[];
+}
+
+/** The image type the bytes start with, if it is one we accept. */
+export function sniffMime(bytes: Uint8Array): string | undefined {
+  const at = (i: number, ...b: number[]) => b.every((v, j) => bytes[i + j] === v);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (at(0, 0x47, 0x49, 0x46, 0x38)) return "image/gif";
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+}
+
+const sha256 = (bytes: Uint8Array): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+
+function checkHash(hash: string): string {
+  if (!isBlobHash(hash)) throw new BlobError(`Not a sha256 hash: ${JSON.stringify(hash).slice(0, 80)}`, 400);
+  return hash;
+}
+
+type FileRow = { board: string; file_id: string; hash: string; mime: string; size: number; created_at: number };
+const fileRef = (r: FileRow): FileRef => ({
+  board: r.board,
+  fileId: r.file_id,
+  hash: r.hash,
+  mime: r.mime,
+  size: r.size,
+  createdAt: r.created_at,
+});
+
+export class BlobStore {
+  constructor(
+    readonly db: Database,
+    readonly dir: string,
+    readonly maxBytes: number = MAX_BLOB_BYTES,
+  ) {}
+
+  /** Where the bytes for `hash` live (whether or not they exist). Throws on anything but a sha256 hex string. */
+  path(hash: string): string {
+    checkHash(hash);
+    return join(this.dir, hash.slice(0, 2), hash);
+  }
+
+  /**
+   * Stores `bytes` and returns its hash. Same bytes, same hash, one file and one row. `mime` must be an accepted
+   * raster type; when the bytes are recognisably another accepted type, the recognised type wins.
+   */
+  put(bytes: Uint8Array, mime: string): BlobInfo {
+    if (!BLOB_MIMES.includes(mime))
+      throw new BlobError(`Unsupported image type ${JSON.stringify(mime)}; expected ${BLOB_MIMES.join(", ")}`, 415);
+    if (bytes.byteLength === 0) throw new BlobError("Empty file", 400);
+    if (bytes.byteLength > this.maxBytes)
+      throw new BlobError(`File is ${bytes.byteLength} bytes; the limit is ${this.maxBytes}`, 413);
+    const type = sniffMime(bytes) ?? mime;
+    const hash = sha256(bytes);
+    const existing = this.info(hash);
+    if (!existing || !existsSync(this.path(hash))) this.write(hash, bytes);
+    if (existing) return existing;
+    this.db
+      .query("INSERT OR IGNORE INTO blobs (hash, mime, size, created_at) VALUES (?, ?, ?, ?)")
+      .run(hash, type, bytes.byteLength, Date.now());
+    return this.info(hash) as BlobInfo;
+  }
+
+  private write(hash: string, bytes: Uint8Array) {
+    const final = this.path(hash);
+    const sub = join(this.dir, hash.slice(0, 2));
+    mkdirSync(sub, { recursive: true, mode: 0o700 });
+    const temp = join(sub, `.tmp-${hash}-${crypto.randomUUID()}`);
+    const fd = openSync(temp, "w", 0o600);
+    try {
+      writeSync(fd, bytes);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, final);
+  }
+
+  /** The blob's row, or null. */
+  info(hash: string): BlobInfo | null {
+    return this.db.query("SELECT hash, mime, size FROM blobs WHERE hash = ?").get(checkHash(hash)) as BlobInfo | null;
+  }
+
+  /** The blob's bytes, or null when unknown. */
+  get(hash: string): Uint8Array | null {
+    if (!this.info(hash)) return null;
+    try {
+      return new Uint8Array(readFileSync(this.path(hash)));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Points `board`'s `fileId` at the blob (replacing an earlier hash). The board and the blob must exist. */
+  attach(board: string, fileId: string, hash: string, createdAt: number = Date.now()): FileRef {
+    if (!isFileId(fileId)) throw new BlobError(`Not a file id: ${JSON.stringify(fileId).slice(0, 80)}`, 400);
+    const blob = this.info(hash);
+    if (!blob) throw new BlobError(`No blob ${hash}`, 404);
+    if (!this.hasBoard(board)) throw new BlobError(`No board ${JSON.stringify(board)}`, 404);
+    this.db
+      .query(
+        `INSERT INTO files (board, file_id, hash, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (board, file_id) DO UPDATE SET hash = excluded.hash, mime = excluded.mime, size = excluded.size`,
+      )
+      .run(board, fileId, blob.hash, blob.mime, blob.size, createdAt);
+    return this.file(board, fileId) as FileRef;
+  }
+
+  /** Whether the store has a board row with this id (files rows need one). */
+  hasBoard(board: string): boolean {
+    return this.db.query("SELECT 1 FROM boards WHERE id = ?").get(board) !== null;
+  }
+
+  /** Drops `board`'s reference `fileId`. True when there was one. The blob stays until gc(). */
+  detach(board: string, fileId: string): boolean {
+    return this.db.query("DELETE FROM files WHERE board = ? AND file_id = ?").run(board, fileId).changes > 0;
+  }
+
+  /** The board's file, or null. */
+  file(board: string, fileId: string): FileRef | null {
+    const row = this.db
+      .query("SELECT board, file_id, hash, mime, size, created_at FROM files WHERE board = ? AND file_id = ?")
+      .get(board, fileId) as FileRow | null;
+    return row && fileRef(row);
+  }
+
+  /** Every file of a board. */
+  files(board: string): FileRef[] {
+    return (
+      this.db
+        .query("SELECT board, file_id, hash, mime, size, created_at FROM files WHERE board = ? ORDER BY file_id")
+        .all(board) as FileRow[]
+    ).map(fileRef);
+  }
+
+  /** How many files rows refer to the blob. */
+  refs(hash: string): number {
+    return (this.db.query("SELECT count(*) AS n FROM files WHERE hash = ?").get(checkHash(hash)) as { n: number }).n;
+  }
+
+  /**
+   * Removes every blob no files row refers to (row first, then bytes), and stray files without a row.
+   * `keep` holds hashes referenced elsewhere (snapshots, say) that must survive.
+   */
+  gc(keep: Iterable<string> = []): GcResult {
+    const kept = new Set(keep);
+    const removed = this.db.transaction(() => {
+      const orphans = (
+        this.db
+          .query("SELECT hash, mime, size FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.hash = b.hash)")
+          .all() as BlobInfo[]
+      ).filter((b) => !kept.has(b.hash));
+      const drop = this.db.query("DELETE FROM blobs WHERE hash = ?");
+      for (const b of orphans) drop.run(b.hash);
+      return orphans;
+    })();
+    for (const b of removed) rmSync(this.path(b.hash), { force: true });
+    const strays: string[] = [];
+    const known = this.db.query("SELECT 1 FROM blobs WHERE hash = ?");
+    for (const sub of safeList(this.dir)) {
+      if (!/^[0-9a-f]{2}$/.test(sub)) continue;
+      for (const name of safeList(join(this.dir, sub))) {
+        const blob = isBlobHash(name) && name.startsWith(sub);
+        if (blob ? known.get(name) || kept.has(name) : !name.startsWith(".tmp-")) continue;
+        rmSync(join(this.dir, sub, name), { force: true });
+        strays.push(name);
+      }
+    }
+    return { removed, strays };
+  }
+}
+
+function safeList(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
