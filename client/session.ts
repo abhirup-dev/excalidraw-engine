@@ -383,8 +383,8 @@ export class Session {
   }
 
   /** Moves edits made against another epoch out of the outbox into a recovery record (no-op otherwise). */
-  private settle(): void {
-    const recovered = this.epoch === null ? null : this.outbox.settle(this.epoch);
+  private settle(epoch = this.epoch): void {
+    const recovered = epoch === null ? null : this.outbox.settle(epoch);
     recovered?.then(
       (r) => this.opts.onRecovery?.(r),
       () => {},
@@ -464,7 +464,10 @@ export class Session {
           // Retrying cannot help: halt until the surface calls start() again (new token, other board).
           this.stopped = true;
           this.timers.clear(this.idleTimer);
-          this.setState("offline", `${msg.code}: ${msg.message}`);
+          this.timers.clear(this.resyncTimer);
+          this.outbox.requireRecovery();
+          this.settle(this.epoch ?? this.outbox.epoch);
+          this.setState("read-only", `${msg.code}: ${msg.message}`);
           this.ws?.close();
           return;
         }

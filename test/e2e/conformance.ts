@@ -218,6 +218,25 @@ export async function conformance(host = "127.0.0.1") {
       const res = await fetch(url + "/api/elements/" + shape);
       const { element } = (await res.json()) as { element: Shape };
       for (const [k, v] of Object.entries(reference)) assert.equal(Reflect.get(element, k), v, k);
+      const stale = await browser.newPage();
+      await stale.route("**/v2/boards/*/snapshot", async (route) => {
+        const response = await route.fetch();
+        assert.ok(response.ok());
+        const archived = await stale.request.delete(new URL("/v2/boards/" + FIXTURE_BOARD, url).href);
+        assert.ok(archived.ok());
+        await route.fulfill({ response });
+      });
+      await stale.goto(url);
+      await stale.locator('#status[title*="not_found"]').waitFor({
+        timeout: 10000,
+      });
+      assert.ok((await scene(stale)).length > 0);
+      assert.ok(
+        await stale.locator("#editor").evaluate((el) => el.inert),
+        "terminal rejection must disable stale scene",
+      );
+      assert.match(await stale.locator("#notice").innerText(), /unavailable|archived/i);
+      await stale.close();
       assert.deepEqual(errors, []);
       console.log(
         "PASS",

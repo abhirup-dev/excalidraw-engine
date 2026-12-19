@@ -172,6 +172,7 @@ export function connectBoard(
         el.title = s.detail || el.textContent;
         document.getElementById("editor")!.inert =
           s.rev === null || s.state === "read-only" || s.state === "incompatible";
+        if (s.state === "read-only" && s.detail) notice("Editing unavailable. " + s.detail);
         if (s.state === "conflict" || s.state === "incompatible") notice(s.detail ?? s.state);
       },
     });
