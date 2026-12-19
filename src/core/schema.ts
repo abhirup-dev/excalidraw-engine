@@ -140,7 +140,27 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE boards ADD COLUMN discussion_labels TEXT NOT NULL DEFAULT '{}';
    ALTER TABLE messages ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE threads ADD COLUMN position INTEGER NOT NULL DEFAULT 0;`,
+  `CREATE TABLE snapshot_files (
+    board TEXT NOT NULL, name TEXT NOT NULL, file_id TEXT NOT NULL,
+    hash TEXT NOT NULL REFERENCES blobs(hash), created_at INTEGER NOT NULL,
+    PRIMARY KEY (board,name,file_id),
+    FOREIGN KEY (board,name) REFERENCES snapshots(board,name) ON DELETE CASCADE
+  ) WITHOUT ROWID;
+  CREATE INDEX snapshot_files_hash ON snapshot_files(hash);`,
 ];
+
+export function pinSnapshotFiles(
+  db: Database,
+  board: string,
+  name: string,
+  elements: readonly { type: string; fileId?: unknown }[],
+) {
+  db.query("DELETE FROM snapshot_files WHERE board=? AND name=?").run(board, name);
+  const pin = db.query(
+    "INSERT OR IGNORE INTO snapshot_files SELECT board,?,file_id,hash,created_at FROM files WHERE board=? AND file_id=?",
+  );
+  for (const el of elements) if (el.type === "image" && typeof el.fileId === "string") pin.run(name, board, el.fileId);
+}
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -191,6 +211,16 @@ export function openDatabase(path: string, migrations: readonly string[] = MIGRA
     for (let v = found; v < migrations.length; v++) {
       db.transaction(() => {
         db.exec(migrations[v] as string);
+        // Older scenes only have file IDs. Pin the bytes still available at upgrade.
+        if (v === 5)
+          for (const row of db.query("SELECT board,name,content FROM snapshots").iterate() as Iterable<{
+            board: string;
+            name: string;
+            content: Uint8Array;
+          }>) {
+            const scene = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(row.content))));
+            pinSnapshotFiles(db, row.board, row.name, scene.elements);
+          }
         db.exec(`PRAGMA user_version = ${v + 1}`);
       })();
     }

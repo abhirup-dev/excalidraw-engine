@@ -200,6 +200,15 @@ export class BlobStore {
     return row && fileRef(row);
   }
 
+  snapshotFile(board: string, name: string, fileId: string): FileRef | null {
+    const row = this.db
+      .query(
+        "SELECT f.board,f.file_id,f.hash,b.mime,b.size,f.created_at,0 AS rev FROM snapshot_files f JOIN blobs b ON b.hash=f.hash WHERE f.board=? AND f.name=? AND f.file_id=?",
+      )
+      .get(board, name, fileId) as FileRow | null;
+    return row && fileRef(row);
+  }
+
   /** Every file of a board; with `since`, only those whose row changed after that revision. */
   files(board: string, since?: number): FileRef[] {
     const rows =
@@ -225,7 +234,9 @@ export class BlobStore {
     const removed = this.db.transaction(() => {
       const orphans = (
         this.db
-          .query("SELECT hash, mime, size FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.hash = b.hash)")
+          .query(
+            "SELECT hash, mime, size FROM blobs b WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.hash = b.hash) AND NOT EXISTS (SELECT 1 FROM snapshot_files s WHERE s.hash=b.hash)",
+          )
           .all() as BlobInfo[]
       ).filter((b) => !kept.has(b.hash));
       const drop = this.db.query("DELETE FROM blobs WHERE hash = ?");

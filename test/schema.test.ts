@@ -1,5 +1,5 @@
-import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +37,7 @@ test("a fresh database gets every table, the latest schema, WAL and an instance 
       "messages",
       "meta",
       "snapshots",
+      "snapshot_files",
       "threads",
       "tx",
     ].sort(),
@@ -126,4 +127,26 @@ test("openReadOnly reads a current store without writing; another schema is refu
   expect(() => openReadOnly(old, MIGRATIONS.slice(0, 1)).close()).not.toThrow();
   expect(() => openReadOnly(path, MIGRATIONS.slice(0, 1))).toThrow(SchemaTooNew);
   expect(() => openReadOnly(join(dir, "missing.db"))).toThrow();
+});
+
+test("schema 6 pins the file mapping available to older snapshots at upgrade", async () => {
+  const path = join(dir, "snapshot-v5.db");
+  const db = openDatabase(path, MIGRATIONS.slice(0, 5));
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const { BlobStore } = await import("../src/core/blobs.ts");
+  new SqliteStore(db).createBoard("b", { now: 1 });
+  const blobs = new BlobStore(db, join(dir, "old-blobs"));
+  const blob = blobs.put(new Uint8Array([1, 2]), "image/png");
+  blobs.attach("b", "image", blob.hash);
+  const data = Bun.gzipSync(
+    new TextEncoder().encode(JSON.stringify({ elements: [{ type: "image", fileId: "image" }], blocks: [] })),
+  );
+  db.query("INSERT INTO snapshots VALUES('b','before',1,1,?)").run(data);
+  db.close();
+  const upgraded = openDatabase(path);
+  try {
+    expect(new BlobStore(upgraded, join(dir, "old-blobs")).snapshotFile("b", "before", "image")?.hash).toBe(blob.hash);
+  } finally {
+    upgraded.close();
+  }
 });

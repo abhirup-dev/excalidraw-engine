@@ -191,8 +191,8 @@ class Live {
   }
 
   /** A canonical element (or its raw view) as the v1 wire and the raw model carry it: images inline. */
-  private inline(e: CanonicalElement | BoardElement): BoardElement {
-    return { ...(this.blobs ? attachMedia(e, this.blobs, this.id) : e) } as unknown as BoardElement;
+  private inline(e: CanonicalElement | BoardElement, snapshot?: string): BoardElement {
+    return { ...(this.blobs ? attachMedia(e, this.blobs, this.id, snapshot) : e) } as unknown as BoardElement;
   }
 
   /** A canonical element by id, as the raw view reads it. */
@@ -248,7 +248,7 @@ class Live {
     return {
       elements,
       blocks: this.canon.blocks(this.id),
-      snapshots: this.canon.snapshots(this.id).map((s) => rawSnapshot(s, inline)),
+      snapshots: this.canon.snapshots(this.id).map((s) => rawSnapshot(s, (e) => this.inline(e, s.name))),
     };
   }
 
@@ -810,7 +810,7 @@ class Live {
       if (op.op !== "snapshot.save") continue;
       const row = this.canon.snapshot(this.id, op.name);
       if (!row) continue;
-      const snap = rawSnapshot(row, (e) => this.inline(e));
+      const snap = rawSnapshot(row, (e) => this.inline(e, row.name));
       this.store.adoptSnapshot(snap);
       this.seenSnapshots.set(op.name, snap);
     }
@@ -959,7 +959,7 @@ class Live {
         for (const name of saveSnapshots) {
           const row = this.canon.snapshot(this.id, name);
           if (!row) continue;
-          const snap = rawSnapshot(row, (e) => this.inline(e));
+          const snap = rawSnapshot(row, (e) => this.inline(e, row.name));
           this.store.adoptSnapshot(snap);
           this.seenSnapshots.set(name, snap);
         }

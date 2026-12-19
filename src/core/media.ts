@@ -107,18 +107,19 @@ export function detachMedia<T extends object>(
 }
 
 /** The legacy inline entry `{id, dataURL, mimeType, created}` for a board's file, or undefined. */
-export function fileEntry(blobs: BlobStore, board: string, fileId: string): Attachment | undefined {
-  const ref: FileRef | null = blobs.file(board, fileId);
+export function fileEntry(blobs: BlobStore, board: string, fileId: string, snapshot?: string): Attachment | undefined {
+  const ref: FileRef | null =
+    snapshot === undefined ? blobs.file(board, fileId) : blobs.snapshotFile(board, snapshot, fileId);
   const bytes = ref && blobs.get(ref.hash);
   if (!ref || !bytes) return;
   return { id: fileId, dataURL: encodeDataURL(bytes, ref.mime), mimeType: ref.mime, created: ref.createdAt };
 }
 
 /** The element with `customData.agentFile` rebuilt from the blob store (unchanged when there is no such file). */
-export function attachMedia<T extends object>(element: T, blobs: BlobStore, board: string): T {
+export function attachMedia<T extends object>(element: T, blobs: BlobStore, board: string, snapshot?: string): T {
   const item = element as Media;
   if (item.type !== "image" || typeof item.fileId !== "string" || !item.fileId) return element;
-  const file = fileEntry(blobs, board, item.fileId);
+  const file = fileEntry(blobs, board, item.fileId, snapshot);
   return file ? { ...element, customData: { ...item.customData, agentFile: file } } : element;
 }
 
