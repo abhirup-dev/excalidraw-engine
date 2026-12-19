@@ -154,7 +154,7 @@ export function connectBoard(
         if (msg.type === "camera") camera(msg as unknown as Shot);
       },
       onRecovery(record) {
-        notice("Board restored. Your previous edits were saved for recovery at " + record.location);
+        notice("Earlier edits may conflict with newer work. Recovery copy saved at " + record.location);
       },
       onStatus(s) {
         if (stopped) return;
@@ -177,7 +177,7 @@ export function connectBoard(
     });
     binding.attach(session);
     session.start(initial);
-    stopRecovery=watchAbandoned({url,board,client:{id,kind:"web"},onWarning:notice,onRecovery:r=>notice("Board restored. Earlier edits saved at "+r.location)});
+    stopRecovery=watchAbandoned({url,board,client:{id,kind:"web"},onWarning:notice,onRecovery:r=>notice("Earlier edits may conflict with newer work. Recovery copy saved at "+r.location)});
     discussion();
   }
   void start().catch((error) => {

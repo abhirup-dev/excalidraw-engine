@@ -276,8 +276,14 @@ export class Outbox {
    * (so nothing stale is resent) and the edits are saved as a recovery record, before their records are removed. The
    * returned promise resolves with the record once saved. Edits queued before any sync (epoch null) are kept.
    */
+  private superseded = false;
+  requireRecovery() {
+    this.superseded = true;
+  }
+
   settle(epoch: string): Promise<Recovery> | null {
-    const stale = this.txs.length > 0 && this.queueEpoch !== null && this.queueEpoch !== epoch;
+    const stale = this.txs.length > 0 && (this.superseded || (this.queueEpoch !== null && this.queueEpoch !== epoch));
+    this.superseded = false;
     if (!stale) {
       this.setEpoch(epoch);
       return null;
