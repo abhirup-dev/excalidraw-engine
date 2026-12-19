@@ -185,3 +185,21 @@ edits (a014db0, Actions 50499442621). The 1,000-board run verified 8,579 acknowl
 during active writes, with zero missing. A real backup restore recovered the old-epoch outbox. The Mac activated
 the workflow at 08ae72c (Actions 50499318900). Nightly scheduling starts on the default branch.
 No open Phase 2 implementation blockers or new owner decisions. The independent audit belongs to the Mac orchestrator.
+
+## 2026-12-19 · Step 3 audit (eng-2xt.3.16)
+
+Two independent Codex Sol reviews examined a440d29. The regression reviewer sent three isolated reproductions
+before its final report was interrupted. The maintainability reviewer independently confirmed those failure
+modes. Compared with 03d9369, which scheduled legacy saves, the new shared write queue waits for an atomic
+commit. The direct viewer now runs one v2 session. The crash test covers acknowledged creates. It cannot
+establish that unsent browser edits survive storage failure or that a reconnected viewer shows the latest edit.
+
+- Reproduced (4.19–4.23): cloned tabs overwrite offline edits, a failed recovery can replay old edits after
+  restore, an old acknowledgement regresses the viewer, deleted or unbound labels persist in the old model,
+  and a metadata revision leaves a gap for legacy subscribers.
+- Code review (4.24–4.27): publish image replacements at a real revision, exclude concurrent writers during
+  maintenance and stale lock takeover, and isolate failures when notifying subscribers.
+- Verification (4.28): malformed geometry timed out on Mac Bun 1.4.2. Verify on pinned 1.5.0. The Mac review
+  passed 86 focused tests and two isolated recovery tests. Its full outbox suite lacked fake-indexeddb.
+- Step 4 exit depends on 4.19–4.28. Follow-ups 4.29–4.34 cover legacy errors, shared review handling,
+  package exports, mobile type checks, workflow duplication and documentation.
