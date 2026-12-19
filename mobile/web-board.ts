@@ -1,3 +1,4 @@
+import {watchAbandoned} from "../client/recover-outbox";
 import {version} from "../package.json";
 import { restoreElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -29,6 +30,7 @@ export function connectBoard(
   const storage = new IndexedDbStorage();
   let stopped = false,
     fitted = false;
+  let stopRecovery:(()=>void)|undefined;
   let session: Session | undefined, box: Outbox | undefined;
   let reviews: WebSocket | undefined,
     retry: number | undefined,
@@ -160,6 +162,7 @@ export function connectBoard(
     });
     binding.attach(session);
     session.start();
+    stopRecovery=watchAbandoned({url,board,client:{id,kind:"web"},onWarning:notice,onRecovery:r=>notice("Board restored. Earlier edits saved at "+r.location)});
     discussion();
   }
   void start().catch((error) => {
@@ -179,6 +182,7 @@ export function connectBoard(
       window.clearTimeout(timer);
       binding.stop();
       session?.stop();
+      stopRecovery?.();
       reviews?.close();
       window.clearTimeout(retry);
       cancelAnimationFrame(frame);

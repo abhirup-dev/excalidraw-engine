@@ -502,3 +502,43 @@ test("cleanup failure cannot mask the original outbox load failure", async () =>
   ).rejects.toThrow("bad load");
   expect(released).toBe(true);
 });
+
+test("an unclean reload revisits an expired slot exactly once without taking a live owner's queue", async () => {
+  const { watchAbandoned } = await import("../client/recover-outbox.ts");
+  const idb = new IDBFactory();
+  const board = "revisit";
+  const base = outboxKey(engine.url, board);
+  const row = await engine.boards.lifecycle(board, "create");
+  let now = 0;
+  const timers = { now: () => now, ttlMs: 100, setInterval: () => 0, clearInterval: () => {} };
+  const store = () => new IndexedDbStorage("abandoned", idb);
+  const abandoned = await store().claim(base, timers);
+  abandoned.add({ id: "persisted", ops: [{ op: "create", element: rect("old") }] }, row.epoch!);
+  await abandoned.flush();
+  now = 60;
+  const current = await store().claim(base, timers);
+  expect(current.list()).toHaveLength(0);
+  current.add({ id: "active", ops: [{ op: "create", element: rect("new") }] }, row.epoch!);
+  await current.flush();
+  const options = { url: engine.url, board, client: { id: "reload", kind: "web" as const }, onWarning: () => {} };
+  const stop = watchAbandoned(options, store, timers, 10);
+  const other = watchAbandoned(options, store, timers, 10);
+  try {
+    await Bun.sleep(40);
+    expect(engine.boards.revision(board)?.rev).toBe(0);
+    now = 120;
+    await until(() => engine.boards.revision(board)?.rev === 1, "automatic recovery");
+    await until(asyncCheck, "recovered");
+    function asyncCheck() {
+      return engine.boards.get(board).store.elements.has("old");
+    }
+    await Bun.sleep(80);
+    expect(engine.boards.revision(board)?.rev).toBe(1);
+    expect((await store().load(abandoned.key))?.txs).toEqual([]);
+    expect((await store().load(current.key))?.txs.map((t) => t.tx.id)).toEqual(["active"]);
+  } finally {
+    stop();
+    other();
+    await current.close();
+  }
+});
