@@ -60,6 +60,7 @@ export interface OpResult {
 
 /** Who made a transaction: `kind` is e.g. human, agent, engine or import. */
 export interface Actor {
+  readonly tailscale?: string;
   readonly kind: string;
   readonly name?: string;
 }

@@ -295,3 +295,15 @@ Viewers request the `presence` capability. The engine forwards cursor, editing a
 subscribers on the same board with that capability. It supplies the session identity and emits `left` on unsubscribe
 or disconnect. The browser limits updates to 20 per second. Camera commands from the board REST endpoint reach
 both v1 and v2 subscribers. Neither presence nor camera changes advance the board revision.
+
+### Transaction attribution and audit
+
+`GET /v2/boards/<board>/log?after=0&limit=100` returns retained transactions in ascending revision order,
+excluding `after`. The maximum page size is 1,000. Entries contain the board, revision, epoch, client, transaction
+ID, actor, timestamp and operation counts. The log omits acknowledgement payloads and uses the transaction
+retention window. Reading an unknown board returns 404 without creating it.
+
+A web editor is a human actor. CLI and agent sessions are agent actors. The display name comes from hello,
+falling back to the client kind. REST uses X-Actor-Name and X-Client-Id. For connected tailnet peers the
+engine adds `actor.tailscale` when local Tailscale whois resolves the login. Lookups are asynchronous, bounded
+and cached for one minute. A missing identity does not block editing. Attribution grants no permissions.

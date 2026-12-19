@@ -26,6 +26,7 @@ export interface Boards {
   camera?(id: string, body: Record<string, unknown>): Promise<unknown>;
   info(id: string): BoardInfo;
   list(): BoardInfo[];
+  audit?(board: string, after: number, limit: number): unknown[] | null;
   importFailures?(): { board: string; reason: string }[];
   /** Runs a change of the board model and commits it as `who`; resolves after the commit, rejects with its error. */
   write?<T>(id: string, job: (b: Board) => T | Promise<T>, who: Author): Promise<T>;
@@ -37,11 +38,11 @@ export interface Boards {
  * Who a REST request writes as: the client id from `X-Client-Id` (the CLI sends one; default "rest") and an agent
  * actor named by `X-Actor-Name` when given.
  */
-export function restAuthor(req: Request): Author {
+export function restAuthor(req: Request, tailscale?: string): Author {
   const clean = (v: string | null) => (v && /^[\x20-\x7e]{1,128}$/.test(v) ? v : undefined);
   const client = clean(req.headers.get("x-client-id")) ?? "rest";
   const name = clean(req.headers.get("x-actor-name"));
-  return { client, actor: { kind: "agent", ...(name ? { name } : {}) } };
+  return { client, actor: { kind: "agent", ...(name ? { name } : {}), ...(tailscale ? { tailscale } : {}) } };
 }
 
 /** Identity the upstream CLI checks on /health before it writes anything. */
@@ -59,7 +60,7 @@ async function body(req: Request): Promise<Record<string, unknown>> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
-export async function handle(boards: Boards, req: Request): Promise<Response> {
+export async function handle(boards: Boards, req: Request, tailscale?: string): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === "/health")
     return json({
@@ -75,7 +76,7 @@ export async function handle(boards: Boards, req: Request): Promise<Response> {
   const id = m?.[1] ? decodeURIComponent(m[1]) : "";
   if (!m?.[2] || !isLocalBoardId(id)) return fail(`Not found: ${url.pathname}`, 404);
   try {
-    return await route(boards, id, req, m[2], url.searchParams);
+    return await route(boards, id, req, m[2], url.searchParams, tailscale);
   } catch (e) {
     if (e instanceof BoardError || e instanceof RenderError) return fail(e.message, e.status);
     if (e instanceof SyntaxError) return fail(`Invalid JSON: ${e.message}`);
@@ -83,12 +84,19 @@ export async function handle(boards: Boards, req: Request): Promise<Response> {
   }
 }
 
-async function route(boards: Boards, id: string, req: Request, path: string, q: URLSearchParams): Promise<Response> {
+async function route(
+  boards: Boards,
+  id: string,
+  req: Request,
+  path: string,
+  q: URLSearchParams,
+  tailscale?: string,
+): Promise<Response> {
   if ((await boards.open?.(id)) === false && req.method !== "GET")
     return fail("Legacy board is read-only. Run excalidraw import --repair " + id, 409);
   const b = boards.board(id);
   const key = `${req.method} ${path}`;
-  const who = restAuthor(req);
+  const who = restAuthor(req, tailscale);
   const write: Write = (job) => boards.write?.(id, job, who) ?? Promise.resolve(job(b));
   if (key === "POST /api/camera" && boards.camera) return json(await boards.camera(id, await body(req)));
   if (key === "GET /health") {
