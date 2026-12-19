@@ -132,6 +132,9 @@ export const MIGRATIONS: readonly string[] = [
   // 3: field clocks. Per element, the clock and client of the last change to each field a set named, so a set with
   // a stale base can tell which fields another writer changed in the meantime (conflict flag, section 2.3).
   `ALTER TABLE elements ADD COLUMN fields TEXT NOT NULL DEFAULT '{}';`,
+  // 4: file revisions. The revision at which a board's fileId last pointed at new bytes, so a resume delta can name
+  // the files that changed since the client's revision (an id re-pointed without any element changing included).
+  `ALTER TABLE files ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

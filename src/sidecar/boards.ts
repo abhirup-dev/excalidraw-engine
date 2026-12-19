@@ -475,7 +475,7 @@ class Live {
         tx: { id: ack.tx, client: ack.client, actor: ack.actor },
         elements,
         blocks: ack.blocks ?? [],
-        files: this.filesFor(elements),
+        files: this.filesFor(elements, ack.rev - 1),
         comments: [],
       };
       const data = JSON.stringify(delta);
@@ -484,15 +484,17 @@ class Live {
     this.core.mirror?.changed(this.id);
   }
 
-  /** File infos for the image elements in `elements` (all of the board's files when omitted). */
-  private filesFor(elements?: readonly CanonicalElement[]): Record<string, FileInfo> {
+  /**
+   * File infos for the image elements in `elements` plus every file re-pointed after revision `since` (all of the
+   * board's files when `elements` is omitted).
+   */
+  private filesFor(elements?: readonly CanonicalElement[], since?: number): Record<string, FileInfo> {
     const out: Record<string, FileInfo> = {};
     const blobs = this.blobs;
     if (!blobs) return out;
-    if (!elements) {
-      for (const f of blobs.files(this.id)) out[f.fileId] = { hash: f.hash, mime: f.mime, size: f.size };
-      return out;
-    }
+    if (!elements || since !== undefined)
+      for (const f of blobs.files(this.id, since)) out[f.fileId] = { hash: f.hash, mime: f.mime, size: f.size };
+    if (!elements) return out;
     for (const e of elements) {
       const fileId = (e as { fileId?: unknown }).fileId;
       if (e.type !== "image" || typeof fileId !== "string" || out[fileId]) continue;
@@ -523,7 +525,7 @@ class Live {
           tx: null,
           elements: changed,
           blocks: this.canon.blocksSince(this.id, since.rev),
-          files: this.filesFor(changed),
+          files: this.filesFor(changed, since.rev),
           comments: [],
         };
         sub.send(JSON.stringify(delta));

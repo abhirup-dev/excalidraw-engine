@@ -48,6 +48,8 @@ export interface FileRef extends BlobInfo {
   readonly board: string;
   readonly fileId: string;
   readonly createdAt: number;
+  /** The board revision at which this fileId last pointed at new bytes (0 for rows older than file revisions). */
+  readonly rev: number;
 }
 
 export interface GcResult {
@@ -73,7 +75,16 @@ function checkHash(hash: string): string {
   return hash;
 }
 
-type FileRow = { board: string; file_id: string; hash: string; mime: string; size: number; created_at: number };
+type FileRow = {
+  board: string;
+  file_id: string;
+  hash: string;
+  mime: string;
+  size: number;
+  created_at: number;
+  rev: number;
+};
+const FILE_COLUMNS = "board, file_id, hash, mime, size, created_at, rev";
 const fileRef = (r: FileRow): FileRef => ({
   board: r.board,
   fileId: r.file_id,
@@ -81,6 +92,7 @@ const fileRef = (r: FileRow): FileRef => ({
   mime: r.mime,
   size: r.size,
   createdAt: r.created_at,
+  rev: r.rev,
 });
 
 export class BlobStore {
@@ -147,7 +159,12 @@ export class BlobStore {
     }
   }
 
-  /** Points `board`'s `fileId` at the blob (replacing an earlier hash). The board and the blob must exist. */
+  /**
+   * Points `board`'s `fileId` at the blob (replacing an earlier hash). The board and the blob must exist. A new or
+   * re-pointed row records the board's next revision: the commit it is part of (inline images are detached before
+   * the commit's ops are built), or for an upload the first commit after it, whose delta then names the file.
+   * Re-attaching the same bytes changes nothing.
+   */
   attach(board: string, fileId: string, hash: string, createdAt: number = Date.now()): FileRef {
     if (!isFileId(fileId)) throw new BlobError(`Not a file id: ${JSON.stringify(fileId).slice(0, 80)}`, 400);
     const blob = this.info(hash);
@@ -155,10 +172,13 @@ export class BlobStore {
     if (!this.hasBoard(board)) throw new BlobError(`No board ${JSON.stringify(board)}`, 404);
     this.db
       .query(
-        `INSERT INTO files (board, file_id, hash, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (board, file_id) DO UPDATE SET hash = excluded.hash, mime = excluded.mime, size = excluded.size`,
+        `INSERT INTO files (board, file_id, hash, mime, size, created_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT rev + 1 FROM boards WHERE id = ?))
+         ON CONFLICT (board, file_id) DO UPDATE SET hash = excluded.hash, mime = excluded.mime, size = excluded.size,
+           rev = excluded.rev
+         WHERE files.hash <> excluded.hash`,
       )
-      .run(board, fileId, blob.hash, blob.mime, blob.size, createdAt);
+      .run(board, fileId, blob.hash, blob.mime, blob.size, createdAt, board);
     return this.file(board, fileId) as FileRef;
   }
 
@@ -175,18 +195,20 @@ export class BlobStore {
   /** The board's file, or null. */
   file(board: string, fileId: string): FileRef | null {
     const row = this.db
-      .query("SELECT board, file_id, hash, mime, size, created_at FROM files WHERE board = ? AND file_id = ?")
+      .query(`SELECT ${FILE_COLUMNS} FROM files WHERE board = ? AND file_id = ?`)
       .get(board, fileId) as FileRow | null;
     return row && fileRef(row);
   }
 
-  /** Every file of a board. */
-  files(board: string): FileRef[] {
-    return (
-      this.db
-        .query("SELECT board, file_id, hash, mime, size, created_at FROM files WHERE board = ? ORDER BY file_id")
-        .all(board) as FileRow[]
-    ).map(fileRef);
+  /** Every file of a board; with `since`, only those whose row changed after that revision. */
+  files(board: string, since?: number): FileRef[] {
+    const rows =
+      since === undefined
+        ? this.db.query(`SELECT ${FILE_COLUMNS} FROM files WHERE board = ? ORDER BY file_id`).all(board)
+        : this.db
+            .query(`SELECT ${FILE_COLUMNS} FROM files WHERE board = ? AND rev > ? ORDER BY file_id`)
+            .all(board, since);
+    return (rows as FileRow[]).map(fileRef);
   }
 
   /** How many files rows refer to the blob. */

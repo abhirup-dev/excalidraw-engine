@@ -325,7 +325,7 @@ test("httpFiles derives the engine's file routes from the session URL", async ()
   const file = await t.download("f", { hash: "h", mime: "image/png", size: 2 });
   expect(calls).toEqual([
     "POST https://host.example:3077/b/my%20board/files",
-    "GET https://host.example:3077/b/my%20board/files/f",
+    "GET https://host.example:3077/b/my%20board/files/f?v=h",
   ]);
   expect(file?.dataURL).toBe("data:image/png;base64,AQI=");
 });

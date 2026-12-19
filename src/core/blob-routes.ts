@@ -1,5 +1,7 @@
 // HTTP routes for board files (images), mountable in front of any handler:
-//   GET  /b/<board>/files/<fileId>   the bytes, immutable-cached, ETag = hash
+//   GET  /b/<board>/files/<fileId>[?v=<hash>]   the bytes, ETag = hash. A fileId can be re-pointed at new bytes, so
+//        the bare URL must be revalidated (no-cache); with ?v= naming the current hash the URL is keyed by content
+//        and cached immutable.
 //   POST /b/<board>/files[?fileId=]  raw image body (Content-Type image/*) or JSON {dataURL[, fileId]}
 // The handler answers null for any other path.
 import { isBoardId } from "../protocol/index.ts";
@@ -9,6 +11,7 @@ import { decodeDataURL } from "./media.ts";
 const FILE = /^\/b\/([^/]+)\/files\/([^/]+)$/;
 const FILES = /^\/b\/([^/]+)\/files\/?$/;
 const IMMUTABLE = "public, max-age=31536000, immutable";
+const REVALIDATE = "no-cache";
 
 const fail = (error: string, status: number) => Response.json({ success: false, error }, { status });
 
@@ -42,7 +45,7 @@ export function blobRoutes(blobs: BlobStore): (req: Request) => Promise<Response
     const etag = `"${ref.hash}"`;
     const headers = {
       "Content-Type": ref.mime,
-      "Cache-Control": IMMUTABLE,
+      "Cache-Control": new URL(req.url).searchParams.get("v") === ref.hash ? IMMUTABLE : REVALIDATE,
       ETag: etag,
       "X-Content-Type-Options": "nosniff",
     };
