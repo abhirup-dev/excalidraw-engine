@@ -41,6 +41,7 @@ const actorKind = (kind: string) => (kind === "cli" || kind === "agent" ? "agent
 
 class Session implements V2Sub {
   readonly id = crypto.randomUUID();
+  readonly acked = new Map<string, number>();
   client: ClientInfo = { id: "", kind: "unknown" };
   actor: import("../protocol/ops.ts").Actor = { kind: "unknown" };
   caps: string[] = [];
@@ -69,6 +70,7 @@ class Session implements V2Sub {
 
   message(m: ServerMessage): void {
     this.send(JSON.stringify(m));
+    if (!this.closed && m.type === "ack") this.acked.set(m.board, Math.max(m.rev, this.acked.get(m.board) ?? 0));
   }
 
   fail(code: ErrorCode, message: string, extra: { min?: number; max?: number; board?: string } = {}): void {
