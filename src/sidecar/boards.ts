@@ -1,3 +1,4 @@
+import { Metrics } from "./metrics.ts";
 import type { Comments, DiscussionChange } from "../core/comments.ts";
 import { byIndex } from "../protocol/order.ts";
 // The v1 adapter: every board this sidecar owns, served over the v1 WebSocket and REST surface from the canonical
@@ -84,6 +85,7 @@ export interface Viewer {
 
 /** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
 export interface V2Sub {
+  readonly acked?: Map<string, number>;
   close?(code: number, reason: string): void;
   readonly id?: string;
   readonly client: ClientInfo;
@@ -109,6 +111,7 @@ type Log = (msg: string) => void;
 export interface Core {
   readonly comments?: Comments;
   readonly storeDir?: string;
+  readonly event?: (fields: Record<string, unknown>) => void;
   readonly store: Store;
   readonly blobs?: BlobStore | undefined;
   readonly mirror?: { changed(board: string): void } | undefined;
@@ -148,6 +151,7 @@ class Live {
     private readonly convert: Convert,
     private readonly log: Log,
     private readonly core: Core,
+    private readonly metrics: Metrics,
     /** The legacy file of a board the store does not have yet, until importLegacy brings it in. */
     private legacy: SavedBoard | undefined,
     private readonly decorate: Decorate = (el) => el,
@@ -295,8 +299,10 @@ class Live {
   }
 
   /** Runs `job` after every change queued before it (one at a time per board). */
+  private started = 0;
   run<T>(job: () => T | Promise<T>): Promise<T> {
     const next = this.queue.then(() => {
+      this.started = performance.now();
       if (this.canon.board(this.id)?.archived) throw new BoardError("Board archived", 404);
       return job();
     });
@@ -474,6 +480,19 @@ class Live {
    */
   private committed(ack: Ack, origin?: V2Sub): void {
     this.rev = ack.rev;
+    const duration = performance.now() - this.started;
+    this.metrics.commits++;
+    this.metrics.commitMs += duration;
+    this.core.event?.({
+      event: "commit",
+      board: this.id,
+      client: ack.client,
+      session: origin?.id ?? null,
+      tx: ack.tx,
+      rev: ack.rev,
+      duration,
+      bytes: Buffer.byteLength(JSON.stringify(ack)),
+    });
     this.undo.observe(ack);
     const elements = ack.elements;
     for (const e of elements) {
@@ -504,7 +523,13 @@ class Live {
         data = JSON.stringify(delta);
         return data;
       };
-      for (const sub of this.v2) if (sub !== origin) this.deliver(sub, encode);
+      for (const sub of this.v2)
+        if (sub !== origin)
+          this.deliver(sub, () => {
+            const wire = encode();
+            this.metrics.deltaBytes += Buffer.byteLength(wire);
+            return wire;
+          });
     }
     this.core.mirror?.changed(this.id);
   }
@@ -553,7 +578,10 @@ class Live {
           files: this.filesFor(changed, since.rev),
           comments: this.core.comments?.since(this.id, since.rev) ?? [],
         };
-        sub.send(JSON.stringify(delta));
+        const wire = JSON.stringify(delta);
+        sub.send(wire);
+        this.metrics.deltaBytes += Buffer.byteLength(wire);
+        this.metrics.resumed++;
         this.v2.add(sub);
         return;
       }
@@ -562,6 +590,7 @@ class Live {
     const parts = snapshotParts(elements);
     const blocks = this.canon.blocks(this.id);
     const files = this.filesFor();
+    this.metrics.full++;
     parts.forEach((part, i) => {
       const msg: ServerMessageV2 = {
         type: "snapshot",
@@ -575,7 +604,9 @@ class Live {
         files: i === 0 ? files : {},
         comments: i === 0 ? (this.core.comments?.read(this.id).threads ?? []) : [],
       };
-      sub.send(JSON.stringify(msg));
+      const wire = JSON.stringify(msg);
+      sub.send(wire);
+      this.metrics.snapshotBytes += Buffer.byteLength(wire);
     });
     this.v2.add(sub);
   }
@@ -665,6 +696,8 @@ class Live {
       },
       { create: true },
     );
+    if (!preview && !out.ok) this.metrics.rejected++;
+    if (!preview && out.ok && out.duplicate) this.metrics.duplicate++;
     if (!out.ok) return nack(out.code, out.message, out.rev);
     if (!preview && !out.duplicate) {
       // Published first: committed() updates the canonical map the raw model is projected from.
@@ -802,6 +835,7 @@ class Live {
       if (!row) throw new BoardError("No board", 404);
       const retry = this.canon.findTx(this.id, who.client, m.id);
       if (edit && retry) {
+        if (!preview) this.metrics.duplicate++;
         const ack = retry.ack as Partial<Ack>;
         return {
           type: "ack" as const,
@@ -813,8 +847,10 @@ class Live {
         };
       }
       if (edit) {
-        if (m.ifRev !== undefined && row.rev !== m.ifRev)
+        if (m.ifRev !== undefined && row.rev !== m.ifRev) {
+          if (!preview) this.metrics.rejected++;
           return { type: "nack" as const, code: "precondition_failed", message: "Revision changed", rev: row.rev };
+        }
         const draft = new Board();
         draft.restore(this.store.save());
         await edit(draft);
@@ -912,6 +948,27 @@ export class Registry implements Boards {
     this.core = core ?? { store: new SqliteStore(openDatabase(":memory:")) };
   }
 
+  readonly metrics = new Metrics();
+  status() {
+    return [...this.live]
+      .filter(([id]) => this.exists(id))
+      .map(([id, b]) => ({
+        ...this.info(id),
+        rev: this.revision(id)?.rev,
+        sessions: [...b.v2].map((s) => ({
+          id: s.id,
+          client: s.client.id,
+          kind: s.client.kind,
+          version: s.client.version ?? null,
+          role: "owner",
+          lastAck: s.acked?.get(id) ?? null,
+        })),
+      }));
+  }
+  prometheus() {
+    const sessions = new Set([...this.live.values()].flatMap((b) => [...b.v2]));
+    return this.metrics.text(sessions.size, this.core.storeDir);
+  }
   private readonly loadErrors = new Map<string, string>();
   audit(board: string, after: number, limit: number) {
     return this.core.store.board(board) ? this.core.store.audit(board, after, limit) : null;
@@ -984,7 +1041,7 @@ export class Registry implements Boards {
         this.loadErrors.set(id, String(error));
         throw error;
       }
-      b = new Live(id, this.convert, this.log, this.core, legacy, this.decorate);
+      b = new Live(id, this.convert, this.log, this.core, this.metrics, legacy, this.decorate);
       if (legacy && rejected.length) {
         b.importError = rejected.map((r) => r.reason).join("; ");
         b.store.load(legacy);

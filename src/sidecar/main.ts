@@ -70,6 +70,7 @@ export function startEngine(host: Host = {}) {
     blobs,
     mirror,
     storeDir: config.storeDir,
+    event: log,
   });
   // Hourly (and a minute after start): tombstones past each board's horizon and tx rows past the dedupe window.
   const gc = () => {

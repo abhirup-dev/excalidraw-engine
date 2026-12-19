@@ -5,7 +5,7 @@
 // Plain JS (with JSDoc types) so the Node/Bun CLI and the Bun sidecar share it. The mods log on their own: their
 // runtime has no fs append (src/canvas-mod/log.ts, mods/*).
 import fs from "node:fs";
-import os from "node:os";
+
 import path from "node:path";
 import { loadConfig } from "../config.ts";
 
@@ -17,7 +17,7 @@ const MAX_BYTES = 5 << 20;
 export const logDir = (env = process.env) => env.HERDR_DRAW_LOGS ?? loadConfig(env).logsDir;
 
 /**
- * @typedef {((msg: string) => void) & { debug: (msg: string) => void, file: string }} Logger
+ * @typedef {((msg: string | Record<string,unknown>) => void) & { debug: (msg: string) => void, file: string }} Logger
  */
 
 /** @type {Map<string, Logger>} */
@@ -32,23 +32,36 @@ export function logger(component) {
   const existing = loggers.get(component);
   if (existing) return existing;
   const file = path.join(logDir(), `${component}.log`);
-  const prefix = `${os.hostname().split(".")[0]} ${component}[${process.pid}]`;
+  let size = 0;
   let ready = false;
-  /** @param {string} level @param {string} msg */
+  /** @param {string} level @param {string | Record<string,unknown>} msg */
   const write = (level, msg) => {
     try {
+      const line =
+        JSON.stringify({
+          time: new Date().toISOString(),
+          level,
+          component,
+          pid: process.pid,
+          ...(typeof msg === "string" ? { message: msg } : msg),
+        }) + "\n";
+      if (component === "sidecar" && process.env.JOURNAL_STREAM) process.stderr.write(line);
       if (!ready) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        // Rotate once per process: the previous file is kept as .1.
-        if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > MAX_BYTES) fs.renameSync(file, `${file}.1`);
+        size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
         ready = true;
       }
-      fs.appendFileSync(file, `${new Date().toISOString()} ${prefix} ${level} ${msg}\n`);
+      if (size >= MAX_BYTES) {
+        fs.renameSync(file, file + ".1");
+        size = 0;
+      }
+      fs.appendFileSync(file, line);
+      size += Buffer.byteLength(line);
     } catch {
       // logging must never break the program
     }
   };
-  const log = /** @type {Logger} */ ((msg) => write("info ", msg));
+  const log = /** @type {Logger} */ ((msg) => write("info", msg));
   log.debug = (msg) => {
     if (DEBUG) write("debug", msg);
   };

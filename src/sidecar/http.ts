@@ -85,6 +85,14 @@ export function sidecarFetch(
       return reject("Not a websocket endpoint", 400);
     }
 
+    if (req.method === "GET" && boards instanceof Registry) {
+      if (pathname === "/v2/health") return handle(boards, new Request(new URL("/health", req.url).href));
+      if (pathname === "/v2/status") return Response.json({ ...BUILD, boards: boards.status() });
+      if (pathname === "/v2/metrics")
+        return new Response(boards.prometheus(), {
+          headers: { "Content-Type": "text/plain; version=0.0.4; charset=utf-8" },
+        });
+    }
     const resource = /^\/v2\/boards\/([^/]+)(\/restore)?$/.exec(pathname);
     if (pathname === "/v2/boards" && req.method === "GET")
       return Response.json({ boards: boards.list(), archived: boards.archived?.() ?? [] });
@@ -139,8 +147,19 @@ export function sidecarFetch(
       return entries ? Response.json({ board, entries }) : reject("Board not found", 404);
     }
     const api = /^\/v2\/boards\/([^/]+)\/([^/]+)$/.exec(pathname);
-    if (api?.[1] && api[2] && boards instanceof Registry) return agentApi(boards, req, api[1], api[2], tailscale);
-    const res = await handle(boards, req, tailscale);
+    const render =
+      req.method === "POST" && (api?.[2] === "screenshot" || /^\/b\/[^/]+\/api\/export\/image$/.test(pathname));
+    let res: Response;
+    try {
+      if (api?.[1] && api[2] && boards instanceof Registry)
+        return await agentApi(boards, req, api[1], api[2], tailscale);
+      res = await handle(boards, req, tailscale);
+    } finally {
+      if (render && boards instanceof Registry) {
+        boards.metrics.renders++;
+        boards.metrics.renderMs += performance.now() - t;
+      }
+    }
     // Keep the v1 wire format for one release, including errors and raw CLI pipelines.
     const legacy = /^\/b\/([^/]+)\/(?:api\/|health$)/.exec(pathname)?.[1];
     if (legacy && isLocalBoardId(legacy)) {
