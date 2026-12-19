@@ -2,7 +2,7 @@ import { restoreElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from "../client/excalidraw-binding";
 import { randomId } from "../client/id";
-import { leaseLocks, Outbox, outboxKey } from "../client/outbox";
+import { type Outbox, outboxKey } from "../client/outbox";
 import { IndexedDbStorage } from "../client/outbox-idb";
 import { MAX_PRESENCE_IDS } from "../src/protocol/v2";
 import { Session } from "../client/session";
@@ -97,9 +97,8 @@ export function connectBoard(
   }
   const off = api.onChange(publish);
   async function start() {
-    const owner = identity(sessionStorage, "agentboards:tab");
     const id = identity(localStorage, "agentboards:install");
-    box = await Outbox.claim(storage, outboxKey(url, board), leaseLocks(localStorage, owner));
+    box = await storage.claim(outboxKey(url, board));
     if (stopped) {
       await box.close();
       storage.close();
