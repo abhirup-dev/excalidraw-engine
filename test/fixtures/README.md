@@ -23,3 +23,9 @@ Do not edit the JSON files by hand: `test/fixture-board.test.ts` fails when they
 | Layers | `layer-back`, `layer-middle`, `layer-front` overlap, with indices `a8`, `a8V`, `a9`. All indices are distinct and ascend with array order. |
 | Mermaid block | `herdrDraw.blocks[0]` (`id: "flow"`, `source`, `x`, `y`, `members`). Members are `flow:anchor:flowchart:A`, `flow:anchor:flowchart:B` and `flow:part:edge-A-B`. Their labels belong to the block through `containerId`. |
 | Comment threads | `base.review.json`: an open thread on `arrow-call` + `box-client` with an edited reply that links `box-server`, and a resolved thread on `layer-middle`. `labels` names every referenced id. |
+
+Run `bun run test:conformance` to build the viewer and exercise this fixture in two isolated Chromium profiles
+and the real canvas CLI. The runner in `test/e2e/conformance.ts` accepts `CONFORMANCE_HOST` for a tailnet hostname
+and always uses a disposable daemon and data directory. It checks drawing order, text, drag geometry, delete and
+undo, then disconnects the first drawing socket while the browser and CLI change different fields on one shape.
+Both viewers must converge to the expected order and field values, and the server must agree.

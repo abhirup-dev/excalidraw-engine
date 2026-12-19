@@ -1,0 +1,200 @@
+// The section 3.2 reference sequence. Each run owns a fresh engine, board and browser profiles.
+import assert from "node:assert/strict";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Page, type WebSocketRoute } from "playwright-core";
+import { FIXTURE_BOARD, SCENE_PATH } from "../fixtures/base.ts";
+import { engineEnv, spawnEngine } from "../support/engine-process.ts";
+import { chromiumExecutable } from "../support/chromium.ts";
+
+type Shape = {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  index: string;
+  text?: string;
+  strokeColor: string;
+  version: number;
+};
+type Host = {
+  reviewEditor: {
+    getSceneElements(): Shape[];
+    getSceneElementsIncludingDeleted(): Shape[];
+    updateScene(s: object): void;
+    setViewport(s: object): void;
+    getAppState(): { zoom: { value: number }; scrollX: number; scrollY: number; offsetLeft: number; offsetTop: number };
+  };
+  agentBoardSync: { status: { state: string; pending: number } };
+};
+const scene = (p: Page) => p.evaluate(() => (globalThis as unknown as Host).reviewEditor.getSceneElements());
+async function wait(p: Page, label: string, check: (es: Shape[]) => boolean) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (check(await scene(p))) return;
+    await Bun.sleep(40);
+  }
+  throw Error(
+    label +
+      " timed out: " +
+      JSON.stringify(
+        await p.evaluate(() => {
+          const w = globalThis as unknown as Host;
+          return [
+            w.agentBoardSync.status,
+            w.reviewEditor.getSceneElements().map((e) => [e.id, e.x, e.y, e.index, e.text, e.strokeColor]),
+          ];
+        }),
+      ),
+  );
+}
+const shape = "conformance-box";
+export const reference = { id: shape, x: 1120, y: 260, strokeColor: "#e03131", backgroundColor: "#b2f2bb" };
+async function change(p: Page, id: string, fields: object) {
+  await p.evaluate(
+    ({ id, fields }) => {
+      const api = (globalThis as unknown as Host).reviewEditor;
+      const elements = api
+        .getSceneElementsIncludingDeleted()
+        .map((e) =>
+          e.id === id ? { ...e, ...fields, version: e.version + 1, versionNonce: Math.floor(Math.random() * 1e9) } : e,
+        );
+      api.updateScene({ elements, captureUpdate: "IMMEDIATELY" });
+    },
+    { id, fields },
+  );
+}
+export async function conformance(host = "127.0.0.1") {
+  const root = mkdtempSync(join(tmpdir(), "boards-conformance-"));
+  mkdirSync(join(root, "boards"));
+  copyFileSync(SCENE_PATH, join(root, "boards", FIXTURE_BOARD + ".excalidraw"));
+  const engine = await spawnEngine(root, {
+    env: { AGENT_BOARDS_LISTEN: host === "127.0.0.1" ? host : "127.0.0.1,tailscale" },
+  });
+  try {
+    const executablePath = chromiumExecutable();
+    const browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
+    try {
+      const url = "http://" + host + ":" + engine.port + "/b/" + FIXTURE_BOARD;
+      function agent(...args: string[]) {
+        const r = Bun.spawnSync([process.execPath, "cli/excalidraw.ts", "canvas", "--board", FIXTURE_BOARD, ...args], {
+          env: engineEnv(root, { CANVAS_SIDECAR_PORT: String(engine.port) }),
+        });
+        assert.equal(r.exitCode, 0, r.stderr.toString() + r.stdout.toString());
+      }
+      const a = await browser.newPage(),
+        b = await browser.newPage();
+      let disconnected = false,
+        wire: WebSocketRoute | undefined;
+      await a.routeWebSocket("**/v2", (route) => {
+        if (disconnected) {
+          void route.close();
+          return;
+        }
+        wire = route.connectToServer();
+      });
+      const errors: string[] = [];
+      for (const p of [a, b]) {
+        p.on("pageerror", (e) => errors.push(e.message));
+        await p.goto(url);
+        await p.locator('[data-live="true"]').first().waitFor({ timeout: 15000 });
+      }
+      const initial = await scene(a);
+      agent(
+        "add",
+        "--one",
+        JSON.stringify({
+          id: shape,
+          type: "rectangle",
+          x: 1000,
+          y: 200,
+          width: 160,
+          height: 80,
+          backgroundColor: "#a5d8ff",
+          fillStyle: "solid",
+        }),
+      );
+      await wait(a, "create", (es) => es.some((e) => e.id === shape));
+      await a.evaluate((id) => {
+        const api = (globalThis as unknown as Host).reviewEditor;
+        api.setViewport({
+          target: api.getSceneElements().filter((e) => e.id === id),
+          fit: "scale-down",
+          animation: false,
+        });
+      }, shape);
+      await Bun.sleep(250);
+      const pos = await a.evaluate((id) => {
+        const api = (globalThis as unknown as Host).reviewEditor;
+        const s = api.getAppState(),
+          e = api.getSceneElements().find((e) => e.id === id);
+        if (!e) throw Error(id);
+        return {
+          x: s.offsetLeft + (e.x + e.width / 2 + s.scrollX) * s.zoom.value,
+          y: s.offsetTop + (e.y + e.height / 2 + s.scrollY) * s.zoom.value,
+          z: s.zoom.value,
+        };
+      }, shape);
+      await a.mouse.move(pos.x, pos.y);
+      await a.mouse.down();
+      await a.mouse.move(pos.x + 120 * pos.z, pos.y + 60 * pos.z, { steps: 8 });
+      await a.mouse.up();
+      await wait(b, "drag", (es) => es.some((e) => e.id === shape && e.x === reference.x));
+      await change(b, "text-title", { text: "Conformance", originalText: "Conformance" });
+      await wait(a, "type", (es) => es.some((e) => e.id === "text-title" && e.text === "Conformance"));
+      await a.keyboard.press("Control+[");
+      await wait(b, "reorder", (es) => es.findIndex((e) => e.id === shape) === es.length - 2);
+      const order = initial.map((e) => e.id);
+      order.splice(order.length - 1, 0, shape);
+      await a.keyboard.press("Delete");
+      await wait(b, "delete", (es) => !es.some((e) => e.id === shape));
+      await a.keyboard.press("Control+z");
+      await wait(b, "undo", (es) => es.some((e) => e.id === shape));
+      disconnected = true;
+      assert.ok(wire);
+      await wire.close();
+      await a.waitForFunction(
+        () => (globalThis as unknown as Host).agentBoardSync.status.state === "offline",
+        undefined,
+        { timeout: 5000 },
+      );
+      await change(a, shape, { backgroundColor: reference.backgroundColor });
+      await a.waitForFunction(() => (globalThis as unknown as Host).agentBoardSync.status.pending > 0, undefined, {
+        timeout: 5000,
+      });
+      agent("update", shape, "--set", JSON.stringify({ strokeColor: reference.strokeColor }));
+      await wait(b, "agent", (es) => es.some((e) => e.id === shape && e.strokeColor === reference.strokeColor));
+      disconnected = false;
+      for (const p of [a, b]) {
+        await wait(p, "reconnect", (es) =>
+          es.some((e) => Object.entries(reference).every(([k, v]) => Reflect.get(e, k) === v)),
+        );
+        const end = await scene(p);
+        assert.deepEqual(
+          end.map((e) => e.id),
+          order,
+        );
+        assert.deepEqual(end.map((e) => e.id).sort(), [...initial.map((e) => e.id), shape].sort());
+        assert.equal(end.find((e) => e.id === "text-title")?.text, "Conformance");
+        await p.locator('[data-live="true"]').first().waitFor({ timeout: 10000 });
+      }
+      const res = await fetch(url + "/api/elements/" + shape);
+      const { element } = (await res.json()) as { element: Shape };
+      for (const [k, v] of Object.entries(reference)) assert.equal(Reflect.get(element, k), v, k);
+      assert.deepEqual(errors, []);
+      console.log(
+        "PASS",
+        url,
+        "two browsers + CLI: create, drag, text, reorder, delete, undo, offline edit, concurrent agent edit, reconnect",
+      );
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await engine.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+if (import.meta.main) await conformance(process.env.CONFORMANCE_HOST);
