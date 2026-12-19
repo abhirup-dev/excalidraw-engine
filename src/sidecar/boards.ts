@@ -459,8 +459,8 @@ class Live {
     const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
     for (const id of remove) this.paints.forget(id);
     live.sort(byIndex);
-    if (live.length || remove.length)
-      this.broadcastElements((paint) => ({ type: "patch", rev: this.rev, upsert: this.forMods(live, paint), remove }));
+    // Even a metadata-only commit advances the revision expected by v1 clients.
+    this.broadcastElements((paint) => ({ type: "patch", rev: this.rev, upsert: this.forMods(live, paint), remove }));
     if (this.v2.size) {
       const delta: ServerMessageV2 = {
         type: "delta",

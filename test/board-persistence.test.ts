@@ -177,7 +177,13 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
     expect((await request(service.url, "/b/session/api/snapshots", "POST", { name: "before restart" })).status).toBe(
       200,
     );
-    const lastRev = messages.flatMap(({ msg }) => (msg.type === "patch" ? [msg.rev] : [])).at(-1) as number;
+    const lastRev = await until(
+      () =>
+        messages
+          .flatMap(({ msg }) => (msg.type === "patch" && !msg.upsert.length && !msg.remove.length ? [msg.rev] : []))
+          .at(-1),
+      "snapshot revision",
+    );
     expect(await service.stop()).toBe(143);
     ws.close();
 
@@ -203,8 +209,8 @@ test("a restarted sidecar lists and serves a shared board before accepting new e
     );
     expect(scene.elements.map(({ id }) => id)).toEqual(["back", "route", "scope:node", "scope:node-label", "front"]);
     expect(scene.elements.find(({ id }) => id === route.id)).toMatchObject(movedFields);
-    // rev survives the restart (the snapshot after the last patch took one more).
-    expect(scene.rev).toBe(lastRev + 1);
+    // rev survives the restart (including the metadata-only snapshot patch).
+    expect(scene.rev).toBe(lastRev);
     const state = await json<{ blocks: unknown; elements: Record<string, unknown>[] }>(
       service.url,
       "/b/session/api/scene",
