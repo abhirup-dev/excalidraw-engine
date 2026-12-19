@@ -1,3 +1,4 @@
+import type { DiscussionChange } from "../core/comments.ts";
 // The web viewer, served by the engine itself: GET / lists boards, GET /b/<board> opens the live viewer for that
 // board (browsers only; API clients keep the REST routes under /b/<board>/...), and /b/<board>/socket is the
 // viewer's WebSocket. No tokens: the tailnet is the access control (owner direction 2026-12-19).
@@ -99,7 +100,7 @@ export function stripPaints(data: string): string {
 export type ViewerMessage =
   | { readonly kind: "ignore" }
   | { readonly kind: "ops"; readonly msg: Extract<ClientMessage, { type: "ops" }> }
-  | { readonly kind: "review"; readonly version: number; readonly value: string };
+  | ({ readonly kind: "review"; readonly requestId?: string } & DiscussionChange);
 
 /** Parses one message from a viewer socket for `board`. Throws on anything a viewer may not send. */
 export function parseViewerMessage(board: string, data: string): ViewerMessage {
@@ -119,6 +120,28 @@ export function parseViewerMessage(board: string, data: string): ViewerMessage {
   const msg = JSON.parse(data) as { token?: unknown; version?: unknown; value?: unknown };
   // A link-era client still sends its token first; there is nothing to check.
   if (msg && typeof msg === "object" && "token" in msg && !("value" in msg)) return { kind: "ignore" };
+  if (
+    "ops" in msg &&
+    Array.isArray(msg.ops) &&
+    msg.ops.length <= MAX_OPS &&
+    data.length <= MAX_REVIEW &&
+    typeof msg.version === "number" &&
+    Number.isSafeInteger(msg.version) &&
+    "labels" in msg &&
+    msg.labels &&
+    typeof msg.labels === "object" &&
+    "requestId" in msg &&
+    typeof msg.requestId === "string" &&
+    msg.requestId.length <= 100
+  ) {
+    return {
+      kind: "review",
+      version: msg.version,
+      ops: msg.ops,
+      labels: msg.labels as Record<string, string>,
+      requestId: msg.requestId,
+    };
+  }
   if (typeof msg.value !== "string" || msg.value.length > MAX_REVIEW || !Number.isSafeInteger(msg.version))
     throw new Error("invalid review");
   readReview(msg.value);

@@ -1,3 +1,6 @@
+import {commentDiff} from "../src/protocol/comments";
+import {readReview} from "../client/annotations/model";
+import {randomId} from "../client/id";
 import "./boot";
 import { Contents } from "./Contents";
 import React from "react";
@@ -120,7 +123,10 @@ function launch(raw: string) {
         return false;
       }
       if (socket?.readyState !== 1 || version < 0 || localStorage.getItem(pendingKey)) return false;
-      const msg = JSON.stringify({ version, value });
+      const next=readReview(value);
+      const msg = token ? JSON.stringify({version,value}) : JSON.stringify({
+        version, requestId:randomId(),ops:commentDiff(readReview(localStorage.getItem(reviewKey)),next),labels:next.labels
+      });
       localStorage.setItem(pendingKey, msg);
       socket.send(msg);
       return true;
@@ -129,14 +135,14 @@ function launch(raw: string) {
       socket = ws;
       version = -1;
     }
-    function onControl({ review }: any) {
+    function onControl({ review,accepted }: any) {
       if (!review) return;
       version = review.version;
       reviewStatus(false);
       const saved = localStorage.getItem(pendingKey);
       if (saved) {
         const pending = JSON.parse(saved);
-        if (review.value !== pending.value) {
+        if (!(accepted && pending.requestId===accepted) && review.value !== pending.value) {
           if (version === pending.version) {
             socket!.send(saved);
             return;

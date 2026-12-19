@@ -382,7 +382,7 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
     );
     time.title = when.toLocaleString();
     meta.append(
-      element("strong", "", window.submitReview ? "Reviewer" : "You"),
+      element("strong", "", m.author?.tailscale ?? m.author?.name ?? (window.submitReview ? "Reviewer" : "You")),
       time,
       button(
         "Edit comment",
