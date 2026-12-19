@@ -3,7 +3,7 @@
 // bound arrows rerouted when a shape moves, text/originalText kept in sync), minus the HTTP and the globals.
 // Pure: no IO, so it is unit-tested. `onChange` fires after every mutation.
 
-import { CREATABLE_TYPES } from "../protocol/index.ts";
+import { CREATABLE_TYPES, type DiagramBlock, isBlockId } from "../protocol/index.ts";
 import { layerOrder } from "./order.ts";
 
 /** An element as the board stores it: agent shorthand (label/start/end) or a full Excalidraw element. */
@@ -16,13 +16,7 @@ export interface Snapshot {
   readonly createdAt: string;
 }
 
-export interface DiagramBlock {
-  readonly id: string;
-  readonly source: string;
-  readonly x: number;
-  readonly y: number;
-  readonly members: readonly string[];
-}
+export type { DiagramBlock } from "../protocol/index.ts";
 
 export interface BoardState {
   readonly elements: readonly BoardElement[];
@@ -35,9 +29,7 @@ export interface BoardChange {
   redo(): void;
 }
 
-export function isBlockId(id: unknown): id is string {
-  return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id);
-}
+export { isBlockId };
 
 export function readBlocks(value: unknown): DiagramBlock[] {
   if (value === undefined) return [];

@@ -1,7 +1,7 @@
 // The storage seam for the core (docs/PLATFORM-PROPOSAL.md section 2.4). The transaction engine (tx.ts) only
 // talks to the `Store` interface, so its logic is testable with any implementation; `SqliteStore` is the real one.
 import type { Database } from "bun:sqlite";
-import { type CanonicalElement, GC_HORIZON_MS } from "../protocol/index.ts";
+import { type CanonicalElement, type DiagramBlock, GC_HORIZON_MS } from "../protocol/index.ts";
 
 export interface BoardRow {
   readonly id: string;
@@ -45,6 +45,14 @@ export interface TxRecord {
   readonly ack: unknown;
 }
 
+export interface SnapshotRow {
+  readonly name: string;
+  readonly rev: number;
+  readonly createdAt: number;
+  readonly elements: readonly CanonicalElement[];
+  readonly blocks: readonly DiagramBlock[];
+}
+
 export interface ElementMeta {
   readonly rev: number;
   readonly by: string;
@@ -75,6 +83,16 @@ export interface Store {
   setGcRev(board: string, rev: number): void;
   /** Drops tx rows older than `before`; returns how many. */
   trimTx(board: string, before: number): number;
+  /** Live diagram blocks, by id. */
+  blocks(board: string): DiagramBlock[];
+  block(board: string, id: string): DiagramBlock | null;
+  putBlock(board: string, block: DiagramBlock, rev: number): void;
+  /** Marks a block deleted; returns false when there was no live block. */
+  deleteBlock(board: string, id: string, rev: number): boolean;
+  /** Saves (or replaces) a named snapshot of the given content. */
+  putSnapshot(board: string, snapshot: SnapshotRow): void;
+  snapshot(board: string, name: string): SnapshotRow | null;
+  snapshots(board: string): SnapshotRow[];
 }
 
 interface BoardSql {
@@ -250,4 +268,90 @@ export class SqliteStore implements Store {
   trimTx(board: string, before: number): number {
     return this.db.query("DELETE FROM tx WHERE board = ? AND at < ?").run(board, before).changes;
   }
+
+  blocks(board: string): DiagramBlock[] {
+    const rows = this.db
+      .query("SELECT id, source, x, y, members FROM blocks WHERE board = ? AND deleted = 0 ORDER BY id")
+      .all(board) as BlockSql[];
+    return rows.map(blockRow);
+  }
+
+  block(board: string, id: string): DiagramBlock | null {
+    const r = this.db
+      .query("SELECT id, source, x, y, members FROM blocks WHERE board = ? AND id = ? AND deleted = 0")
+      .get(board, id) as BlockSql | null;
+    return r ? blockRow(r) : null;
+  }
+
+  putBlock(board: string, b: DiagramBlock, rev: number): void {
+    this.db
+      .query(
+        `INSERT INTO blocks (board, id, source, x, y, members, deleted, changed_rev) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+         ON CONFLICT (board, id) DO UPDATE SET source = excluded.source, x = excluded.x, y = excluded.y,
+           members = excluded.members, deleted = 0, changed_rev = excluded.changed_rev`,
+      )
+      .run(board, b.id, b.source, b.x, b.y, JSON.stringify(b.members), rev);
+  }
+
+  deleteBlock(board: string, id: string, rev: number): boolean {
+    return (
+      this.db
+        .query("UPDATE blocks SET deleted = 1, changed_rev = ? WHERE board = ? AND id = ? AND deleted = 0")
+        .run(rev, board, id).changes > 0
+    );
+  }
+
+  putSnapshot(board: string, s: SnapshotRow): void {
+    const content = Bun.gzipSync(new TextEncoder().encode(JSON.stringify({ elements: s.elements, blocks: s.blocks })));
+    this.db
+      .query(
+        `INSERT INTO snapshots (board, name, rev, created_at, content) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (board, name) DO UPDATE SET rev = excluded.rev, created_at = excluded.created_at,
+           content = excluded.content`,
+      )
+      .run(board, s.name, s.rev, s.createdAt, content);
+  }
+
+  snapshot(board: string, name: string): SnapshotRow | null {
+    const r = this.db
+      .query("SELECT name, rev, created_at, content FROM snapshots WHERE board = ? AND name = ?")
+      .get(board, name) as SnapshotSql | null;
+    return r ? snapshotRow(r) : null;
+  }
+
+  snapshots(board: string): SnapshotRow[] {
+    const rows = this.db
+      .query("SELECT name, rev, created_at, content FROM snapshots WHERE board = ? ORDER BY created_at, name")
+      .all(board) as SnapshotSql[];
+    return rows.map(snapshotRow);
+  }
+}
+
+interface BlockSql {
+  id: string;
+  source: string;
+  x: number;
+  y: number;
+  members: string;
+}
+const blockRow = (r: BlockSql): DiagramBlock => ({
+  id: r.id,
+  source: r.source,
+  x: r.x,
+  y: r.y,
+  members: JSON.parse(r.members) as string[],
+});
+
+interface SnapshotSql {
+  name: string;
+  rev: number;
+  created_at: number;
+  content: Uint8Array;
+}
+function snapshotRow(r: SnapshotSql): SnapshotRow {
+  const { elements, blocks } = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(r.content)))) as {
+    elements: CanonicalElement[];
+    blocks: DiagramBlock[];
+  };
+  return { name: r.name, rev: r.rev, createdAt: r.created_at, elements, blocks };
 }

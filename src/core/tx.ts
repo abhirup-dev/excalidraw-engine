@@ -1,7 +1,17 @@
 // The core transaction engine (docs/PLATFORM-PROPOSAL.md sections 2.2-2.3): a list of ops is applied to one
 // board atomically, gets the next revision, and leaves a tx row behind (audit trail and resend dedupe).
 // Pure logic: all state goes through the injected `Store`; time and randomness are injectable.
-import { type CanonicalElement, type Clock, clockOf, elementProblems, isBoardId, SERVER_FIELDS } from "../protocol/index.ts";
+import {
+  blockProblems,
+  type CanonicalElement,
+  type Clock,
+  clockOf,
+  type DiagramBlock,
+  elementProblems,
+  isBlockId,
+  isBoardId,
+  SERVER_FIELDS,
+} from "../protocol/index.ts";
 import { createClock, revive, tombstone, withClock } from "./clock.ts";
 import { mergeSet } from "./merge.ts";
 import type { FieldClocks, Store, StoredElement } from "./store.ts";
@@ -23,7 +33,13 @@ export type Op =
   /** Tombstones. Deleting a tombstone is a no-op. */
   | { readonly op: "delete"; readonly ids: readonly string[] }
   /** Brings tombstones back. */
-  | { readonly op: "restore"; readonly ids: readonly string[] };
+  | { readonly op: "restore"; readonly ids: readonly string[] }
+  /** Creates or replaces a diagram block (source, position, member ids); its elements change in the same tx. */
+  | { readonly op: "block.put"; readonly block: DiagramBlock }
+  /** Removes a diagram block (its elements are deleted, or detached, by other ops in the same tx). */
+  | { readonly op: "block.delete"; readonly id: string }
+  /** Saves (or replaces) a named snapshot of the board as it stands after the ops before it. */
+  | { readonly op: "snapshot.save"; readonly name: string };
 
 export interface Actor {
   readonly kind: string;
@@ -62,6 +78,8 @@ export interface Ack {
   readonly results: readonly OpResult[];
   /** The final state of every element this transaction changed. */
   readonly elements: readonly CanonicalElement[];
+  /** Blocks this transaction changed: the block, or null when it was deleted. */
+  readonly blocks?: readonly { readonly id: string; readonly block: DiagramBlock | null }[];
   /** True when this is a resend of an already committed transaction; nothing was applied again. */
   readonly duplicate?: boolean;
 }
@@ -142,6 +160,18 @@ function shapeProblem(tx: TxInput): string | null {
       case "restore":
         if (!isIds(op.ids)) return `${at} ${op.op}: ids expected a non-empty list of strings`;
         break;
+      case "block.put": {
+        const problems = blockProblems(op.block);
+        if (problems.length) return `${at} block.put: ${problems.join("; ")}`;
+        break;
+      }
+      case "block.delete":
+        if (!isBlockId(op.id)) return `${at} block.delete: id is not a block id`;
+        break;
+      case "snapshot.save":
+        if (typeof op.name !== "string" || !op.name || op.name.length > 200)
+          return `${at} snapshot.save: name expected (up to 200 characters)`;
+        break;
       default:
         return `${at}: unknown op ${JSON.stringify((op as { op?: unknown })?.op)}`;
     }
@@ -206,6 +236,7 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
 
       const rev = row.rev + 1;
       const changed = new Map<string, CanonicalElement>();
+      const blocks = new Map<string, DiagramBlock | null>();
       const results: OpResult[] = [];
       // Reads inside store.atomic see this transaction's own writes, so later ops build on earlier ones.
       const current = (id: string): StoredElement | null => store.element(board, id);
@@ -263,6 +294,36 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
             );
             break;
           }
+          case "block.put": {
+            const block: DiagramBlock = {
+              id: op.block.id,
+              source: op.block.source,
+              x: op.block.x,
+              y: op.block.y,
+              members: [...op.block.members],
+            };
+            store.putBlock(board, block, rev);
+            blocks.set(block.id, block);
+            results.push({ status: "ok", id: block.id });
+            break;
+          }
+          case "block.delete": {
+            const done = store.deleteBlock(board, op.id, rev);
+            if (done) blocks.set(op.id, null);
+            results.push({ status: done ? "ok" : "missing", id: op.id });
+            break;
+          }
+          case "snapshot.save": {
+            store.putSnapshot(board, {
+              name: op.name,
+              rev,
+              createdAt: at,
+              elements: store.elements(board).map((s) => s.element),
+              blocks: store.blocks(board),
+            });
+            results.push({ status: "ok", id: op.name });
+            break;
+          }
           case "delete":
           case "restore": {
             const deleting = op.op === "delete";
@@ -296,7 +357,16 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
         summary: { ops: summary, changed: changed.size },
         ack: { rev, results },
       });
-      return { ok: true, board, epoch: row.epoch, rev, tx: tx.id, results, elements: [...changed.values()] };
+      return {
+        ok: true,
+        board,
+        epoch: row.epoch,
+        rev,
+        tx: tx.id,
+        results,
+        elements: [...changed.values()],
+        ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),
+      };
     });
   } catch (e) {
     if (e instanceof Abort) return nack(board, txId, e.code, e.message, e.rev);
