@@ -7,7 +7,7 @@ import { isLocalBoardId, SIDECAR_PORT } from "../src/canvas/protocol.ts";
 import { logDir } from "../src/log/log.mjs";
 
 const usage = `excalidraw canvas <command> --board <name> [options]
-  open        Open this board in Agent Boards on macOS
+  open        Open this board (Agent Boards app on macOS, the browser elsewhere)
   share       Create a 7-day mobile edit link, or revoke all links with --revoke
   status      Show board and viewer counts
   list        List live and saved boards
@@ -121,7 +121,11 @@ async function main() {
     if (argv.length !== 1) throw Error("Unexpected options for " + cmd);
     const response = await fetch(url + "/health");
     if (!response.ok) throw Error(await response.text());
-    if (cmd === "open") {
+    if (cmd === "open" && process.platform !== "darwin") {
+      // No native app off macOS: open the board's web address in the default browser when one is available.
+      const opener = Bun.which("xdg-open");
+      if (opener) spawn(opener, [url], { detached: true, stdio: "ignore" }).unref();
+    } else if (cmd === "open") {
       const app = join(homedir(), "Applications/Agent Boards.app");
       const file = launchFile(homedir(), port, board);
       const r = spawnSync(
