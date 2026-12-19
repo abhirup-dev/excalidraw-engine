@@ -162,7 +162,7 @@ export class BlobStore {
   /**
    * Points `board`'s `fileId` at the blob (replacing an earlier hash). The board and the blob must exist. A new or
    * re-pointed row records the board's next revision: the commit it is part of (inline images are detached before
-   * the commit's ops are built), or for an upload the first commit after it, whose delta then names the file.
+   * the commit's ops are built), or the dedicated upload commit that publishes the file mapping.
    * Re-attaching the same bytes changes nothing.
    */
   attach(board: string, fileId: string, hash: string, createdAt: number = Date.now()): FileRef {

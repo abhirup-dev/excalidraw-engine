@@ -21,7 +21,7 @@ export interface FetchOptions {
   /** The built web viewer; without it, browsers get no viewer pages. */
   readonly viewerDir?: string;
   /** Board file routes (sidecar/blob-routes.ts); without it, /b/<board>/files is not served. */
-  readonly blobs?: (req: Request) => Promise<Response | null>;
+  readonly blobs?: (req: Request, tailscale?: string) => Promise<Response | null>;
 }
 
 function allowedOrigin(req: Request, extraOrigins: ReadonlySet<string>): boolean {
@@ -83,7 +83,7 @@ export function sidecarFetch(
     }
 
     // Board files take raw image bodies, so they go before the JSON-only rule.
-    const file = await opts.blobs?.(req);
+    const file = await opts.blobs?.(req, tailscale);
     if (file) return file;
 
     if (write && !hasJsonOrEmptyBody(req)) return reject("Content-Type must be application/json", 415);

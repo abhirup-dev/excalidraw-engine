@@ -550,6 +550,44 @@ class Live {
     this.v2.add(sub);
   }
 
+  /** Publish an upload as its own revision. Only immutable bytes may be staged before the commit. */
+  publishFile(fileId: string, bytes: Uint8Array, mime: string, who: Author) {
+    return this.run(() => {
+      const blobs = this.blobs;
+      if (!blobs) throw new Error("File storage unavailable");
+      const blob = blobs.put(bytes, mime);
+      const id = fileId || blob.hash;
+      const existing = blobs.file(this.id, id);
+      if (existing?.hash === blob.hash) return existing;
+      const { ref, ack } = this.canon.atomic(() => {
+        const row = this.canon.board(this.id);
+        if (!row) throw new Error("Board missing during file upload");
+        const at = Date.now();
+        const ref = blobs.attach(this.id, id, blob.hash, at);
+        const rev = row.rev + 1;
+        const tx = crypto.randomUUID();
+        const ack: Ack = { ok: true, board: this.id, epoch: row.epoch, rev, tx, ...who, results: [], elements: [] };
+        this.canon.setRev(this.id, rev, at);
+        this.canon.recordTx({
+          board: this.id,
+          epoch: row.epoch,
+          rev,
+          txId: tx,
+          ...who,
+          at,
+          summary: { ops: { "file.attach": 1 }, fileId: id, hash: blob.hash },
+          ack: { rev, results: [], elements: [] },
+        });
+        return { ref, ack };
+      });
+      this.afterCommit(() => this.committed(ack));
+      this.afterCommit(() =>
+        this.project([...this.prepared.values()].filter((e) => e.type === "image" && e.fileId === id).map((e) => e.id)),
+      );
+      return ref;
+    });
+  }
+
   /** One v2 transaction from `sub`, in the board's queue: committed and published (deltas to the others). */
   v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): Promise<ServerMessageV2> {
     return this.run(() => this.v2Commit(sub, m));

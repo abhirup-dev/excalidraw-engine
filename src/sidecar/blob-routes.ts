@@ -4,6 +4,8 @@
 //        and cached immutable.
 //   POST /b/<board>/files[?fileId=]  raw image body (Content-Type image/*) or JSON {dataURL[, fileId]}
 // The handler answers null for any other path.
+import { restAuthor } from "../board/http.ts";
+import type { Registry } from "./boards.ts";
 import { isBoardId } from "../protocol/index.ts";
 import { BlobError, type BlobStore, isFileId } from "../core/blobs.ts";
 import { decodeDataURL } from "../core/media.ts";
@@ -38,14 +40,20 @@ async function readCapped(req: Request, max: number): Promise<Uint8Array | undef
   return Buffer.concat(chunks);
 }
 
-export function blobRoutes(blobs: BlobStore): (req: Request) => Promise<Response | null> {
+export function blobRoutes(
+  blobs: BlobStore,
+  boards: Registry,
+): (req: Request, tailscale?: string) => Promise<Response | null> {
   const download = (req: Request, board: string, fileId: string): Response => {
     const ref = blobs.file(board, fileId);
     if (!ref) return fail(`No file ${fileId} on board ${board}`, 404);
+    const version = new URL(req.url).searchParams.get("v");
+    if (version !== null && version !== ref.hash)
+      return fail("File changed. Refresh the board for its current hash.", 412);
     const etag = `"${ref.hash}"`;
     const headers = {
       "Content-Type": ref.mime,
-      "Cache-Control": new URL(req.url).searchParams.get("v") === ref.hash ? IMMUTABLE : REVALIDATE,
+      "Cache-Control": version === ref.hash ? IMMUTABLE : REVALIDATE,
       ETag: etag,
       "X-Content-Type-Options": "nosniff",
     };
@@ -56,31 +64,36 @@ export function blobRoutes(blobs: BlobStore): (req: Request) => Promise<Response
     });
   };
 
-  const upload = async (req: Request, board: string): Promise<Response> => {
+  const upload = async (req: Request, board: string, tailscale?: string): Promise<Response> => {
     if (!blobs.hasBoard(board)) return fail(`No board ${board}`, 404);
     const { bytes, mime, fileId } = await readUpload(req, blobs.maxBytes);
     if (fileId !== undefined && !isFileId(fileId)) return fail("Not a valid fileId", 400);
-    const blob = blobs.put(bytes, mime);
-    const ref = blobs.attach(board, fileId ?? blob.hash, blob.hash);
+    const ref = await boards.get(board).publishFile(fileId ?? "", bytes, mime, restAuthor(req, tailscale));
     return Response.json({ success: true, fileId: ref.fileId, hash: ref.hash, size: ref.size, mime: ref.mime });
   };
 
-  const route = (req: Request, board: string, fileId: string | undefined): Response | Promise<Response> => {
-    if (fileId === undefined) return req.method === "POST" ? upload(req, board) : fail("Method not allowed", 405);
+  const route = (
+    req: Request,
+    board: string,
+    fileId: string | undefined,
+    tailscale?: string,
+  ): Response | Promise<Response> => {
+    if (fileId === undefined)
+      return req.method === "POST" ? upload(req, board, tailscale) : fail("Method not allowed", 405);
     if (req.method !== "GET" && req.method !== "HEAD") return fail("Method not allowed", 405);
     const id = decode(fileId);
     if (id === undefined || !isFileId(id)) return fail("Not a valid fileId", 400);
     return download(req, board, id);
   };
 
-  return async (req) => {
+  return async (req, tailscale) => {
     const { pathname } = new URL(req.url);
     const match = FILE.exec(pathname) ?? FILES.exec(pathname);
     if (!match) return null;
     const board = decode(match[1] as string);
     if (board === undefined || !isBoardId(board)) return fail("Not a valid board id", 400);
     try {
-      return await route(req, board, match[2]);
+      return await route(req, board, match[2], tailscale);
     } catch (e) {
       if (e instanceof BlobError) return fail(e.message, e.status);
       throw e;

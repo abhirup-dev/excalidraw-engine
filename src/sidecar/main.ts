@@ -222,7 +222,7 @@ export function startEngine(host: Host = {}) {
   const fetch = sidecarFetch(boards, process.env.HERDR_DRAW_ALLOWED_ORIGINS ?? "", log.debug, {
     hosts: extraHosts,
     viewerDir: config.viewerDir,
-    blobs: blobRoutes(blobs),
+    blobs: blobRoutes(blobs, boards),
   });
   let boundPort = port;
   try {
