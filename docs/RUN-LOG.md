@@ -203,3 +203,24 @@ establish that unsent browser edits survive storage failure or that a reconnecte
   passed 86 focused tests and two isolated recovery tests. Its full outbox suite lacked fake-indexeddb.
 - Step 4 exit depends on 4.19–4.28. Follow-ups 4.29–4.34 cover legacy errors, shared review handling,
   package exports, mobile type checks, workflow duplication and documentation.
+
+## Phase 3 exit — 2026-12-19
+
+At 3a6f87d all 12 board doctor checks passed after service restart, including
+one engine on port 3077 and shared identity over localhost and plain tailnet
+HTTP. The gateway and grant store are retired. An existing links.sqlite can
+still supply legacy review comments read-only. No token or auth work.
+
+The v2 CLI and HTTP API use the board commit queue with actor attribution.
+The fresh-agent skill trial (061cede) exercised dry-run at revision 0,
+a stale --if-rev rejection and recovery preserving another writer's fill.
+The Mac confirmed fixture-base at revision 69 describes in 22 lines / 1002
+bytes with unchanged JSON. Release dry run 50506800173 verified packaging,
+installation and rollback at 4f8f5da. Publication was skipped.
+
+The audit fixes include tab isolation, restore quarantine, replay-safe acks,
+label deletion, file revisions, exclusive maintenance and failed subscriber
+isolation. On disposable tailnet engines strict Chromium smoke had zero
+console or request errors and two independent browsers plus CLI converged
+through reorder, undo, offline edit, concurrent write and reconnect.
+Local CI passed all 469 tests. No new owner decisions or Phase 3 blockers.
