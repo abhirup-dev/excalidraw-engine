@@ -9,7 +9,8 @@ import { logDir } from "../src/log/log.mjs";
 const usage = `excalidraw canvas <command> --board <name> [options]
   open        Open this board (Agent Boards app on macOS, the browser elsewhere)
   share       Create a 7-day mobile edit link, or revoke all links with --revoke
-  status      Show board and viewer counts
+  status      Show board and viewer counts, engine version
+  daemon run  Run the board engine in the foreground (one per state dir; a second start exits)
   list        List live and saved boards
   help        List shared drawing commands
 Use EXCALIDRAW_BOARD or a Herdr terminal ID as the default board.`;
@@ -102,6 +103,13 @@ async function main() {
     const { run } = await import("../src/board/cli.ts");
     return run(["help", ...argv.slice(1)], { url: "" });
   }
+  if (cmd === "daemon") {
+    if (argv[1] !== "run" || argv.length !== 2) throw Error("Usage: excalidraw daemon run");
+    process.env.CANVAS_SIDECAR_PORT = String(port);
+    const { startEngine } = await import("../src/sidecar/main.ts");
+    startEngine();
+    return new Promise<number>(() => {}); // serve until signalled
+  }
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
   if (cmd === "share" && board) {
     if (port !== SIDECAR_PORT || argv.length > 2 || (argv[1] && argv[1] !== "--revoke"))
@@ -146,5 +154,5 @@ if (import.meta.main)
     process.exitCode = await main();
   } catch (error) {
     console.error((error as Error).message);
-    process.exitCode = 1;
+    process.exitCode = (error as Error).name === "LockHeld" ? 3 : 1;
   }
