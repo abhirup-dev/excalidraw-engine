@@ -15,7 +15,7 @@ import { elementPaints } from "../canvas/shape.ts";
 import { brief, logger } from "../log/log.mjs";
 import type { Remote } from "./boards.ts";
 import { Registry } from "./boards.ts";
-import { type RawElement, stableSeed, withSeeds } from "./diff.ts";
+import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
 import { type SocketData, sidecarFetch } from "./http.ts";
 import { openStore } from "../sharing/store.ts";
 import { type Tailnet, tailnet } from "./tailnet.ts";

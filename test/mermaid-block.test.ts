@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { prepareEditorScene } from "../src/board/editor-scene.ts";
 import { compileMermaidBlock } from "../src/board/mermaid-block.ts";
 import { withPaints } from "../src/board/paints.ts";
 import { prepare, render } from "../src/board/render.ts";
 import { sceneFile } from "../src/board/scene-file.ts";
 import { isCanvasElement, type LinearElement } from "../src/canvas/types.ts";
+import { paintedScene } from "./support/scene.ts";
 
 async function prepareCanvas(elements: readonly object[]) {
   return ((await prepare(elements)) as { type: string }[]).filter(isCanvasElement);
@@ -52,7 +52,7 @@ describe("Mermaid blocks", () => {
 
   test("creates native Sankey nodes and filled ribbon paints", async () => {
     const elements = await compileMermaidBlock("sankey-beta\nAPI,Cache,60\nAPI,DB,40\nDB,Disk,20", "traffic");
-    for (const scene of [await prepareEditorScene(elements), sceneFile(elements).elements]) {
+    for (const scene of [await paintedScene(elements), sceneFile(elements).elements]) {
       const paths = scene.filter((e) => "type" in e && e.type === "line");
       expect(paths).toHaveLength(3);
       for (const path of paths) expect(path).toMatchObject({ polygon: true });
@@ -86,7 +86,7 @@ describe("Mermaid charts", () => {
       expect(live.filter((e) => e.type === "text").map((e) => e.text)).toEqual(
         expect.arrayContaining(["Traffic", "API [42]", count === 1 ? "100%" : "42%"]),
       );
-      expect((await prepareEditorScene(elements)).filter((e) => "polygon" in e && e.polygon)).toHaveLength(count);
+      expect((await paintedScene(elements)).filter((e) => "polygon" in e && e.polygon)).toHaveLength(count);
     }
   });
 

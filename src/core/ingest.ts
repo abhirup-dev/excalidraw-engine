@@ -197,7 +197,7 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
 
   const zOf = (e: Raw) => validIndex(e.index) ?? validIndex(canonical.get(e.id)?.index) ?? "~";
   const ordered = [...inputs.values()].sort((a, b) => Number(zOf(a) > zOf(b)) - Number(zOf(a) < zOf(b)));
-  const outputs = (await prepare(ordered)) as readonly Record<string, unknown>[];
+  const outputs = ordered.length ? ((await prepare(ordered)) as readonly Record<string, unknown>[]) : [];
   const out = new Map(outputs.map((e) => [String(e.id), e]));
 
   // Candidates: the canonical form of everything this change rewrites.
