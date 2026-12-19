@@ -4,6 +4,14 @@ How the engine is put together today, on `abhirup/base-platform`. The target des
 [PLATFORM-PROPOSAL.md](PLATFORM-PROPOSAL.md). The v2 wire protocol is in [PROTOCOL-v2.md](PROTOCOL-v2.md), and the
 one-time move from v1 board files is in [IMPORT.md](IMPORT.md).
 
+## Public integration boundary
+
+The engine owns board behavior. A host and a board ID identify the same board with or without a viewer.
+Clients use the engine APIs directly. Phase 3 adds one public `board` CLI for agents, with AXI output at the
+CLI boundary and JSON on the wire. Legacy command names delegate to the same implementation and preserve
+script output where needed. Herdr pane selection and launch stay local to Herdr. New integrations use the public
+CLI or API and must not copy handlers or import private engine source paths.
+
 ## Modules and the boundary
 
 ```mermaid
