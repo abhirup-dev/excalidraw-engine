@@ -134,10 +134,12 @@ skip boards already imported. Usage, verification, rollback and the Mac-snapshot
 excalidraw export <board> board.excalidraw   # or with no file: the scene on stdout
 ```
 
-Reads `<store_dir>/boards.db` (and images from `<store_dir>/blobs/`) and writes a standard `.excalidraw` file
+Opens `<store_dir>/boards.db` read-only (and images from `<store_dir>/blobs/`) and writes a standard `.excalidraw` file
 (`type: "excalidraw"`, `version: 2`): live elements in layer order, images in top-level `files`, Mermaid blocks under
 `herdrDraw.blocks`. The file is written atomically (temp file, fsync, rename; mode 0600). Exits 1 when the board is
-not in the store. `excalidraw --board B export [--out F]` still exports the running engine's copy of the board.
+not in the store. It never migrates the store: one at a different schema from this CLI's is refused unchanged (only
+the engine upgrades the store, on start). `excalidraw --board B export [--out F]` still exports the running engine's
+copy of the board.
 
 ## Configuration
 

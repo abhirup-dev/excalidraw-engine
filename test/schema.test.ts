@@ -3,7 +3,16 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { instanceId, MIGRATIONS, openDatabase, SCHEMA_VERSION, SchemaTooNew, userVersion } from "../src/core/schema.ts";
+import {
+  instanceId,
+  MIGRATIONS,
+  openDatabase,
+  openReadOnly,
+  SCHEMA_VERSION,
+  SchemaTooNew,
+  SchemaTooOld,
+  userVersion,
+} from "../src/core/schema.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "schema-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -94,4 +103,27 @@ test("migration 2 adds the resume horizon to existing boards", () => {
   expect(userVersion(db)).toBe(SCHEMA_VERSION);
   expect(db.query("SELECT gc_rev FROM boards WHERE id = 'b'").get()).toEqual({ gc_rev: 0 });
   db.close();
+});
+
+test("openReadOnly reads a current store without writing; another schema is refused, never migrated", () => {
+  const path = join(dir, "readonly.db");
+  const db = openDatabase(path);
+  db.query("INSERT INTO boards (id, epoch, created_at, updated_at, gc_horizon_ms) VALUES ('b', 'e', 1, 1, 1)").run();
+  const instance = instanceId(db);
+  db.close();
+  const ro = openReadOnly(path);
+  expect(ro.query("SELECT id FROM boards").all()).toEqual([{ id: "b" }]);
+  expect(instanceId(ro)).toBe(instance);
+  expect(() => ro.query("DELETE FROM boards").run()).toThrow(/readonly/);
+  ro.close();
+
+  const old = join(dir, "readonly-old.db");
+  openDatabase(old, MIGRATIONS.slice(0, 1)).close();
+  expect(() => openReadOnly(old)).toThrow(SchemaTooOld);
+  const check = new Database(old, { readonly: true });
+  expect(userVersion(check)).toBe(1);
+  check.close();
+  expect(() => openReadOnly(old, MIGRATIONS.slice(0, 1)).close()).not.toThrow();
+  expect(() => openReadOnly(path, MIGRATIONS.slice(0, 1))).toThrow(SchemaTooNew);
+  expect(() => openReadOnly(join(dir, "missing.db"))).toThrow();
 });

@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,7 @@ import { BlobStore } from "../src/core/blobs.ts";
 import { exportBoard, NoSuchBoard, writeExport } from "../src/core/export.ts";
 import { ImportError, importScene } from "../src/core/import-file.ts";
 import { ExportMirror, type MirrorTimers } from "../src/core/mirror.ts";
-import { openDatabase } from "../src/core/schema.ts";
+import { MIGRATIONS, openDatabase, SCHEMA_VERSION, userVersion } from "../src/core/schema.ts";
 import { SqliteStore } from "../src/core/store.ts";
 import { applyTx } from "../src/core/tx.ts";
 import type { CanonicalElement } from "../src/protocol/index.ts";
@@ -262,10 +263,8 @@ test("mirror skips missing boards and invalid ids, logs errors without throwing,
   expect(mirror.writes).toBe(1);
 });
 
-test("CLI: excalidraw export <board> <file> reads the store; unknown boards exit 1", async () => {
-  const { root, store, blobs, db } = fresh();
-  importScene(store, blobs, "base", fixture, { now });
-  db.close();
+/** Runs the CLI with its store at `root`. */
+function cliIn(root: string) {
   const env = {
     PATH: process.env.PATH ?? "",
     HOME: join(root, "home"),
@@ -285,6 +284,14 @@ test("CLI: excalidraw export <board> <file> reads the store; unknown boards exit
     ]);
     return { out, err, code };
   };
+  return run;
+}
+
+test("CLI: excalidraw export <board> <file> reads the store; unknown boards exit 1", async () => {
+  const { root, store, blobs, db } = fresh();
+  importScene(store, blobs, "base", fixture, { now });
+  db.close();
+  const run = cliIn(root);
   const file = join(root, "exported/base.excalidraw");
   const r = await run("export", "base", file);
   expect(r.err).toBe("");
@@ -307,4 +314,25 @@ test("CLI: excalidraw export <board> <file> reads the store; unknown boards exit
   const bad = await run("export", "base", "a", "b");
   expect(bad.code).toBe(1);
   expect(bad.err).toContain("Usage: excalidraw export <board>");
+});
+
+test("CLI: export never migrates; a store at another schema is refused and left as it was", async () => {
+  const root = mkdtempSync(join(tmpdir(), "agent-boards-export-"));
+  roots.push(root);
+  const path = join(root, "boards.db");
+  openDatabase(path, MIGRATIONS.slice(0, SCHEMA_VERSION - 1)).close();
+  const run = cliIn(root);
+  const older = await run("export", "base");
+  expect(older.code).toBe(1);
+  expect(older.err).toContain("reading does not migrate it");
+  const after = new Database(path, { readonly: true });
+  expect(userVersion(after)).toBe(SCHEMA_VERSION - 1);
+  after.close();
+
+  const raw = new Database(path);
+  raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+  raw.close();
+  const newer = await run("export", "base");
+  expect(newer.code).toBe(1);
+  expect(newer.err).toContain("Upgrade the engine");
 });
