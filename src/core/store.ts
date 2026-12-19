@@ -81,6 +81,7 @@ export interface Store {
   elements(board: string, query?: ElementQuery): StoredElement[];
   putElement(board: string, element: CanonicalElement, meta: ElementMeta): void;
   findTx(board: string, client: string, txId: string): TxRecord | null;
+  lastHumanEdit(board: string): number | null;
   audit(board: string, after: number, limit: number): Omit<TxRecord, "ack">[];
   recordTx(record: TxRecord): void;
   /** Removes tombstones that became tombstones before `deletedBefore`; returns their ids and highest changed_rev. */
@@ -270,6 +271,12 @@ export class SqliteStore implements Store {
     };
   }
 
+  lastHumanEdit(board: string) {
+    const row = this.db
+      .query("SELECT at FROM tx WHERE board=? AND json_extract(actor,'$.kind')='human' ORDER BY rev DESC LIMIT 1")
+      .get(board) as { at: number } | null;
+    return row?.at ?? null;
+  }
   audit(board: string, after: number, limit: number) {
     const rows = this.db
       .query(

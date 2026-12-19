@@ -1,0 +1,81 @@
+import { afterAll, expect, test } from "bun:test";
+import { startEngine, rect } from "./support/v2-engine.ts";
+const engine = startEngine();
+afterAll(engine.stop);
+const root = engine.url.replace("ws:", "http:") + "/boards/";
+async function call(path: string, body?: unknown): Promise<Record<string, unknown>> {
+  const response = await fetch(
+    root + path,
+    body === undefined
+      ? {}
+      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+  );
+  return { status: response.status, ...((await response.json()) as Record<string, unknown>) };
+}
+test("HTTP and sockets share the revision, transaction replay and dry-run boundary", async () => {
+  await call("api", {});
+  const tx = { id: "one", ifRev: 0, ops: [{ op: "create", element: rect("card") }] };
+  expect(await call("api/tx", { ...tx, dryRun: true })).toMatchObject({ rev: 0, dryRun: true, touched: ["card"] });
+  expect(await call("api/status")).toMatchObject({ rev: 0, elements: 0 });
+  expect(await call("api/tx", tx)).toMatchObject({ rev: 1, touched: ["card"] });
+  expect(await call("api/tx", tx)).toMatchObject({ rev: 1, duplicate: true });
+  expect(await call("api/tx", { ...tx, id: "stale" })).toMatchObject({
+    status: 409,
+    code: "precondition_failed",
+    rev: 1,
+  });
+  expect(await call("api/changes?since=0")).toMatchObject({ rev: 1, elements: [{ id: "card" }] });
+  expect(await call("api/wait?since=1&timeout=1")).toMatchObject({ rev: 1, timedOut: true });
+  expect(await call("api/changes?since=-1")).toMatchObject({ status: 400 });
+});
+test("shorthand previews include derived labels, notify waiters only on commit and survive replay", async () => {
+  await call("draft", {});
+  const frames: string[] = [];
+  await engine.boards.v2Subscribe(
+    { client: { id: "observer", kind: "web" }, actor: { kind: "human" }, send: (s) => frames.push(s) },
+    "draft",
+  );
+  const add = {
+    id: "add",
+    element: { id: "a", type: "rectangle", x: 1, y: 2, width: 150, height: 90, label: { text: "Alpha" } },
+  };
+  const preview = await call("draft/add", { ...add, dryRun: true });
+  expect(preview.touched).toContain("a-label");
+  expect(frames).toHaveLength(1);
+  const waiting = call("draft/wait?since=0&timeout=2000");
+  expect(await call("draft/add", add)).toMatchObject({ rev: 1 });
+  expect((await waiting).rev).toBe(1);
+  expect(frames).toHaveLength(2);
+  expect(await call("draft/add", add)).toMatchObject({ duplicate: true, rev: 1 });
+  expect(await call("draft/get?id=a")).toMatchObject({ element: { id: "a" } });
+  expect(await call("draft/describe")).toMatchObject({ rev: 1, comments: [] });
+  expect(await call("draft/snapshot", { id: "save", name: "before" })).toMatchObject({ rev: 2 });
+  expect(await call("draft/update", { id: "up", target: "a", fields: { x: 10 } })).toMatchObject({ rev: 3 });
+  expect(await call("draft/arrange", { id: "move", moves: [{ id: "a", x: 30, y: 40 }] })).toMatchObject({ rev: 4 });
+  expect(await call("draft/delete", { id: "del", target: "a" })).toMatchObject({ rev: 5 });
+  expect(await call("draft/restore-snapshot", { id: "restore", name: "before", ifRev: 5 })).toMatchObject({ rev: 6 });
+  expect((await call("draft/export")).elements).toContainEqual(expect.objectContaining({ id: "a" }));
+  expect(await call("draft/clear", { id: "clear" })).toMatchObject({ status: 409 });
+  expect(await call("draft/clear", { id: "clear", ifRev: 6 })).toMatchObject({ rev: 7 });
+});
+test("coarse writes, Mermaid, images, rendering and camera", async () => {
+  await call("media", {});
+  const elements = [{ id: "a", type: "rectangle", x: 0, y: 0, width: 90, height: 60 }];
+  expect(await call("media/import", { id: "seed", elements, force: true })).toMatchObject({ rev: 1 });
+  expect(await call("media/replace", { id: "new", elements: [{ ...elements[0], id: "b" }], ifRev: 1 })).toMatchObject({
+    rev: 2,
+  });
+  expect(await call("media/block", { id: "flow", target: "flow", source: "flowchart LR\n A --> B" })).toMatchObject({
+    rev: 3,
+  });
+  expect(await call("media/screenshot", { format: "svg" })).toMatchObject({ success: true, format: "svg" });
+  expect(await call("media/camera", { action: "fit" })).toMatchObject({ status: 409 });
+  expect(
+    await call("media/image", {
+      id: "pic",
+      element: { id: "p", type: "image", x: 0, y: 0, width: 40, height: 40, fileId: "f" },
+    }),
+  ).toMatchObject({ rev: 4, touched: ["p"] });
+  expect(await call("media/tx", { id: "bad", ops: [null] })).toMatchObject({ status: 400 });
+  expect(await call("missing/status")).toMatchObject({ status: 404 });
+});
