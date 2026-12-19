@@ -320,9 +320,14 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
       continue;
     }
     const fields: Record<string, unknown> = {};
-    for (const k of new Set([...Object.keys(old), ...Object.keys(e)]))
-      if (!NOT_DIFFED.has(k) && !same(old[k], e[k])) fields[k] = e[k];
-    if (Object.keys(fields).length) ops.push({ op: "set", id: e.id, fields });
+    const unset: string[] = [];
+    for (const k of new Set([...Object.keys(old), ...Object.keys(e)])) {
+      if (NOT_DIFFED.has(k) || same(old[k], e[k])) continue;
+      if (e[k] === undefined) unset.push(k);
+      else fields[k] = e[k];
+    }
+    if (Object.keys(fields).length || unset.length)
+      ops.push({ op: "set", id: e.id, fields, ...(unset.length ? { unset } : {}) });
   }
   return { ops, prepared: ordered.length };
 }

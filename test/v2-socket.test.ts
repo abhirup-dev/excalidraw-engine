@@ -265,3 +265,22 @@ test("a board whose saved scene cannot be loaded is invalid_board, and the file 
   expect(readFileSync(join(dir, "damaged.excalidraw"), "utf8")).toBe(damaged);
   server2.close(ws);
 });
+
+test("a field removal (set with unset) travels over the socket: the ack and the others' delta lack the field", async () => {
+  const a = await session("rm-a");
+  const b = await session("rm-b");
+  await subscribe(a, "removal");
+  await subscribe(b, "removal");
+  a.send({ type: "tx", board: "removal", id: "rm-1", ops: [{ op: "create", element: { ...rect("r"), customData: { note: "x" } } }] });
+  await a.next((m) => m.type === "ack" && m.id === "rm-1", "create ack");
+  a.send({ type: "tx", board: "removal", id: "rm-2", ops: [{ op: "set", id: "r", fields: {}, unset: ["customData"] }] });
+  const ack = await a.next((m) => m.type === "ack" && m.id === "rm-2", "unset ack");
+  expect((ack.elements as CanonicalElement[])[0]).not.toHaveProperty("customData");
+  const delta = await b.next((m) => m.type === "delta" && (m.tx as { id: string } | null)?.id === "rm-2", "delta");
+  expect((delta.elements as CanonicalElement[])[0]).not.toHaveProperty("customData");
+  // A removal of a protected field is refused with a nack.
+  a.send({ type: "tx", board: "removal", id: "rm-3", ops: [{ op: "set", id: "r", fields: {}, unset: ["id"] }] });
+  expect(await a.next((m) => m.type === "nack" && m.id === "rm-3", "nack")).toMatchObject({ code: "invalid" });
+  a.ws.close();
+  b.ws.close();
+});

@@ -68,12 +68,21 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `op` | Body | Rule |
 |---|---|---|
 | `create` | `element`: a complete Excalidraw element | `exists` if the id is live. |
-| `set` | `id`, `fields`, `base? {version, nonce}`, `clock? {version, nonce}` | Field merge: `base` equal to the stored clock is the fast path (`ok`, stored clock becomes `clock`); a stale or missing `base` merges onto the current element with a server clock (`rebased`). `fields` may not name `id`, `type`, `version`, `versionNonce`, `isDeleted` or server fields. `gone` on a tombstone, `missing` if unknown. A field another writer changed since `base` is listed in `overwrote`. |
+| `set` | `id`, `fields`, `unset? [field]`, `base? {version, nonce}`, `clock? {version, nonce}` | Field merge: `base` equal to the stored clock is the fast path (`ok`, stored clock becomes `clock`); a stale or missing `base` merges onto the current element with a server clock (`rebased`). `fields` may not name `id`, `type`, `version`, `versionNonce`, `isDeleted` or server fields. `gone` on a tombstone, `missing` if unknown. A field another writer changed since `base` is listed in `overwrote`. `unset` removes fields (the removal marker, see below). |
 | `delete` | `ids` | Tombstones; deleting a tombstone is a no-op. |
 | `restore` | `ids` | Brings tombstones back. |
 | `block.put` | `block {id, source, x, y, members}` | Creates or replaces a Mermaid block; its elements change in the same transaction. |
 | `block.delete` | `id` | Removes a block. |
 | `snapshot.save` | `name` (up to 200 characters) | Saves a named snapshot of the board as it stands after the ops before it. |
+
+**Removing a field.** A `set` removes fields by listing them in `unset`.
+A removal can't travel as a value: JSON drops `undefined`, and `null` is a real value for many fields (`frameId`, `link`, `roundness`, `boundElements`).
+
+Rules:
+- `unset` may not name protected fields, or a field that `fields` also names.
+- A value of `undefined` in `fields` is refused.
+- The resulting element must still be canonical, so removing a required field (such as `width` or `link`) gets `nack invalid`.
+- A removal is a write like any other: it takes a field clock, counts for `overwrote`, and server undo puts the field back.
 
 Op statuses: `ok`, `rebased`, `noop`, `exists`, `gone`, `missing`. Later phases add `block.move`, `block.detach`,
 `comment.*` and the coarse `replace`/`clear`/`import` (which will require `ifRev` or `force`); until then they are
@@ -232,7 +241,7 @@ To wire it up, spread `binding.handlers` into the session options, then call `bi
 Local changes:
 - Every `onChange` diffs the editor against its baseline, producing one transaction per capture:
   - `create` for new elements
-  - `set` for changed fields only, with `base` set to the engine's clock
+  - `set` for changed fields only (and `unset` for removed ones), with `base` set to the engine's clock
   - `delete`
   - `restore` for undoing a delete
 - The layout of bound text never goes out alone, because editors measure fonts differently.
@@ -247,4 +256,4 @@ Remote changes, from snapshots, deltas and acks:
 - Missing image files are downloaded (`GET /b/<board>/files/<id>`).
 - Pending edits from a durable outbox show in a fresh editor before the first sync.
 
-Field removal is not sent yet: a key the editor drops is ignored. That waits on eng-2xt.3.28.
+A key the editor drops goes out as `unset`; a pending removal is laid over remote changes like a pending field.

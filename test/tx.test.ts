@@ -272,3 +272,19 @@ test("elements since a revision includes tombstones for resume", () => {
     ["b", 3],
   ]);
 });
+
+test("set with unset removes fields; removals are validated like sets", () => {
+  const s = fresh();
+  ok(applyTx(s, "b", tx([{ op: "create", element: rect("u", { link: "https://x", customData: { a: 1 } }) }]), opts));
+  const a = ok(applyTx(s, "b", tx([{ op: "set", id: "u", fields: { x: 5 }, unset: ["customData"] }]), opts));
+  expect(a.elements[0]?.x).toBe(5);
+  expect(a.elements[0]).not.toHaveProperty("customData");
+  expect(s.element("b", "u")?.element).not.toHaveProperty("customData");
+  expect(s.element("b", "u")?.fieldClocks.customData?.[2]).toBe("c1"); // the removal is a write like any other
+  // Protected fields, a field both set and unset, undefined values, and a removal that breaks the element are refused.
+  expect(no(applyTx(s, "b", tx([{ op: "set", id: "u", fields: {}, unset: ["version"] }]), opts)).code).toBe("invalid");
+  expect(no(applyTx(s, "b", tx([{ op: "set", id: "u", fields: { x: 1 }, unset: ["x"] }]), opts)).code).toBe("invalid");
+  expect(no(applyTx(s, "b", tx([{ op: "set", id: "u", fields: { x: undefined } }]), opts)).code).toBe("invalid");
+  expect(no(applyTx(s, "b", tx([{ op: "set", id: "u", fields: {}, unset: ["width"] }]), opts)).code).toBe("invalid");
+  expect(s.element("b", "u")?.element.width).toBe(a.elements[0]?.width);
+});
