@@ -162,7 +162,7 @@ export class V2Server {
       }
       case "sub":
         try {
-          await this.boards.v2Subscribe(s, m.board);
+          await this.boards.v2Subscribe(s, m.board, m.since);
         } catch (e) {
           return this.end(ws, s, "invalid_board", e instanceof Error ? e.message : String(e), { board: m.board });
         }

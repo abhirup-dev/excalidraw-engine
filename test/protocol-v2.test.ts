@@ -93,6 +93,7 @@ const validServer: ServerMessage[] = [
     comments: [],
   },
   { type: "delta", board: "b", rev: 12, from: 7, tx: null, elements: [], blocks: [], files: {}, comments: [] },
+  { type: "delta", board: "b", rev: 12, from: 12, tx: null, elements: [], blocks: [], files: {}, comments: [] },
   {
     type: "ack",
     board: "b",
@@ -199,7 +200,8 @@ describe("server messages", () => {
     ["snapshot with an invalid element", { ...snapshot, elements: [{ id: "x" }] }, /elements\[0\]/],
     ["snapshot with a bad file", { ...snapshot, files: { f: { hash: 1 } } }, /files\.f/],
     ["live delta that skips a revision", { ...delta, from: 6 }, /from = rev - 1/],
-    ["delta going backwards", { ...delta, from: 9 }, /from < rev/],
+    ["delta going backwards", { ...delta, from: 9 }, /from <= rev/],
+    ["live delta that moves no revision", { ...delta, from: 8 }, /from = rev - 1/],
     ["delta with a bad block change", { ...delta, blocks: [{ id: "flow", block: { id: "flow" } }] }, /blocks\[0\]/],
     [
       "ack with an unknown status",
