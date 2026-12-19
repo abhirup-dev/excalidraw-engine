@@ -44,6 +44,17 @@ export function decodeDataURL(dataURL: string): { bytes: Uint8Array<ArrayBuffer>
 export const encodeDataURL = (bytes: Uint8Array, mime: string): string =>
   `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
 
+/** Ids of the elements an op would store with inline image data (`customData.agentFile`). */
+export function inlineImageIds(op: { op: string; element?: unknown; id?: unknown; fields?: unknown }): string[] {
+  const carries = (v: unknown) => {
+    const custom = (v as { customData?: unknown } | null | undefined)?.customData;
+    return !!custom && typeof custom === "object" && Object.hasOwn(custom, "agentFile");
+  };
+  if (op.op === "create" && carries(op.element)) return [String((op.element as { id?: unknown }).id)];
+  if (op.op === "set" && carries(op.fields)) return [String(op.id)];
+  return [];
+}
+
 /** The element without `customData.agentFile` (customData dropped when nothing else was in it). */
 export function withoutAgentFile<T extends object>(el: T): T {
   const custom = (el as Media).customData;

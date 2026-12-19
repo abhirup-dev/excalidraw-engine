@@ -89,3 +89,30 @@ test("files carry their revision; resume and live deltas name only files changed
   expect(blobs.files("img", 2).map((f) => f.fileId)).toEqual(["f1"]);
   expect(blobs.files("img", 3)).toEqual([]);
 });
+
+test("a v2 transaction carrying inline image data is nacked and stores nothing (eng-2xt.3.18)", async () => {
+  const c = client("inline");
+  await reg.v2Subscribe(c.sub, "img");
+  const before = reg.get("img").canon.board("img")?.rev;
+  const dataURL = `data:image/png;base64,${Buffer.from(png(7)).toString("base64")}`;
+  const pic = complete({ id: "inline-pic", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f7" }, 1);
+  const agentFile = { id: "f7", mimeType: "image/png", dataURL, created: 1 };
+  const created = await reg.v2Transact(c.sub, {
+    type: "tx",
+    board: "img",
+    id: "inline-create",
+    ops: [{ op: "create", element: { ...pic, status: "saved", customData: { agentFile } } as never }],
+  });
+  expect(created).toMatchObject({ type: "nack", code: "invalid", id: "inline-create" });
+  expect((created as { message: string }).message).toContain("inline-pic");
+  const set = await reg.v2Transact(c.sub, {
+    type: "tx",
+    board: "img",
+    id: "inline-set",
+    ops: [{ op: "set", id: "pic", fields: { customData: { agentFile } } }],
+  });
+  expect(set).toMatchObject({ type: "nack", code: "invalid" });
+  expect(reg.get("img").canon.board("img")?.rev).toBe(before);
+  expect(reg.get("img").canon.element("img", "inline-pic")).toBeNull();
+  expect(blobs.file("img", "f7")).toBeNull();
+});
