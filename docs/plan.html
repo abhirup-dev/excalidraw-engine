@@ -75,7 +75,7 @@
     <span class="chip"><span class="dot done"></span>All work checked in and pushed</span>
     <span class="chip"><span class="dot done"></span>Runs on Omarchy (tests 162/162)</span>
     <span class="chip"><span class="dot done"></span>Plan filed as 180 Beads issues</span>
-    <span class="chip"><span class="dot next"></span>Next: Step 1, about a week</span>
+    <span class="chip"><span class="dot next"></span>Next: autonomous run on Omarchy, Step 1 first</span>
   </div>
   <p class="muted" style="margin-top:22px">Use ← → or the buttons below.</p>
 </section>
@@ -109,13 +109,13 @@
 <section class="slide">
   <div class="kicker">How links work</div>
   <h2>A link is just the machine's Tailscale address plus the board</h2>
-  <div class="link">https://<b>omarchy.tail5d69e.ts.net</b>:3077/b/<i>osi-lab</i></div>
+  <div class="link">http://<b>omarchy.tail5d69e.ts.net</b>:3077/b/<i>osi-lab</i></div>
   <p>Any client opens it: the first part finds the machine, the last part finds the board. Open the address without a board to see every board on that machine. Clients on the same machine just use <code>localhost:3077</code>.</p>
   <p class="muted">No Tailscale routes or extra setup: the service listens on the machine's normal Tailscale address. I tested a direct connection to Omarchy from the Mac and it works.</p>
   <table>
-    <tr><th>Challenge</th><th>My recommendation</th></tr>
-    <tr><td>Browsers treat plain <code>http://</code> on a non-localhost address as insecure: no offline app, some APIs blocked, Android refuses it by default.</td><td>The service loads the machine's own Tailscale certificate (<code>tailscale cert</code>) and serves <code>https://</code> itself. Still plain Tailscale, no routes.</td></tr>
-    <tr><td>With no token in the link, anyone on your tailnet can edit.</td><td>Your tailnet is the access control. Tailscale tells the service which device and user is connecting, so edits are still attributed.</td></tr>
+    <tr><th>Challenge</th><th>Decided (19 Dec)</th></tr>
+    <tr><td>Browsers treat plain <code>http://</code> on a non-localhost address as insecure: no offline app, some APIs blocked, Android refuses it by default.</td><td>Plain <code>http://</code> for now, to keep it simple. If a core feature breaks without HTTPS, the run adds the machine's own <code>tailscale cert</code>. Android comes later.</td></tr>
+    <tr><td>With no token in the link, anyone on your tailnet can edit.</td><td>No tokens. The tailnet is the access control; logins and roles come later. Tailscale still says which device connected, so edits are attributed.</td></tr>
   </table>
 </section>
 
@@ -124,11 +124,11 @@
   <h2>Step 1: rebuildable and always on</h2>
   <ul>
     <li>One engine version everywhere, stamped and visible in every client.</li>
-    <li>One board service, started at login (systemd on Omarchy, launchd on the Mac), restarted if it dies.</li>
+    <li>One board service, started at login by systemd on Omarchy, restarted if it dies. (launchd on the Mac later.)</li>
     <li>Links on the plain Tailscale address, as on the previous slide.</li>
     <li>Tests run on every push on Linux. A fresh clone works with the documented steps.</li>
     <li>Backup and restore, tested by moving the Mac's boards to Omarchy.</li>
-    <li>Herdr uses that service instead of starting its own copy.</li>
+    <li>A headless browser test of the web viewer over the Tailscale address.</li>
   </ul>
   <div class="done-when"><strong>Done when:</strong> a fresh clone on Omarchy runs, a reboot brings the service back on its own, and every client shows the same version.</div>
 </section>
@@ -166,7 +166,7 @@
   <div class="grid g2">
     <div class="card"><h3>Sharing and agents</h3>
       <ul style="margin:0;padding-left:18px">
-        <li>The separate sharing server folds into the board service.</li>
+        <li>The separate sharing server folds into the board service. Logins and roles: later.</li>
         <li>Every change records who made it, person or agent.</li>
         <li>Agent CLI: preview a change before applying it, wait for human edits, read comments.</li>
         <li>Agent skill rewritten and tested by an agent end to end.</li>
@@ -174,7 +174,7 @@
     <div class="card"><h3>Big boards</h3>
       <ul style="margin:0;padding-left:18px">
         <li>Test board: the 2,400-element OSI board.</li>
-        <li>Cold open on a phone: 22 s today → 4 s or less.</li>
+        <li>Cold open: 22 s today → 4 s or less (headless browser on Omarchy now, a real phone later).</li>
         <li>Reopen: 1 s or less, using a cached copy plus changes.</li>
         <li>Edit shows on another screen in 150 ms or less.</li>
       </ul></div>
@@ -198,24 +198,25 @@
 
 <section class="slide">
   <div class="kicker">Next</div>
-  <h2>What I'll do first, and what I need from you</h2>
+  <h2>Decided, and running on its own</h2>
   <div class="grid g2">
     <div class="card"><h3>First tasks (Step 1)</h3>
       <ul style="margin:0;padding-left:18px">
         <li>Tests on every push, on Linux</li>
         <li>Version stamp in every build</li>
         <li>One board service with a startup lock, run by systemd</li>
-        <li>Links on the plain Tailscale address, with its certificate</li>
+        <li>Links on the plain Tailscale address</li>
         <li>A shared test board covering every element type</li>
         <li>Backup and restore</li>
       </ul></div>
-    <div class="card"><h3>Please confirm</h3>
+    <div class="card"><h3>Decided 19 Dec</h3>
       <ul style="margin:0;padding-left:18px">
-        <li><b>HTTPS</b> from the machine's own Tailscale certificate? <span class="muted">(recommended)</span></li>
-        <li><b>Tailnet as access</b>: no tokens in links? <span class="muted">(recommended)</span></li>
-        <li><b>Client feature freeze</b> until Step 3? <span class="muted">(recommended)</span></li>
+        <li><b>HTTP</b> for now; HTTPS only if something core needs it</li>
+        <li><b>No tokens</b>: the tailnet is the access control; auth later</li>
+        <li><b>Client freeze</b> until the base is done; web viewer is the only client in the run</li>
+        <li>All other open decisions: the plan's defaults</li>
       </ul>
-      <p style="margin-top:10px">Everything else uses the defaults in the plan.</p></div>
+      <p style="margin-top:10px">An agent on Omarchy works the Beads queue alone: <code>docs/AUTONOMOUS-RUN.md</code>.</p></div>
   </div>
   <p class="muted" style="margin-top:14px">Full detail: <code>docs/PLATFORM-PROPOSAL.md</code> · Tracker: <code>bd ready</code> in excalidraw-engine</p>
 </section>

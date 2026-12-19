@@ -1,5 +1,7 @@
 # Agent Instructions
 
+> **Autonomous base-platform run:** if you are the omarchy run agent, read `docs/AUTONOMOUS-RUN.md` first. It overrides older guidance here and in `docs/PLATFORM-PROPOSAL.md`.
+
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 
 > **Architecture in one line:** Issues live in a local Dolt database

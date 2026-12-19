@@ -1,5 +1,7 @@
 # Project Instructions for AI Agents
 
+> **Autonomous base-platform run:** if you are the omarchy run agent, read `docs/AUTONOMOUS-RUN.md` first. It overrides older guidance here and in `docs/PLATFORM-PROPOSAL.md`.
+
 This file provides instructions and context for AI coding agents working on this project.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
