@@ -10,40 +10,12 @@ import {
   type SocketLike,
   type Timers,
 } from "../client/session.ts";
-import { prepareElements } from "../src/board/editor-scene.ts";
-import { complete } from "../src/core/ingest.ts";
 import type { CanonicalElement } from "../src/protocol/index.ts";
-import { Registry } from "../src/sidecar/boards.ts";
-import { type SocketData, sidecarFetch } from "../src/sidecar/http.ts";
-import { V2Server } from "../src/sidecar/v2.ts";
+import { rect, startEngine, until } from "./support/v2-engine.ts";
 
-const boards = new Registry((raw) => prepareElements(raw));
-const v2 = new V2Server(boards, { version: "test", instance: "instance-1" });
-const server = Bun.serve<SocketData>({
-  hostname: "127.0.0.1",
-  port: 0,
-  fetch: sidecarFetch(boards, "", () => {}),
-  websocket: {
-    open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
-    message: (ws, d) => (ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined),
-    close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
-  },
-});
-afterAll(() => server.stop(true));
-const url = `ws://127.0.0.1:${server.port}/v2`;
-
-const rect = (id: string, x = 0) =>
-  complete({ id, type: "rectangle", x, y: 0, width: 20, height: 20 }, 1) as unknown as CanonicalElement;
-
-async function until<T>(read: () => T | undefined | false, what: string, ms = 8000): Promise<T> {
-  const deadline = performance.now() + ms;
-  for (;;) {
-    const v = read();
-    if (v) return v;
-    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
-    await Bun.sleep(5);
-  }
-}
+const engine = startEngine();
+afterAll(engine.stop);
+const url = engine.url;
 
 /** A session against the in-process engine that records what it hears and keeps the client's element copy. */
 function client(board: string, extra: Partial<SessionOptions> = {}) {

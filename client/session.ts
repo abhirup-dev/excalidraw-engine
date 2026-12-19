@@ -15,6 +15,9 @@ import {
   type ServerMessage,
   serverMessageProblems,
 } from "../src/protocol/index.ts";
+import { Outbox, OutboxFullError, type PendingTx, type Recovery } from "./outbox.ts";
+
+export type { PendingTx, Recovery } from "./outbox.ts";
 
 export type SessionState =
   | "connecting"
@@ -57,35 +60,6 @@ export interface BoardState {
   readonly comments: readonly unknown[];
 }
 
-/** A transaction waiting for its ack, in send order. */
-export interface PendingTx {
-  readonly id: string;
-  readonly ops: readonly Op[];
-  readonly ifRev?: number;
-  readonly undoGroup?: string;
-}
-
-/** Where unacknowledged transactions live. The memory one is the default; durable stores come with the outbox. */
-export interface Outbox {
-  list(): readonly PendingTx[];
-  add(tx: PendingTx): void;
-  remove(id: string): void;
-}
-
-export class MemoryOutbox implements Outbox {
-  private readonly items: PendingTx[] = [];
-  list(): readonly PendingTx[] {
-    return this.items;
-  }
-  add(tx: PendingTx): void {
-    this.items.push(tx);
-  }
-  remove(id: string): void {
-    const i = this.items.findIndex((t) => t.id === id);
-    if (i >= 0) this.items.splice(i, 1);
-  }
-}
-
 /** The part of the WebSocket API the session uses. */
 export interface SocketLike {
   readonly readyState: number;
@@ -119,6 +93,7 @@ export interface SessionOptions {
   readonly caps?: readonly Cap[];
   /** Where the client's copy stands (from a cache): subscribe resumes from here. */
   readonly since?: { readonly epoch: string; readonly rev: number } | null;
+  /** Unacknowledged transactions; memory-only unless given one opened on durable storage (Outbox.open). */
   readonly outbox?: Outbox;
   readonly socket?: (url: string) => SocketLike;
   readonly timers?: Timers;
@@ -131,6 +106,8 @@ export interface SessionOptions {
   onAck?(ack: Ack): void;
   onNack?(nack: Nack): void;
   onStatus?(status: SessionStatus): void;
+  /** Queued edits were made against an older epoch: not replayed, saved as a recovery record. Tell the user. */
+  onRecovery?(recovery: Recovery): void;
   /** Presence, camera, history and other board messages the session does not interpret. */
   onMessage?(msg: ServerMessage): void;
 }
@@ -167,7 +144,7 @@ export class Session {
 
   constructor(opts: SessionOptions) {
     this.opts = opts;
-    this.outbox = opts.outbox ?? new MemoryOutbox();
+    this.outbox = opts.outbox ?? Outbox.memory();
     this.timers = opts.timers ?? realTimers;
     this.backoff = { ...DEFAULT_BACKOFF, ...opts.backoff };
     this.epoch = opts.since?.epoch ?? null;
@@ -212,7 +189,7 @@ export class Session {
    * an id only to resend the same transaction). Throws in read-only and incompatible states.
    */
   transact(ops: readonly Op[], opt: { id?: string; ifRev?: number; undoGroup?: string } = {}): string {
-    if (this.state === "read-only") throw new Error("This board is read-only for this session");
+    if (this.state === "read-only" && !this.outbox.full) throw new Error("This board is read-only for this session");
     if (this.state === "incompatible") throw new Error(this.detail ?? "Incompatible engine");
     const tx: PendingTx = {
       id: opt.id ?? crypto.randomUUID(),
@@ -220,7 +197,12 @@ export class Session {
       ...(opt.ifRev === undefined ? {} : { ifRev: opt.ifRev }),
       ...(opt.undoGroup === undefined ? {} : { undoGroup: opt.undoGroup }),
     };
-    this.outbox.add(tx);
+    try {
+      this.outbox.add(tx, this.epoch);
+    } catch (e) {
+      if (e instanceof OutboxFullError) this.refresh();
+      throw e;
+    }
     if (this.isSynced()) this.sendTx(tx);
     this.refresh();
     return tx.id;
@@ -311,10 +293,18 @@ export class Session {
     this.raw({ type: "sub", board: this.opts.board, ...(since ? { since } : {}) });
   }
 
-  /** The board is in step with the engine: resend the outbox in order (original ids), then report status. */
+  /**
+   * The board is in step with the engine: drop (into a recovery record) edits made against another epoch, resend
+   * the rest of the outbox in order with the original ids, then report status.
+   */
   private synced(): void {
     this.syncing = false;
     this.attempt = 0;
+    const recovered = this.epoch === null ? null : this.outbox.settle(this.epoch);
+    recovered?.then(
+      (r) => this.opts.onRecovery?.(r),
+      () => {},
+    );
     if (this.role === "view" || this.role === "comment") {
       this.setState("read-only", null);
       return;
@@ -452,6 +442,10 @@ export class Session {
       return;
     }
     if (this.role === "view" || this.role === "comment") return this.setState("read-only", null);
+    if (this.outbox.full) {
+      const { ops, bytes } = this.outbox.size;
+      return this.setState("read-only", `Outbox full: ${ops} ops (${Math.round(bytes / 1024)} KB) waiting for the engine`);
+    }
     this.setState(this.outbox.list().length ? "pending" : "live", null);
   }
 
