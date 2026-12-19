@@ -20,7 +20,7 @@ import { ExportMirror } from "../core/mirror.ts";
 import { openDatabase } from "../core/schema.ts";
 import { SqliteStore } from "../core/store.ts";
 import { brief, logger } from "../log/log.mjs";
-import { openStore } from "../sharing/store.ts";
+import { Comments } from "../core/comments.ts";
 import { BUILD } from "../version.ts";
 import type { Remote } from "./boards.ts";
 import { Registry } from "./boards.ts";
@@ -63,8 +63,10 @@ export function startEngine(host: Host = {}) {
   const blobs = new BlobStore(db, join(config.storeDir, "blobs"));
   const mirror = config.exportDir ? new ExportMirror({ store, blobs, dir: config.exportDir, log }) : undefined;
   const saver = new BoardSaver(config.boardsDir, log);
+  const comments = new Comments(store, config.linksDb);
   const boards = new Registry(convert, log, host.relay, saver, decorate, {
     store,
+    comments,
     blobs,
     mirror,
     storeDir: config.storeDir,
@@ -151,12 +153,13 @@ export function startEngine(host: Host = {}) {
   // Web viewers: one per socket on /b/<board>/socket, fed through the same registry as mods (paints stripped).
   const viewerProxies = new WeakMap<Socket, { send(data: string): void }>();
   const reviewers = new Map<string, Set<Socket>>();
-  let reviews: ReturnType<typeof openStore> | undefined;
-  const reviewStore = () => {
-    reviews ??= openStore();
-    return reviews;
-  };
-  function viewerOpen(ws: Socket, board: string) {
+  function reviewFrame(board: string) {
+    const { version, value } = comments.read(board);
+    return { version, value };
+  }
+  async function viewerOpen(ws: Socket, board: string) {
+    await boards.open(board);
+    if (ws.readyState !== 1) return;
     const proxy = {
       paints: false,
       close: (code: number, reason: string) => ws.close(code, reason),
@@ -168,7 +171,7 @@ export function startEngine(host: Host = {}) {
     const peers = reviewers.get(board) ?? new Set<Socket>();
     reviewers.set(board, peers);
     peers.add(ws);
-    ws.send(JSON.stringify({ review: reviewStore().read(board) }));
+    ws.send(JSON.stringify({ review: reviewFrame(board) }));
     if (ws.data?.reviewsOnly) return;
     boards
       .onClient(proxy, board, { type: "subscribe" })
@@ -190,11 +193,19 @@ export function startEngine(host: Host = {}) {
         .onClient(proxy, board, m.msg, authorOf(proxy, "viewer", ws.data?.tailscale))
         .catch((err: unknown) => log(`${board} viewer ops failed: ${String(err)}`));
     else if (m.kind === "review") {
-      const store = reviewStore();
-      const ok = store.write(board, m.version, m.value);
-      const reply = JSON.stringify({ review: store.read(board), conflict: !ok });
-      ws.send(reply);
-      if (ok) for (const peer of reviewers.get(board) ?? []) if (peer !== ws) peer.send(reply);
+      void boards
+        .get(board)
+        .changeComments(m, authorOf(proxy, "viewer", ws.data?.tailscale))
+        .then(({ review, conflict }) => {
+          const frame = { review: { version: review.version, value: review.value }, conflict };
+          ws.send(JSON.stringify({ ...frame, ...(!conflict && m.requestId ? { accepted: m.requestId } : {}) }));
+          if (!conflict)
+            for (const peer of reviewers.get(board) ?? []) if (peer !== ws) peer.send(JSON.stringify(frame));
+        })
+        .catch((error) => {
+          log(`${board} discussion refused: ${String(error)}`);
+          ws.close(4000, "Invalid discussion");
+        });
     }
   }
   function viewerClose(ws: Socket, board: string) {
@@ -291,7 +302,8 @@ export function startEngine(host: Host = {}) {
           log.debug(
             `ws ${socketId(ws)} open${ws.data?.viewer ? ` (viewer ${ws.data.viewer})` : ws.data?.v2 ? " (v2)" : ""}`,
           );
-          if (ws.data?.viewer) viewerOpen(ws, ws.data.viewer);
+          if (ws.data?.viewer)
+            void viewerOpen(ws, ws.data.viewer).catch(() => ws.close(4010, "Could not open discussion"));
           if (ws.data?.v2) v2.open(ws, ws.data.tailscale);
         },
         message: (ws, data) => {

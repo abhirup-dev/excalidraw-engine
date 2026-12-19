@@ -1,3 +1,4 @@
+import type { Comments, DiscussionChange } from "../core/comments.ts";
 import { byIndex } from "../protocol/order.ts";
 // The v1 adapter: every board this sidecar owns, served over the v1 WebSocket and REST surface from the canonical
 // store (src/core). Each live board keeps a raw model (the v1 board model agents and mods edit, src/board/store.ts),
@@ -106,6 +107,7 @@ type Log = (msg: string) => void;
 
 /** Where boards persist: the canonical store, optionally its blob store (images) and the export mirror. */
 export interface Core {
+  readonly comments?: Comments;
   readonly storeDir?: string;
   readonly store: Store;
   readonly blobs?: BlobStore | undefined;
@@ -154,6 +156,7 @@ class Live {
     this.blobs = core.blobs;
     this.undo = new BoardUndo(this.canon, id);
     const row = this.canon.board(id);
+    if (row) this.core.comments?.migrate(id);
     this.store = new Board(
       () => {},
       () => {},
@@ -348,6 +351,7 @@ class Live {
       return;
     }
     this.legacy = undefined;
+    this.core.comments?.migrate(this.id);
     this.store.load(this.stored());
     this.markSeen();
     this.hasScene = true;
@@ -492,7 +496,7 @@ class Live {
           elements,
           blocks: ack.blocks ?? [],
           files: this.filesFor(elements, ack.rev - 1),
-          comments: [],
+          comments: this.core.comments?.since(this.id, ack.rev - 1) ?? [],
         };
         data = JSON.stringify(delta);
         return data;
@@ -544,7 +548,7 @@ class Live {
           elements: changed,
           blocks: this.canon.blocksSince(this.id, since.rev),
           files: this.filesFor(changed, since.rev),
-          comments: [],
+          comments: this.core.comments?.since(this.id, since.rev) ?? [],
         };
         sub.send(JSON.stringify(delta));
         this.v2.add(sub);
@@ -566,11 +570,21 @@ class Live {
         elements: part,
         blocks: i === 0 ? blocks : [],
         files: i === 0 ? files : {},
-        comments: [],
+        comments: i === 0 ? (this.core.comments?.read(this.id).threads ?? []) : [],
       };
       sub.send(JSON.stringify(msg));
     });
     this.v2.add(sub);
+  }
+
+  changeComments(change: DiscussionChange, who: Author) {
+    return this.run(() => {
+      const comments = this.core.comments;
+      if (!comments) throw Error("Comments unavailable");
+      const ack = comments.commit(this.id, change, who);
+      if (ack) this.afterCommit(() => this.committed(ack));
+      return { review: comments.read(this.id), conflict: !ack };
+    });
   }
 
   /** Publish an upload as its own revision. Only immutable bytes may be staged before the commit. */

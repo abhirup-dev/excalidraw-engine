@@ -1,5 +1,4 @@
-export type Message = { id: string; text: string; created: number; edited?: number; links: string[] };
-export type Thread = { id: string; ids: string[]; messages: Message[]; resolved: boolean; created: number };
+export { readReview, type Message, type Thread, type Review } from "../../src/protocol/comments.ts";
 
 export type Point = [number, number];
 export type Shape = {
@@ -82,33 +81,4 @@ export function targets(scene: Shape[], start: Point, end: Point, zoom: number) 
     if (!drag) break;
   }
   return [...ids];
-}
-export type Review = { threads: Thread[]; labels: Record<string, string> };
-export function readReview(raw: string | null): Review {
-  if (raw === null) return { threads: [], labels: {} };
-  const data: Review = JSON.parse(raw);
-  const strings = (x: string[]) => Array.isArray(x) && x.every((v) => typeof v === "string");
-  if (
-    !data.labels ||
-    !Object.values(data.labels).every((v) => typeof v === "string") ||
-    !Array.isArray(data.threads) ||
-    !data.threads.every(
-      (t) =>
-        typeof t.id === "string" &&
-        strings(t.ids) &&
-        typeof t.resolved === "boolean" &&
-        Number.isFinite(t.created) &&
-        Array.isArray(t.messages) &&
-        t.messages.length &&
-        t.messages.every(
-          (m) =>
-            typeof m.id === "string" &&
-            typeof m.text === "string" &&
-            Number.isFinite(m.created) &&
-            strings(m.links),
-        ),
-    )
-  )
-    throw Error("Invalid comment data");
-  return data;
 }

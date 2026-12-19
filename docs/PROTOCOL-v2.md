@@ -309,3 +309,16 @@ A web editor is a human actor. CLI and agent sessions are agent actors. The disp
 falling back to the client kind. REST uses X-Actor-Name and X-Client-Id. For connected tailnet peers the
 engine adds `actor.tailscale` when local Tailscale whois resolves the login. Lookups are asynchronous, bounded
 and cached for one minute. A missing identity does not block editing. Attribution grants no permissions.
+
+### Discussions
+
+Snapshots include current threads and their ordered messages in `comments`. Deltas include each
+changed thread or a deletion marker `{id, deleted:true}`. Thread targets are element IDs. Messages
+carry their original server-assigned actor even after another editor changes the text.
+
+The web comment panel sends `{version, requestId, ops, labels}` on the board discussion socket.
+`comment.put` supplies one thread with its messages, `comment.resolve` sets its resolved flag,
+and `comment.delete` removes the thread. The engine compares the discussion version, commits
+the changes in the board queue and advances the board revision once. A stale version returns
+the current discussion with `conflict:true`. Older clients can still submit a serialized review.
+On first board load, the engine reads any legacy review from the old database without modifying it.

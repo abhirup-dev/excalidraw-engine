@@ -136,6 +136,10 @@ export const MIGRATIONS: readonly string[] = [
   // 4: file revisions. The revision at which a board's fileId last pointed at new bytes, so a resume delta can name
   // the files that changed since the client's revision (an id re-pointed without any element changing included).
   `ALTER TABLE files ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE boards ADD COLUMN discussion_version INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE boards ADD COLUMN discussion_labels TEXT NOT NULL DEFAULT '{}';
+   ALTER TABLE messages ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE threads ADD COLUMN position INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
