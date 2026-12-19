@@ -1,0 +1,209 @@
+// The storage seam for the core (docs/PLATFORM-PROPOSAL.md section 2.4). The transaction engine (tx.ts) only
+// talks to the `Store` interface, so its logic is testable with any implementation; `SqliteStore` is the real one.
+import type { Database } from "bun:sqlite";
+import { type CanonicalElement, GC_HORIZON_MS } from "../protocol/index.ts";
+
+export interface BoardRow {
+  readonly id: string;
+  /** Random id of this board history; changes on restore or reset. */
+  readonly epoch: string;
+  /** +1 per committed transaction, never reused within an epoch. */
+  readonly rev: number;
+  readonly title: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly archived: boolean;
+  readonly gcHorizonMs: number;
+}
+
+/** An element plus the server metadata kept beside it (never inside it). */
+export interface StoredElement {
+  readonly element: CanonicalElement;
+  readonly changedRev: number;
+  readonly changedBy: string;
+  /** When it became a tombstone, or null while live. */
+  readonly deletedAt: number | null;
+}
+
+export interface TxRecord {
+  readonly board: string;
+  readonly rev: number;
+  readonly epoch: string;
+  readonly client: string;
+  readonly txId: string;
+  readonly actor: unknown;
+  readonly at: number;
+  readonly summary: unknown;
+  readonly ack: unknown;
+}
+
+export interface ElementQuery {
+  /** Only elements with changedRev greater than this. */
+  readonly since?: number;
+  readonly includeDeleted?: boolean;
+}
+
+export interface Store {
+  /** Runs `fn` so that either all of its writes persist or none do (a throw rolls everything back). */
+  atomic<T>(fn: () => T): T;
+  board(id: string): BoardRow | null;
+  createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow;
+  setRev(board: string, rev: number, now: number): void;
+  element(board: string, id: string): StoredElement | null;
+  elements(board: string, query?: ElementQuery): StoredElement[];
+  putElement(board: string, element: CanonicalElement, meta: { rev: number; by: string; now: number }): void;
+  findTx(board: string, client: string, txId: string): TxRecord | null;
+  recordTx(record: TxRecord): void;
+}
+
+interface BoardSql {
+  id: string;
+  epoch: string;
+  rev: number;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  archived: number;
+  gc_horizon_ms: number;
+}
+interface ElementSql {
+  json: string;
+  changed_rev: number;
+  changed_by: string;
+  deleted_at: number | null;
+}
+interface TxSql {
+  board: string;
+  rev: number;
+  epoch: string;
+  client: string;
+  tx_id: string;
+  actor: string;
+  at: number;
+  summary: string;
+  ack: string;
+}
+
+const boardRow = (r: BoardSql): BoardRow => ({
+  id: r.id,
+  epoch: r.epoch,
+  rev: r.rev,
+  title: r.title,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+  archived: r.archived !== 0,
+  gcHorizonMs: r.gc_horizon_ms,
+});
+const storedElement = (r: ElementSql): StoredElement => ({
+  element: JSON.parse(r.json) as CanonicalElement,
+  changedRev: r.changed_rev,
+  changedBy: r.changed_by,
+  deletedAt: r.deleted_at,
+});
+
+/** The store over a database opened with `openDatabase` (schema.ts). */
+export class SqliteStore implements Store {
+  constructor(readonly db: Database) {}
+
+  atomic<T>(fn: () => T): T {
+    // A nested call joins the outer transaction (bun:sqlite uses a savepoint), so callers can compose.
+    return this.db.transaction(fn).immediate();
+  }
+
+  board(id: string): BoardRow | null {
+    const r = this.db.query("SELECT * FROM boards WHERE id = ?").get(id) as BoardSql | null;
+    return r ? boardRow(r) : null;
+  }
+
+  createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow {
+    this.db
+      .query(
+        "INSERT INTO boards (id, epoch, rev, title, created_at, updated_at, gc_horizon_ms) VALUES (?, ?, 0, ?, ?, ?, ?)",
+      )
+      .run(id, init.epoch ?? crypto.randomUUID(), init.title ?? "", init.now, init.now, init.gcHorizonMs ?? GC_HORIZON_MS);
+    return this.board(id) as BoardRow;
+  }
+
+  setRev(board: string, rev: number, now: number): void {
+    this.db.query("UPDATE boards SET rev = ?, updated_at = ? WHERE id = ?").run(rev, now, board);
+  }
+
+  element(board: string, id: string): StoredElement | null {
+    const r = this.db
+      .query("SELECT json, changed_rev, changed_by, deleted_at FROM elements WHERE board = ? AND id = ?")
+      .get(board, id) as ElementSql | null;
+    return r ? storedElement(r) : null;
+  }
+
+  elements(board: string, query: ElementQuery = {}): StoredElement[] {
+    const rows = this.db
+      .query(
+        `SELECT json, changed_rev, changed_by, deleted_at FROM elements
+         WHERE board = ? AND changed_rev > ? ${query.includeDeleted ? "" : "AND deleted = 0"}
+         ORDER BY ord IS NULL, ord, id`,
+      )
+      .all(board, query.since ?? -1) as ElementSql[];
+    return rows.map(storedElement);
+  }
+
+  putElement(board: string, element: CanonicalElement, meta: { rev: number; by: string; now: number }): void {
+    const deleted = element.isDeleted ? 1 : 0;
+    this.db
+      .query(
+        `INSERT INTO elements (board, id, json, version, nonce, ord, deleted, deleted_at, changed_rev, changed_by)
+         VALUES ($board, $id, $json, $version, $nonce, $ord, $deleted, CASE WHEN $deleted = 1 THEN $now END, $rev, $by)
+         ON CONFLICT (board, id) DO UPDATE SET
+           json = excluded.json, version = excluded.version, nonce = excluded.nonce, ord = excluded.ord,
+           deleted_at = CASE WHEN excluded.deleted = 0 THEN NULL WHEN elements.deleted = 1 THEN elements.deleted_at ELSE $now END,
+           deleted = excluded.deleted, changed_rev = excluded.changed_rev, changed_by = excluded.changed_by`,
+      )
+      .run({
+        board,
+        id: element.id,
+        json: JSON.stringify(element),
+        version: element.version,
+        nonce: element.versionNonce,
+        ord: element.index,
+        deleted,
+        now: meta.now,
+        rev: meta.rev,
+        by: meta.by,
+      });
+  }
+
+  findTx(board: string, client: string, txId: string): TxRecord | null {
+    const r = this.db
+      .query("SELECT * FROM tx WHERE board = ? AND client = ? AND tx_id = ?")
+      .get(board, client, txId) as TxSql | null;
+    if (!r) return null;
+    return {
+      board: r.board,
+      rev: r.rev,
+      epoch: r.epoch,
+      client: r.client,
+      txId: r.tx_id,
+      actor: JSON.parse(r.actor),
+      at: r.at,
+      summary: JSON.parse(r.summary),
+      ack: JSON.parse(r.ack),
+    };
+  }
+
+  recordTx(t: TxRecord): void {
+    this.db
+      .query(
+        "INSERT INTO tx (board, rev, epoch, client, tx_id, actor, at, summary, ack) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        t.board,
+        t.rev,
+        t.epoch,
+        t.client,
+        t.txId,
+        JSON.stringify(t.actor ?? {}),
+        t.at,
+        JSON.stringify(t.summary ?? {}),
+        JSON.stringify(t.ack ?? {}),
+      );
+  }
+}
