@@ -41,6 +41,17 @@ and version; a lock left by a dead engine is taken over):
 excalidraw daemon run        # CANVAS_SIDECAR_PORT, HERDR_DRAW_BOARDS pick the port and state dir
 ```
 
+Supervised (the normal way; the CLI never spawns the engine itself):
+
+```sh
+excalidraw daemon install    # writes ~/.config/systemd/user/agent-boards.service (macOS: a launchd agent)
+excalidraw daemon start      # systemctl --user enable --now agent-boards
+excalidraw daemon status     # also: stop, restart; logs: journalctl --user -u agent-boards
+```
+
+The unit runs the Bun that ran `install` (absolute path) on this checkout, with `Restart=on-failure`. Re-run
+`daemon install` after moving the checkout or changing Bun.
+
 Smoke test:
 
 ```sh
@@ -54,7 +65,6 @@ State lives in `~/.local/state/herdr-draw/boards/*.excalidraw` and `~/.local/sta
 
 ## Known gaps (tracked)
 
-- The sidecar is spawned on demand by whichever client starts first; nothing supervises it (Phase 0).
 - `canvas open` only knows the macOS app; `canvas share` prints a hard-coded tailnet origin unless
   `AGENT_BOARDS_ORIGIN` is set, and doesn't start the gateway (`bun src/sharing/gateway.ts`).
 - Herdr consumes this package as a vendored tarball; the Mac app bundles `client/` at build time.
