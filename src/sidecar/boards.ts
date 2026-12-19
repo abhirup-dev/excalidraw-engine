@@ -7,7 +7,7 @@
 // whole-scene conversion and no scene diff; a patch is exactly what the transaction changed.
 
 import type { BoardInfo, Boards } from "../board/http.ts";
-import { withPaints } from "../board/paints.ts";
+import { PaintCache } from "../board/paint-cache.ts";
 import { cameraShot } from "../board/shot.ts";
 import { Board, type BoardChange, BoardError as CameraError } from "../board/store.ts";
 import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoard } from "../canvas/protocol.ts";
@@ -34,6 +34,8 @@ export interface Remote {
 /** A mod socket (or a relay's); it receives board frames as JSON text. */
 export interface Viewer {
   send(data: string): void;
+  /** False for clients that draw with their own renderer (web viewers): they get no `paints`. Default true. */
+  readonly paints?: boolean;
 }
 
 /** The SDK step for a subset of raw elements: complete elements (generated labels included), any order. */
@@ -121,24 +123,42 @@ class Live {
     for (const v of this.viewers) v.send(data);
   }
 
-  /** Canonical elements as a mod draws them: drawable types only, with paints (arrow strokes cut at labels). */
-  private forMods(elements: readonly CanonicalElement[]): CanvasElement[] {
+  /** Herdr paints, computed on demand and cached per element clock. */
+  readonly paints = new PaintCache();
+
+  /** Canonical elements as a mod draws them: drawable types only; with paints (arrow strokes cut at labels) if asked. */
+  private forMods(elements: readonly CanonicalElement[], paint: boolean): CanvasElement[] {
     const drawn = elements.filter(isCanvasElement) as unknown as CanvasElement[];
-    const labels = new Map<string, CanvasElement>();
-    for (const e of this.prepared.values())
-      if (e.type === "text" && typeof e.containerId === "string") labels.set(e.containerId, e as unknown as CanvasElement);
     return drawn.map((e) => {
-      const label = (e.type === "arrow" || e.type === "line") && labels.get(e.id);
-      const [painted] = withPaints(label ? [e, label] : [e]);
-      return this.decorate(painted as CanvasElement);
+      if (!paint) return this.decorate(e);
+      const labelId =
+        (e.type === "arrow" || e.type === "line") &&
+        (e as { boundElements?: { id: string; type: string }[] | null }).boundElements?.find((b) => b.type === "text")?.id;
+      const label = labelId ? (this.prepared.get(labelId) as unknown as CanvasElement | undefined) : undefined;
+      return this.decorate(this.paints.paint(e, label));
     });
+  }
+
+  /** Sends an element-carrying message, painting only if some subscriber wants paints. */
+  private broadcastElements(make: (paint: boolean) => ServerMessage): void {
+    const frames = new Map<boolean, string>();
+    for (const v of this.viewers) {
+      const paint = v.paints !== false;
+      let data = frames.get(paint);
+      if (data === undefined) {
+        data = frame(this.id, make(paint));
+        frames.set(paint, data);
+      }
+      v.send(data);
+    }
   }
 
   /** What a newly subscribed mod needs: status, the whole scene, the history buttons. */
   hello(v: Viewer): void {
     const send = (m: ServerMessage) => v.send(frame(this.id, m));
     send({ type: "status", upstream: "connected" });
-    send({ type: "scene", rev: this.rev, elements: this.forMods([...this.prepared.values()].sort(byIndex)) });
+    const elements = this.forMods([...this.prepared.values()].sort(byIndex), v.paints !== false);
+    send({ type: "scene", rev: this.rev, elements });
     send({ type: "history", canUndo: this.writer.canUndo, canRedo: this.writer.canRedo });
   }
 
@@ -206,7 +226,9 @@ class Live {
         if (!elements.length) continue;
         const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
         const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
-        this.broadcast({ type: "patch", rev: this.rev, upsert: this.forMods(live.sort(byIndex)), remove });
+        for (const id of remove) this.paints.forget(id);
+        live.sort(byIndex);
+        this.broadcastElements((paint) => ({ type: "patch", rev: this.rev, upsert: this.forMods(live, paint), remove }));
         const ms = (performance.now() - t0).toFixed(1);
         this.log(
           `${this.id} rev ${this.rev}: ${live.length} up, ${remove.length} removed, ${prepared} prepared (${ms} ms)`,
