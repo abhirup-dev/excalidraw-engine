@@ -24,6 +24,7 @@
     "check": "tsc --noEmit && bun test",
     "lint": "biome lint",
     "ci": "bun install --frozen-lockfile && biome lint && bun run check",
+    "test:chaos": "bun test/chaos.ts",
     "test:conformance": "cd mobile && bun run build && cd .. && bun test/e2e/conformance.ts",
     "e2e:smoke": "bun test/e2e/smoke.ts"
   },
