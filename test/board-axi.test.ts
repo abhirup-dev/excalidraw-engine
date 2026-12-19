@@ -187,3 +187,17 @@ test("a stale epoch cannot clear a recovered board at the same revision or read 
   expect((await call("get", "safe")).code).toBe(0);
   expect((await call("clear", "--if-rev", "1", "--if-epoch", current.epoch)).code).toBe(0);
 });
+
+test("board canvas cannot bypass explicit creation via a legacy read or write", async () => {
+  for (const args of [["status"], ["add", '{"id":"oops","type":"rectangle","x":1,"y":2}']]) {
+    for (const cli of ["board", "excalidraw"]) {
+      const result = await run(
+        [...(cli === "board" ? [] : ["board"]), "canvas", ...args, "--board", "mistyped"],
+        "",
+        cli,
+      );
+      expect(result.code).toBe(2);
+      expect(engine.boards.exists("mistyped")).toBe(false);
+    }
+  }
+});
