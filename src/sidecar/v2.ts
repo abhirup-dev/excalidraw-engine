@@ -63,7 +63,7 @@ class Session implements V2Sub {
 
   send(data: string): void {
     if (this.closed) return;
-    if (this.ws.send(data) === 0) this.fail("backpressure", "The client is not reading fast enough");
+    if (this.ws.send(data) === 0) this.close(CLOSE.backpressure, "backpressure");
   }
 
   message(m: ServerMessage): void {
@@ -75,6 +75,11 @@ class Session implements V2Sub {
     this.message({ type: "error", code, message, ...extra });
     this.closed = true;
     this.ws.close(CLOSE[code], code);
+  }
+
+  close(code: number, reason: string): void {
+    this.stop();
+    this.ws.close(code, reason);
   }
 
   stop(): void {

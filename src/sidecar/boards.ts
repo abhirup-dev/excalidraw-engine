@@ -73,6 +73,7 @@ export interface Remote {
 
 /** A mod socket (or a relay's); it receives board frames as JSON text. */
 export interface Viewer {
+  close?(code: number, reason: string): void;
   send(data: string): void;
   /** Who its edits are committed as (default: an anonymous mod). */
   readonly author?: Author;
@@ -82,6 +83,7 @@ export interface Viewer {
 
 /** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
 export interface V2Sub {
+  close?(code: number, reason: string): void;
   readonly id?: string;
   readonly client: ClientInfo;
   readonly actor: { readonly kind: string; readonly name?: string };
@@ -364,7 +366,7 @@ class Live {
 
   broadcast(m: ServerMessage): void {
     const data = frame(this.id, m);
-    for (const v of this.viewers) v.send(data);
+    for (const v of this.viewers) this.deliver(v, () => data);
   }
 
   /** Herdr paints, computed on demand and cached per element clock. */
@@ -385,18 +387,34 @@ class Live {
     });
   }
 
+  /** A missed revision requires a fresh subscription. A failed socket must not
+   * prevent the other sockets or the export mirror from receiving this commit. */
+  private deliver(peer: Viewer | V2Sub, frame: () => string): void {
+    try {
+      peer.send(frame());
+    } catch (error) {
+      this.log(`${this.id} warning: delivery failed at revision ${this.rev}: ${String(error)}`);
+      try {
+        peer.close?.(4010, "Resubscribe after missed revision");
+      } catch (closeError) {
+        this.log(`${this.id} warning: disconnect failed: ${String(closeError)}`);
+      }
+    }
+  }
+
   /** Sends an element-carrying message, painting only if some subscriber wants paints. */
   private broadcastElements(make: (paint: boolean) => ServerMessage): void {
     const frames = new Map<boolean, string>();
-    for (const v of this.viewers) {
-      const paint = v.paints !== false;
-      let data = frames.get(paint);
-      if (data === undefined) {
-        data = frame(this.id, make(paint));
-        frames.set(paint, data);
-      }
-      v.send(data);
-    }
+    for (const v of this.viewers)
+      this.deliver(v, () => {
+        const paint = v.paints !== false;
+        let data = frames.get(paint);
+        if (data === undefined) {
+          data = frame(this.id, make(paint));
+          frames.set(paint, data);
+        }
+        return data;
+      });
   }
 
   /** What a newly subscribed mod needs: status, the whole scene, the history buttons. */
@@ -462,19 +480,24 @@ class Live {
     // Even a metadata-only commit advances the revision expected by v1 clients.
     this.broadcastElements((paint) => ({ type: "patch", rev: this.rev, upsert: this.forMods(live, paint), remove }));
     if (this.v2.size) {
-      const delta: ServerMessageV2 = {
-        type: "delta",
-        board: this.id,
-        rev: ack.rev,
-        from: ack.rev - 1,
-        tx: { id: ack.tx, client: ack.client, actor: ack.actor },
-        elements,
-        blocks: ack.blocks ?? [],
-        files: this.filesFor(elements, ack.rev - 1),
-        comments: [],
+      let data: string | undefined;
+      const encode = () => {
+        if (data !== undefined) return data;
+        const delta: ServerMessageV2 = {
+          type: "delta",
+          board: this.id,
+          rev: ack.rev,
+          from: ack.rev - 1,
+          tx: { id: ack.tx, client: ack.client, actor: ack.actor },
+          elements,
+          blocks: ack.blocks ?? [],
+          files: this.filesFor(elements, ack.rev - 1),
+          comments: [],
+        };
+        data = JSON.stringify(delta);
+        return data;
       };
-      const data = JSON.stringify(delta);
-      for (const sub of this.v2) if (sub !== origin) sub.send(data);
+      for (const sub of this.v2) if (sub !== origin) this.deliver(sub, encode);
     }
     this.core.mirror?.changed(this.id);
   }

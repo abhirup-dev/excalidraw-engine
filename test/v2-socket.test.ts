@@ -304,3 +304,24 @@ test("presence goes only to opted-in peers and leaves no revision or stale curso
     for (const c of [a, b, quiet]) c.ws.close();
   }
 });
+
+test("a dropped socket send closes once without recursively sending errors", async () => {
+  const server = new V2Server(boards, { version: "test", instance: "test" });
+  const codes: number[] = [];
+  let calls = 0;
+  const ws = {
+    send: () => {
+      calls++;
+      return 0;
+    },
+    close: (code?: number) => codes.push(code ?? 0),
+  };
+  server.open(ws);
+  try {
+    await server.message(ws, JSON.stringify({ type: "hello", protocol: 2, client: { id: "slow", kind: "web" } }));
+    expect(codes).toEqual([4429]);
+    expect(calls).toBe(1);
+  } finally {
+    server.close(ws);
+  }
+});
