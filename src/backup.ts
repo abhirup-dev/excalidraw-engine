@@ -2,7 +2,10 @@
 // persist), every file in the legacy boards dir (scenes with their snapshots, blocks and inline images) and the
 // links/comments database, as one .tar.gz with a manifest of sizes and hashes.
 // Restore verifies the archive, refuses while an engine holds the state, and moves the current state aside
-// (<dir>.pre-restore-<time>) instead of deleting it.
+// (<dir>.pre-restore-<time>) instead of deleting it. A restored store starts a new history on every board (a fresh
+// epoch, no tx rows: clients resync from a full snapshot). A backup without a store (version 1) restored over a store
+// moves that store aside too and imports the restored boards dir into a fresh one, since the store would otherwise
+// win over the restored files.
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
@@ -20,6 +23,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Config } from "./config.ts";
+import { openDatabase } from "./core/schema.ts";
+import { SqliteStore } from "./core/store.ts";
+import type { ImportReport } from "./legacy-import.ts";
 import { lockPath } from "./sidecar/lock.ts";
 import { BUILD } from "./version.ts";
 
@@ -161,10 +167,27 @@ export interface RestoreResult {
   readonly manifest: Manifest;
   /** Where the previous state was moved, if there was any. */
   readonly previous: { readonly boardsDir?: string; readonly linksDb?: string; readonly storeDir?: string };
+  /** Boards given a new epoch in the restored store. */
+  readonly rotated: readonly string[];
+  /** A backup without a store restored over one: the import of the restored boards dir into a fresh store. */
+  readonly imported?: ImportReport;
+}
+
+/** Every board in the store at `storeDir` starts a new history (see Store.rotateEpoch). */
+function rotateEpochs(storeDir: string): string[] {
+  const db = openDatabase(join(storeDir, "boards.db"));
+  try {
+    const store = new SqliteStore(db);
+    const ids = store.boardList().map((b) => b.id);
+    for (const id of ids) store.rotateEpoch(id);
+    return ids;
+  } finally {
+    db.close();
+  }
 }
 
 /** Replaces the state at `paths` with the archive's. The engine must be stopped. */
-export function restore(file: string, paths: Paths, now = new Date()): RestoreResult {
+export async function restore(file: string, paths: Paths, now = new Date()): Promise<RestoreResult> {
   const pid = engineHolds(paths.boardsDir);
   if (pid)
     throw new Error(`The board engine (pid ${pid}) is using ${paths.boardsDir}. Stop it first: excalidraw daemon stop`);
@@ -186,15 +209,25 @@ export function restore(file: string, paths: Paths, now = new Date()): RestoreRe
       mkdirSync(dirname(paths.linksDb), { recursive: true, mode: 0o700 });
       cpSync(join(dir, "links.sqlite"), paths.linksDb);
     }
-    if (manifest.store && paths.storeDir) {
+    let rotated: string[] = [];
+    let imported: ImportReport | undefined;
+    if (paths.storeDir && (manifest.store || existsSync(paths.storeDir))) {
       if (existsSync(paths.storeDir)) {
         previous.storeDir = `${paths.storeDir}.pre-restore-${stamp}`;
         renameSync(paths.storeDir, previous.storeDir);
       }
       mkdirSync(dirname(paths.storeDir), { recursive: true });
-      cpSync(join(dir, "store"), paths.storeDir, { recursive: true });
+      if (manifest.store) {
+        cpSync(join(dir, "store"), paths.storeDir, { recursive: true });
+        if (existsSync(join(paths.storeDir, "boards.db"))) rotated = rotateEpochs(paths.storeDir);
+      } else {
+        const { runImport } = await import("./legacy-import.ts");
+        const args = { from: paths.boardsDir, store: paths.storeDir, replace: false, dryRun: false, json: false };
+        imported = await runImport(args, { storeDir: paths.storeDir, boardsDir: paths.boardsDir });
+        if (!imported.ok) throw new Error(`Restored the boards, but importing them into the store failed (see report)`);
+      }
     }
-    return { manifest, previous };
+    return { manifest, previous, rotated, ...(imported ? { imported } : {}) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

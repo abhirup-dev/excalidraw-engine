@@ -85,6 +85,11 @@ export interface Store {
   setGcRev(board: string, rev: number): void;
   /** Drops tx rows older than `before`; returns how many. */
   trimTx(board: string, before: number): number;
+  /**
+   * Starts a new history for the board (a restore): a fresh epoch, so revisions a client knows no longer resume and it
+   * takes a full snapshot, and no tx rows, so a resend cannot match the old history. Returns the new epoch.
+   */
+  rotateEpoch(board: string): string;
   /** Live diagram blocks, by id. */
   blocks(board: string): DiagramBlock[];
   block(board: string, id: string): DiagramBlock | null;
@@ -284,6 +289,15 @@ export class SqliteStore implements Store {
 
   trimTx(board: string, before: number): number {
     return this.db.query("DELETE FROM tx WHERE board = ? AND at < ?").run(board, before).changes;
+  }
+
+  rotateEpoch(board: string): string {
+    const epoch = crypto.randomUUID();
+    this.atomic(() => {
+      this.db.query("UPDATE boards SET epoch = ? WHERE id = ?").run(epoch, board);
+      this.db.query("DELETE FROM tx WHERE board = ?").run(board);
+    });
+    return epoch;
   }
 
   blocksSince(board: string, since: number): { id: string; block: DiagramBlock | null }[] {

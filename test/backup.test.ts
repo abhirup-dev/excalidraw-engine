@@ -46,7 +46,7 @@ function summary(paths: { boardsDir: string; linksDb: string }) {
   return { boards, review };
 }
 
-test("backup and restore round-trip boards, images, blocks, snapshots and comments", () => {
+test("backup and restore round-trip boards, images, blocks, snapshots and comments", async () => {
   const source = seed(join(scratch, "source"));
   const file = join(scratch, "out", "state.tar.gz");
   const manifest = backup(file, source);
@@ -57,7 +57,7 @@ test("backup and restore round-trip boards, images, blocks, snapshots and commen
   expect(manifest.linksDb).not.toBeNull();
 
   const target = { boardsDir: join(scratch, "target", "boards"), linksDb: join(scratch, "target", "links.sqlite") };
-  const result = restore(file, target);
+  const result = await restore(file, target);
   expect(result.previous).toEqual({});
   for (const name of [`${FIXTURE_BOARD}.excalidraw`, "with-snapshot.excalidraw"])
     expect(readFileSync(join(target.boardsDir, name))).toEqual(readFileSync(join(source.boardsDir, name)));
@@ -72,7 +72,7 @@ test("backup and restore round-trip boards, images, blocks, snapshots and commen
   expect(Object.keys(scene.files ?? {}).length).toBeGreaterThan(0);
 });
 
-test("restore keeps the previous state aside and refuses while an engine holds the state", () => {
+test("restore keeps the previous state aside and refuses while an engine holds the state", async () => {
   const source = seed(join(scratch, "source2"));
   const file = join(scratch, "state2.tar.gz");
   backup(file, source);
@@ -80,16 +80,16 @@ test("restore keeps the previous state aside and refuses while an engine holds t
   writeFileSync(join(target.boardsDir, "local-only.excalidraw"), "{}");
   // A live engine (our own pid) owns the target.
   writeFileSync(lockPath(target.boardsDir), JSON.stringify({ pid: process.pid }));
-  expect(() => restore(file, target)).toThrow(/Stop it first/);
+  await expect(restore(file, target)).rejects.toThrow(/Stop it first/);
   rmSync(lockPath(target.boardsDir));
-  const r = restore(file, target, new Date("2026-12-19T10:00:00Z"));
+  const r = await restore(file, target, new Date("2026-12-19T10:00:00Z"));
   expect(r.previous.boardsDir).toBe(`${target.boardsDir}.pre-restore-2026-12-19T10-00-00-000Z`);
   expect(existsSync(join(r.previous.boardsDir as string, "local-only.excalidraw"))).toBe(true);
   expect(existsSync(join(target.boardsDir, "local-only.excalidraw"))).toBe(false);
   expect(existsSync(r.previous.linksDb as string)).toBe(true);
 });
 
-test("a corrupt or foreign archive is rejected before anything is touched", () => {
+test("a corrupt or foreign archive is rejected before anything is touched", async () => {
   const source = seed(join(scratch, "source3"));
   const file = join(scratch, "state3.tar.gz");
   backup(file, source);
@@ -99,7 +99,7 @@ test("a corrupt or foreign archive is rejected before anything is touched", () =
   Bun.spawnSync(["tar", "-czf", bad, "-C", dir, "."]);
   rmSync(dir, { recursive: true, force: true });
   const target = { boardsDir: join(scratch, "target3", "boards"), linksDb: join(scratch, "target3", "l.sqlite") };
-  expect(() => restore(bad, target)).toThrow(/hash mismatch/);
+  await expect(restore(bad, target)).rejects.toThrow(/hash mismatch/);
   expect(existsSync(target.boardsDir)).toBe(false);
 });
 
@@ -134,7 +134,7 @@ test("the store (boards.db and image blobs) is backed up consistently and restor
   const target = { ...seed(join(scratch, "store-dst")), storeDir: join(scratch, "store-dst", "store") };
   mkdirSync(target.storeDir, { recursive: true });
   writeFileSync(join(target.storeDir, "marker"), "old");
-  const r = restore(file, target, new Date("2026-12-19T11:00:00Z"));
+  const r = await restore(file, target, new Date("2026-12-19T11:00:00Z"));
   expect(readFileSync(join(r.previous.storeDir as string, "marker"), "utf8")).toBe("old");
   const back = openDatabase(join(target.storeDir, "boards.db"));
   try {
@@ -147,3 +147,82 @@ test("the store (boards.db and image blobs) is backed up consistently and restor
     back.close();
   }
 });
+
+// eng-2xt.3.21: a restore starts a new history, and a store-less (v1) backup does not lose to an existing store.
+test("after a restore every board has a new epoch and no tx rows, and a resuming v2 client gets a full snapshot", async () => {
+  const { openDatabase } = await import("../src/core/schema.ts");
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const { applyTx } = await import("../src/core/tx.ts");
+  const { complete } = await import("../src/core/ingest.ts");
+  const { Registry } = await import("../src/sidecar/boards.ts");
+  const root = join(scratch, "epoch-src");
+  const paths = { ...seed(root), storeDir: join(root, "store") };
+  const db = openDatabase(join(paths.storeDir, "boards.db"));
+  const store = new SqliteStore(db);
+  const box = complete({ id: "box", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1);
+  expect(
+    applyTx(store, "b", { id: "t1", client: "c1", ops: [{ op: "create", element: box }] }, { create: true }).ok,
+  ).toBe(true);
+  const before = store.board("b");
+  const file = join(scratch, "epoch.tar.gz");
+  backup(file, paths);
+  db.close();
+
+  const target = { ...seed(join(scratch, "epoch-dst")), storeDir: join(scratch, "epoch-dst", "store") };
+  const r = await restore(file, target);
+  expect(r.rotated).toEqual(["b"]);
+  const back = openDatabase(join(target.storeDir, "boards.db"));
+  try {
+    const restored = new SqliteStore(back);
+    const row = restored.board("b");
+    expect(row?.epoch).not.toBe(before?.epoch);
+    expect(row?.rev).toBe(before?.rev as number);
+    expect(restored.findTx("b", "c1", "t1")).toBeNull(); // a resend is applied anew, not matched to old history
+    // A client that knew the old history asks to resume from it: it gets a full snapshot of the new epoch.
+    const boards = new Registry(
+      async () => [],
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      { store: restored },
+    );
+    const got: { type: string; epoch?: string }[] = [];
+    const sub = {
+      client: { id: "c1", kind: "web" as const },
+      actor: { kind: "human" as const },
+      send: (d: string) => got.push(JSON.parse(d)),
+    };
+    await boards.v2Subscribe(sub, "b", { epoch: before?.epoch as string, rev: before?.rev as number });
+    expect(got[0]).toMatchObject({ type: "snapshot", epoch: row?.epoch });
+  } finally {
+    back.close();
+  }
+});
+
+test("a backup without a store restored over a store moves it aside and imports the restored boards", async () => {
+  const { openDatabase } = await import("../src/core/schema.ts");
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const source = seed(join(scratch, "v1-src"));
+  const file = join(scratch, "v1.tar.gz");
+  const manifest = backup(file, source); // no storeDir: what a version 1 backup holds
+  expect(manifest.store ?? null).toBeNull();
+
+  const target = { ...seed(join(scratch, "v1-dst")), storeDir: join(scratch, "v1-dst", "store") };
+  const old = openDatabase(join(target.storeDir, "boards.db"));
+  new SqliteStore(old).createBoard("stale", { now: 1 });
+  old.close();
+  const r = await restore(file, target, new Date("2026-12-19T12:00:00Z"));
+  expect(r.previous.storeDir).toBe(`${target.storeDir}.pre-restore-2026-12-19T12-00-00-000Z`);
+  expect(r.imported?.ok).toBe(true);
+  const back = openDatabase(join(target.storeDir, "boards.db"));
+  try {
+    const ids = new SqliteStore(back).boardList().map((b) => b.id);
+    expect(ids).toEqual([FIXTURE_BOARD, "with-snapshot"].sort());
+  } finally {
+    back.close();
+  }
+  const kept = openDatabase(join(r.previous.storeDir as string, "boards.db"));
+  expect(new SqliteStore(kept).board("stale")).not.toBeNull();
+  kept.close();
+}, 30_000);

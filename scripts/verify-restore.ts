@@ -18,7 +18,7 @@ const dst = {
   linksDb: join(work, "fresh/links.sqlite"),
   storeDir: join(work, "fresh/store"),
 };
-restore(archive, dst);
+await restore(archive, dst);
 const expected = new Map<string, number>();
 for (const f of readdirSync(src.boardsDir).filter((f) => f.endsWith(".excalidraw"))) {
   const d = JSON.parse(readFileSync(join(src.boardsDir, f), "utf8"));
