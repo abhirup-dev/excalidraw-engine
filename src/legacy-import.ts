@@ -11,7 +11,7 @@ import { type CountCheck, importSavedBoard, type LegacyImport, verifyImport } fr
 import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
 import { isBoardId } from "./protocol/index.ts";
-import { liveLockOwner, lockPath } from "./sidecar/lock.ts";
+import { guardStore, liveLockOwner, lockPath } from "./sidecar/lock.ts";
 import { elementProblems } from "./protocol/elements.ts";
 import { convertRawElements } from "./legacy/convert.ts";
 import { BoardSaver, type Rejection, writeRejected } from "./sidecar/save.ts";
@@ -105,6 +105,21 @@ export async function runImport(
   args: ImportArgs,
   config: Pick<Config, "storeDir" | "boardsDir">,
   prepare: PrepareFn = enginePrepare,
+  restoreGuard?: ReturnType<typeof guardStore>,
+): Promise<ImportReport> {
+  const dir = resolve(args.store ?? config.storeDir);
+  const release = args.dryRun || restoreGuard?.owns(dir) ? undefined : guardStore(lockPath(dir));
+  try {
+    return await importOwned(args, config, prepare);
+  } finally {
+    release?.();
+  }
+}
+
+async function importOwned(
+  args: ImportArgs,
+  config: Pick<Config, "storeDir" | "boardsDir">,
+  prepare: PrepareFn,
 ): Promise<ImportReport> {
   const from = resolve(args.from || config.boardsDir);
   const storeDir = resolve(args.store ?? config.storeDir);

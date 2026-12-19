@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, readBackup, restore } from "../src/backup.ts";
 import { openStore } from "../src/sharing/store.ts";
-import { lockPath } from "../src/sidecar/lock.ts";
+import { acquireLock, lockPath } from "../src/sidecar/lock.ts";
 import { BoardSaver } from "../src/sidecar/save.ts";
 import { FIXTURE_BOARD, REVIEW_PATH, SCENE_PATH } from "./fixtures/base.ts";
 
@@ -227,3 +227,46 @@ test("a backup without a store restored over a store moves it aside and imports 
   expect(new SqliteStore(kept).board("stale")).not.toBeNull();
   kept.close();
 }, 30_000);
+
+test("restore excludes startup and maintenance across the directory swap and releases after errors", async () => {
+  const { runImport } = await import("../src/legacy-import.ts");
+  const file = join(scratch, "race.tar.gz");
+  backup(file, seed(join(scratch, "race-src")));
+  const target = { ...seed(join(scratch, "race-target")), storeDir: join(scratch, "race-target", "store") };
+  mkdirSync(target.storeDir);
+  const restoring = restore(file, target);
+  const path = lockPath(target.storeDir);
+  const competitor = () => {
+    const release = acquireLock(path, 0);
+    release();
+  };
+  expect(competitor).toThrow(/busy/);
+  await expect(
+    runImport({ from: target.boardsDir, replace: false, dryRun: false, json: false }, target),
+  ).rejects.toThrow(/busy/);
+  expect((await restoring).imported?.ok).toBe(true);
+  competitor();
+  await expect(restore(file + ".missing", target)).rejects.toThrow();
+  competitor();
+});
+
+test("import holds the guard through asynchronous conversion and releases on failure", async () => {
+  const { runImport } = await import("../src/legacy-import.ts");
+  const target = { ...seed(join(scratch, "import-race")), storeDir: join(scratch, "import-race", "store") };
+  const args = { from: target.boardsDir, board: FIXTURE_BOARD, replace: false, dryRun: false, json: false };
+  let checked = false;
+  let acquired = false;
+  const report = await runImport(args, target, async () => {
+    checked = true;
+    try {
+      const release = acquireLock(lockPath(target.storeDir), 0);
+      acquired = true;
+      release();
+    } catch {}
+    throw new Error("conversion failed");
+  });
+  expect(checked).toBe(true);
+  expect(acquired).toBe(false);
+  expect(report.ok).toBe(false);
+  acquireLock(lockPath(target.storeDir), 0)();
+});
