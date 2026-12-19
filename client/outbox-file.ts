@@ -1,5 +1,6 @@
 // Outbox storage in a directory (CLI, Herdr mod, tests): one JSON file per outbox, written atomically, and one file
 // per recovery record. Node and Bun only; browsers use client/outbox-idb.ts.
+import { randomId } from "./id.ts";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { OutboxStorage, Recovery, StoredOutbox } from "./outbox.ts";
@@ -26,7 +27,7 @@ export class FileStorage implements OutboxStorage {
   async save(key: string, data: StoredOutbox): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const target = this.path(key);
-    const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+    const tmp = `${target}.${randomId()}.tmp`;
     await writeFile(tmp, JSON.stringify(data));
     await rename(tmp, target);
   }

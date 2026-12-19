@@ -3,6 +3,7 @@
 // reconnect with backoff, sending transactions and matching their acks, and the standard status object. Surfaces
 // (web viewer, Herdr, CLI) never write their own WebSocket code. Runs in browsers and Bun: the WebSocket constructor
 // and timers are injectable (tests drive a fake socket and fake time).
+import { randomId } from "./id.ts";
 import {
   type Cap,
   type ClientInfo,
@@ -197,7 +198,7 @@ export class Session {
     if (this.state === "read-only" && !this.outbox.full) throw new Error("This board is read-only for this session");
     if (this.state === "incompatible") throw new Error(this.detail ?? "Incompatible engine");
     const tx: PendingTx = {
-      id: opt.id ?? crypto.randomUUID(),
+      id: opt.id ?? randomId(),
       ops,
       ...(opt.ifRev === undefined ? {} : { ifRev: opt.ifRev }),
       ...(opt.undoGroup === undefined ? {} : { undoGroup: opt.undoGroup }),
