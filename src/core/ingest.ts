@@ -8,13 +8,7 @@
 // - `boundElements`: recomputed here from the whole scene, because the SDK drops entries it can't see.
 // After ingest nothing in the store carries shorthand.
 import { syncInvalidIndices } from "@excalidraw/element";
-import {
-  type CanonicalElement,
-  isLinearType,
-  newNonce,
-  SERVER_FIELDS,
-  SHORTHAND_FIELDS,
-} from "../protocol/index.ts";
+import { type CanonicalElement, isLinearType, newNonce, SERVER_FIELDS, SHORTHAND_FIELDS } from "../protocol/index.ts";
 import type { Op } from "./tx.ts";
 
 /** An element of the raw model: agent shorthand or a complete element. */
@@ -155,6 +149,11 @@ const bindingTarget = (e: Readonly<Record<string, unknown>>, end: "start" | "end
 const validIndex = (v: unknown): string | null => (str(v) && /^[A-Za-z][0-9A-Za-z]*$/.test(v) ? v : null);
 
 /** Changes to the raw model -> ops on canonical elements. Pure apart from the injected SDK step. */
+const hasLabelShorthand = (e: Raw | undefined): boolean => {
+  const label = e?.label as { text?: unknown } | undefined;
+  return !!label && typeof label === "object" && typeof label.text === "string";
+};
+
 export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<Ingested> {
   const now = input.now ?? Date.now();
   const { raw, canonical } = input;
@@ -184,10 +183,13 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
   };
   for (const id of changed) {
     use(id, true);
+    // A container that carries `label` shorthand gets its label from it, replacing any bound text it had (the raw
+    // model holds stored labels as text elements, e.g. after a restart).
+    const relabel = hasLabelShorthand(raw.get(id));
     for (const t of texts.get(id) ?? []) {
       // A label only the canonical side has was generated from the container's `label` shorthand: the SDK
       // regenerates it (same `<id>-label` id) or, if the shorthand is gone, it is removed.
-      if (raw.has(t)) use(t, true);
+      if (raw.has(t) && !relabel) use(t, true);
       else generated.add(t);
     }
     const container = containerOf(raw.get(id));
@@ -204,7 +206,7 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
   const next = new Map<string, CanonicalElement>();
   for (const [id, e] of out) {
     // Taken whole: what changed and its dependents, and anything the SDK generated (labels).
-    if (whole.has(id) || (!inputs.has(id) && !raw.has(id))) next.set(id, complete(e, now));
+    if (whole.has(id) || generated.has(id) || (!inputs.has(id) && !raw.has(id))) next.set(id, complete(e, now));
   }
   for (const t of generated) if (!out.has(t)) removed.add(t);
   for (const id of changed) if (!next.has(id)) next.set(id, complete(raw.get(id) as Raw, now));
@@ -221,11 +223,12 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
     next.set(id, { ...e, index });
     scene.set(id, next.get(id) as CanonicalElement);
   }
-  // A generated label is drawn above its container: if the container moved up past it, it goes right after it.
+  // A label is drawn above its container: if the container moved up past it, it goes right after it (unless the
+  // change moved the label itself).
   for (const [id, e] of next) {
     const container = containerOf(e);
     const above = container && validIndex(scene.get(container)?.index);
-    if (raw.has(id) || !above || !e.index || e.index > above) continue;
+    if (changed.has(id) || !above || !e.index || e.index > above) continue;
     next.set(id, { ...e, index: null });
     scene.set(id, next.get(id) as CanonicalElement);
   }
@@ -301,7 +304,9 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
   const ops: Op[] = [];
   const gone = [...removed].filter((id) => canonical.has(id));
   if (gone.length) ops.push({ op: "delete", ids: gone });
-  const writes = [...next.values()].sort((a, b) => Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? "")));
+  const writes = [...next.values()].sort(
+    (a, b) => Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? "")),
+  );
   for (const e of writes) {
     const old = canonical.get(e.id);
     if (!old || old.type !== e.type) {

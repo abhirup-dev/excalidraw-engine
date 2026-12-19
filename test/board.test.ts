@@ -100,12 +100,18 @@ describe("board REST", () => {
     expect(status).toBe(200);
     const target = store.block("auth").members.find((id) => id.endsWith(":Auth-top"))!;
     expect(target).toBeTruthy();
-    store.batch([
-      { id: "manual", type: "rectangle", x: 0, y: 0, width: 100, height: 50 },
-      { id: "external", type: "arrow", x: 0, y: 0, start: { id: "manual" }, end: { id: target } },
-    ]);
+    const W = { client: "test", actor: { kind: "agent" } };
+    await boards.write(
+      boardId,
+      (b) =>
+        b.batch([
+          { id: "manual", type: "rectangle", x: 0, y: 0, width: 100, height: 50 },
+          { id: "external", type: "arrow", x: 0, y: 0, start: { id: "manual" }, end: { id: target } },
+        ]),
+      W,
+    );
     const reopened = sceneFile(store.list(), [store.block("auth")]);
-    store.batch(reopened.elements, true, reopened.herdrDraw?.blocks);
+    await boards.write(boardId, (b) => b.batch(reopened.elements, true, reopened.herdrDraw?.blocks), W);
     const oldArrow = store.get("external");
     expect(oldArrow.endBinding).toMatchObject({ elementId: target });
     const manual = store.get("manual");
@@ -129,8 +135,9 @@ describe("board REST", () => {
     const viewer: Viewer = { send() {} };
     await boards.onClient(viewer, boardId, { type: "undo" });
     expect(store.block("auth").source).toBe(source);
-    expect(store.get("external")).toBe(oldArrow);
-    expect(store.get("manual")).toBe(manual);
+    // The raw model projects the store: undone elements come back with their content (new objects).
+    expect(store.get("external")).toMatchObject({ points: oldArrow.points, endBinding: oldArrow.endBinding });
+    expect(store.get("manual")).toMatchObject({ x: manual.x, y: manual.y, width: manual.width });
     await boards.onClient(viewer, boardId, { type: "redo" });
     expect(store.block("auth").source).toContain("OK");
     expect((await call(boards, "DELETE", addr)).status).toBe(200);

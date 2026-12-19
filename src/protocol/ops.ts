@@ -59,6 +59,12 @@ export interface Actor {
   readonly name?: string;
 }
 
+/** Who makes a transaction: the client id it is deduplicated and undone under, and the actor shown for it. */
+export interface Author {
+  readonly client: string;
+  readonly actor: Actor;
+}
+
 /** Fields a `set` may not touch: identity, the clock and tombstone state (they have their own ops). */
 export const PROTECTED_FIELDS: ReadonlySet<string> = new Set([
   "id",

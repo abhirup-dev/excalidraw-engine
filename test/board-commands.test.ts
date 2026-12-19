@@ -277,7 +277,7 @@ test.serial(
   "a legacy sidecar still serves plain scenes and refuses a structured import before replacing anything",
   async () => {
     const legacy = new Registry(async () => []);
-    legacy.board("legacy").batch([rect()]);
+    await legacy.write("legacy", (b) => b.batch([rect()]), { client: "test", actor: { kind: "agent" } });
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",

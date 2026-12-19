@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import type { Author } from "../protocol/index.ts";
 import { join } from "node:path";
 // The herdr-draw sidecar: one process per machine owning every board. Agents draw over each board's REST API
 // (http://127.0.0.1:<port>/b/<board>/api/..., the excalidraw skill's API, see src/board); the native Herdr canvas
@@ -103,6 +104,16 @@ export function startEngine(host: Host = {}) {
     return id;
   }
 
+  // Who a v1 socket's edits are committed as: one client id per socket.
+  const authors = new WeakMap<object, Author>();
+  const authorOf = (ws: object, kind: string): Author => {
+    const known = authors.get(ws);
+    if (known) return known;
+    const a: Author = { client: `v1-${kind}-${crypto.randomUUID()}`, actor: { kind: "human" } };
+    authors.set(ws, a);
+    return a;
+  };
+
   function onMessage(ws: Socket, data: string): void {
     const f = parseClientFrame(data);
     if (!f) {
@@ -116,7 +127,9 @@ export function startEngine(host: Host = {}) {
       );
     if (m.type === "subscribe" || m.type === "unsubscribe") host.follow?.(ws, board, m.type === "subscribe");
     if (m.type !== "preview") {
-      boards.onClient(ws, board, m).catch((err: unknown) => log(`${board} ${m.type} failed: ${String(err)}`));
+      boards
+        .onClient(ws, board, m, authorOf(ws, "mod"))
+        .catch((err: unknown) => log(`${board} ${m.type} failed: ${String(err)}`));
       return;
     }
     // Rough paths for a draft element: no board state involved.
@@ -163,7 +176,9 @@ export function startEngine(host: Host = {}) {
       return;
     }
     if (m.kind === "ops")
-      boards.onClient(proxy, board, m.msg).catch((err: unknown) => log(`${board} viewer ops failed: ${String(err)}`));
+      boards
+        .onClient(proxy, board, m.msg, authorOf(proxy, "viewer"))
+        .catch((err: unknown) => log(`${board} viewer ops failed: ${String(err)}`));
     else if (m.kind === "review") {
       const store = reviewStore();
       const ok = store.write(board, m.version, m.value);

@@ -34,10 +34,24 @@ test("a cache hit after no change, a miss after an edit", () => {
 test("a labelled arrow is repainted when its label changes, even if the arrow did not", () => {
   const cache = new PaintCache();
   const arrow = complete(
-    { id: "ar", type: "arrow", x: 0, y: 0, width: 200, height: 0, points: [[0, 0], [200, 0]] },
+    {
+      id: "ar",
+      type: "arrow",
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 0,
+      points: [
+        [0, 0],
+        [200, 0],
+      ],
+    },
     1,
   ) as unknown as CanvasElement;
-  const label = complete({ id: "ar-label", type: "text", x: 80, y: -10, width: 40, height: 20, text: "go", containerId: "ar" }, 1) as unknown as CanvasElement;
+  const label = complete(
+    { id: "ar-label", type: "text", x: 80, y: -10, width: 40, height: 20, text: "go", containerId: "ar" },
+    1,
+  ) as unknown as CanvasElement;
   cache.paint(arrow, label);
   cache.paint(arrow, label);
   expect([cache.hits, cache.misses]).toEqual([1, 1]);
@@ -45,21 +59,21 @@ test("a labelled arrow is repainted when its label changes, even if the arrow di
   expect([cache.hits, cache.misses]).toEqual([1, 2]);
 });
 
-const settle = async (boards: Registry, id: string) => {
-  for (let i = 0; i < 400; i++) {
-    await Bun.sleep(5);
-    if (!(boards.get(id) as unknown as { converting: unknown }).converting) return;
-  }
-};
+const W = { client: "test", actor: { kind: "agent" } };
+const settle = (boards: Registry, id: string) => boards.get(id).settled();
 
 test("the live board paints on demand: cached across subscribers, never for web viewers", async () => {
   const boards = new Registry((raw) => prepareElements(raw));
-  const board = boards.board("p");
-  board.batch([
-    { id: "a", type: "rectangle", x: 0, y: 0, width: 100, height: 50 },
-    { id: "b", type: "ellipse", x: 200, y: 0, width: 100, height: 50 },
-    { id: "c", type: "diamond", x: 400, y: 0, width: 100, height: 50 },
-  ]);
+  await boards.write(
+    "p",
+    (b) =>
+      b.batch([
+        { id: "a", type: "rectangle", x: 0, y: 0, width: 100, height: 50 },
+        { id: "b", type: "ellipse", x: 200, y: 0, width: 100, height: 50 },
+        { id: "c", type: "diamond", x: 400, y: 0, width: 100, height: 50 },
+      ]),
+    W,
+  );
   await settle(boards, "p");
   const live = boards.get("p");
 
@@ -67,7 +81,7 @@ test("the live board paints on demand: cached across subscribers, never for web 
   const web: string[] = [];
   const viewer: Viewer = { paints: false, send: (d) => web.push(d) };
   await boards.subscribe(viewer, "p");
-  board.update("a", { x: 10 });
+  await boards.write("p", (b) => b.update("a", { x: 10 }), W);
   await settle(boards, "p");
   expect([live.paints.hits, live.paints.misses]).toEqual([0, 0]);
   expect(web.some((d) => d.includes('"paints"'))).toBe(false);
@@ -81,7 +95,7 @@ test("the live board paints on demand: cached across subscribers, never for web 
   await boards.subscribe({ send: () => {} }, "p");
   expect([live.paints.hits, live.paints.misses]).toEqual([3, 3]);
   // An edit: only the changed shape is repainted, once for both mods.
-  board.update("b", { strokeColor: "#ff0000" });
+  await boards.write("p", (b) => b.update("b", { strokeColor: "#ff0000" }), W);
   await settle(boards, "p");
   expect([live.paints.hits, live.paints.misses]).toEqual([3, 4]);
   // The web viewer's copy of that patch still has no paints.

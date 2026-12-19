@@ -24,6 +24,12 @@ export interface BoardState {
   readonly snapshots: readonly Snapshot[];
 }
 
+export interface SavedState {
+  readonly elements: ReadonlyMap<string, BoardElement>;
+  readonly blocks: ReadonlyMap<string, DiagramBlock>;
+  readonly snapshots: ReadonlyMap<string, Snapshot>;
+}
+
 export interface BoardChange {
   undo(): void;
   redo(): void;
@@ -327,6 +333,8 @@ export class Board {
     private readonly onChange: () => void = () => {},
     private readonly onSnapshot: () => void = () => {},
     state?: BoardState,
+    /** False outside a write: a board that projects a store refuses edits that would not be committed. */
+    private readonly canWrite: () => boolean = () => true,
   ) {
     if (!state) return;
     this.setElements(layerOrder(state.elements));
@@ -338,6 +346,24 @@ export class Board {
     return [...this.elements.values()];
   }
 
+  private writable(): void {
+    if (!this.canWrite()) throw new BoardError("The board model changed outside a write", 409);
+  }
+
+  /** The current state, for `restore` (element and block objects are shared, never mutated in place). */
+  save(): SavedState {
+    return { elements: new Map(this.elements), blocks: new Map(this.blocks), snapshots: new Map(this.snapshots) };
+  }
+
+  /** Puts back a state from `save` (a write that failed to commit). No onChange. */
+  restore(saved: SavedState): void {
+    this.setElements(saved.elements.values());
+    this.blocks.clear();
+    for (const [id, b] of saved.blocks) this.blocks.set(id, b);
+    this.snapshots.clear();
+    for (const [name, snap] of saved.snapshots) this.snapshots.set(name, snap);
+  }
+
   get(id: string): BoardElement {
     const el = this.elements.get(id);
     if (!el) throw new BoardError(`Element with ID ${id} not found`, 404);
@@ -345,6 +371,7 @@ export class Board {
   }
 
   create(body: Record<string, unknown>, restoreMember = false): BoardElement {
+    this.writable();
     const el = this.fresh(body);
     this.assertNew([el], false, restoreMember);
     if (isLinear(el) && (el.start || el.end || !Array.isArray(el.points)))
@@ -357,6 +384,7 @@ export class Board {
 
   /** Creates many at once; `replace` swaps the whole scene, validated before anything is dropped. */
   batch(bodies: unknown, replace = false, blockData?: unknown): BoardElement[] {
+    this.writable();
     if (!Array.isArray(bodies)) throw new BoardError("Expected an array of elements");
     const created = bodies.map((b) => this.fresh(b as Record<string, unknown>));
     this.assertNew(created, replace);
@@ -382,6 +410,7 @@ export class Board {
   }
 
   update(id: string, body: Record<string, unknown>, editorRoutes?: ReadonlySet<string>): BoardElement {
+    this.writable();
     check(body, false);
     const old = this.get(id);
     const el: BoardElement = {
@@ -422,12 +451,14 @@ export class Board {
   }
 
   remove(id: string): void {
+    this.writable();
     this.get(id);
     this.elements.delete(id);
     this.onChange();
   }
 
   clear(): number {
+    this.writable();
     const count = this.elements.size;
     this.elements.clear();
     this.blocks.clear();
@@ -454,6 +485,7 @@ export class Board {
   }
 
   saveSnapshot(name: unknown): Snapshot {
+    this.writable();
     if (!name || typeof name !== "string") throw new BoardError("Snapshot name is required");
     const snap = {
       name,
@@ -494,6 +526,7 @@ export class Board {
     after: DiagramBlock | undefined,
     generated?: readonly BoardElement[],
   ): BoardChange {
+    this.writable();
     if (this.blocks.get(id) !== before) throw new BoardError(`Diagram block "${id}" changed. Retry the command.`, 409);
 
     const nextElements = generated
@@ -515,6 +548,7 @@ export class Board {
     this.onChange();
 
     const restore = (wanted: readonly HistorySlot[], block: DiagramBlock | undefined) => {
+      this.writable();
       // Restore only this step's changes. Preserve elements edited elsewhere since the step was recorded.
       const merged = new Map([...this.elements].filter(([key]) => !touched.has(key)));
       const insertions = new Map<string | undefined, BoardElement[]>();

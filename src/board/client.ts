@@ -43,7 +43,8 @@ export class BoardClient {
     try {
       res = await fetch(`${this.url.replace(/\/$/, "")}${path}`, {
         method,
-        headers: { "content-type": "application/json" },
+        // The engine commits CLI writes as client "cli" (an agent actor); see restAuthor in src/board/http.ts.
+        headers: { "content-type": "application/json", "x-client-id": "cli" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (e) {

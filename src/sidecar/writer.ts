@@ -4,6 +4,7 @@
 
 import type { BoardChange } from "../board/store.ts";
 import type { ElementFields, Op } from "../canvas/protocol.ts";
+import type { Author } from "../protocol/index.ts";
 import type { RawElement } from "./seeds.ts";
 
 /** The board's element API. create/update resolve to the stored element. */
@@ -30,6 +31,12 @@ type Step = OpStep | BoardChange;
 
 const LIMIT = 200;
 
+/** Runs a change of the board model and commits it (Live.write); resolves once committed, rejects if not. */
+export type Exec = <T>(job: () => Promise<T>, who: Author) => Promise<T>;
+
+/** Who changes a board when no one is named: the engine itself. */
+export const ENGINE: Author = { client: "engine", actor: { kind: "engine" } };
+
 export class Writer {
   private readonly undoStack: Step[] = [];
   private readonly redoStack: Step[] = [];
@@ -39,27 +46,28 @@ export class Writer {
     private readonly rest: Rest,
     private readonly src: Source,
     private readonly onHistory: (canUndo: boolean, canRedo: boolean) => void = () => {},
+    private readonly exec: Exec = (job) => job(),
   ) {}
 
-  /** Applies one batch (one undo step). Batches run strictly in order. */
-  apply(ops: readonly Op[], recordHistory = true): Promise<void> {
+  /** Applies one batch (one undo step), committed before the next. A failed commit records nothing. */
+  apply(ops: readonly Op[], recordHistory = true, who: Author = ENGINE): Promise<void> {
     return this.enqueue(async () => {
-      const step = await this.run(ops);
+      const step = await this.exec(() => this.run(ops), who);
       if (recordHistory && step.forward.length) this.record(step);
     });
   }
 
-  applyChange(job: () => Promise<BoardChange | undefined>): Promise<void> {
+  applyChange(job: () => Promise<BoardChange | undefined>, who: Author = ENGINE): Promise<void> {
     return this.enqueue(async () => {
-      const change = await job();
+      const change = await this.exec(job, who);
       if (change) this.record(change);
     });
   }
 
-  reset<T>(job: () => T): Promise<T> {
+  reset<T>(job: () => T, who: Author = ENGINE): Promise<T> {
     let result: T;
     return this.enqueue(async () => {
-      result = job();
+      result = await this.exec(async () => job(), who);
       this.undoStack.length = 0;
       this.redoStack.length = 0;
     }).then(() => result);
@@ -71,28 +79,38 @@ export class Writer {
     this.redoStack.length = 0;
   }
 
-  undo(): Promise<void> {
+  undo(who: Author = ENGINE): Promise<void> {
     return this.enqueue(async () => {
       const step = this.undoStack.pop();
       if (!step) return;
-      if ("undo" in step) {
-        step.undo();
-        this.redoStack.push(step);
-        return;
+      try {
+        if ("undo" in step) {
+          await this.exec(async () => step.undo(), who);
+          this.redoStack.push(step);
+          return;
+        }
+        const back = await this.exec(() => this.run(step.inverse), who);
+        this.redoStack.push({ forward: step.forward, inverse: back.forward.length ? back.inverse : step.inverse });
+      } catch (e) {
+        this.undoStack.push(step);
+        throw e;
       }
-      const back = await this.run(step.inverse);
-      this.redoStack.push({ forward: step.forward, inverse: back.forward.length ? back.inverse : step.inverse });
     });
   }
 
-  redo(): Promise<void> {
+  redo(who: Author = ENGINE): Promise<void> {
     return this.enqueue(async () => {
       const step = this.redoStack.pop();
       if (!step) return;
-      if ("redo" in step) {
-        step.redo();
-        this.undoStack.push(step);
-      } else this.undoStack.push(await this.run(step.forward));
+      try {
+        if ("redo" in step) {
+          await this.exec(async () => step.redo(), who);
+          this.undoStack.push(step);
+        } else this.undoStack.push(await this.exec(() => this.run(step.forward), who));
+      } catch (e) {
+        this.redoStack.push(step);
+        throw e;
+      }
     });
   }
 
