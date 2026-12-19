@@ -26,7 +26,7 @@ import type { Config } from "./config.ts";
 import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
 import type { ImportReport } from "./legacy-import.ts";
-import { lockPath } from "./sidecar/lock.ts";
+import { liveLockOwner, lockPath } from "./sidecar/lock.ts";
 import { BUILD } from "./version.ts";
 
 export const BACKUP_FORMAT = "agent-boards-backup";
@@ -153,16 +153,6 @@ export function readBackup(file: string): { dir: string; manifest: Manifest } {
   }
 }
 
-function engineHolds(boardsDir: string): number | null {
-  try {
-    const { pid } = JSON.parse(readFileSync(lockPath(boardsDir), "utf8")) as { pid: number };
-    process.kill(pid, 0);
-    return pid;
-  } catch {
-    return null;
-  }
-}
-
 export interface RestoreResult {
   readonly manifest: Manifest;
   /** Where the previous state was moved, if there was any. */
@@ -188,9 +178,11 @@ function rotateEpochs(storeDir: string): string[] {
 
 /** Replaces the state at `paths` with the archive's. The engine must be stopped. */
 export async function restore(file: string, paths: Paths, now = new Date()): Promise<RestoreResult> {
-  const pid = engineHolds(paths.boardsDir);
-  if (pid)
-    throw new Error(`The board engine (pid ${pid}) is using ${paths.boardsDir}. Stop it first: excalidraw daemon stop`);
+  const owner = paths.storeDir ? liveLockOwner(lockPath(paths.storeDir)) : null;
+  if (owner)
+    throw new Error(
+      `The board engine (pid ${owner.pid}) is using ${paths.storeDir}. Stop it first: excalidraw daemon stop`,
+    );
   const { dir, manifest } = readBackup(file);
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   const previous: { boardsDir?: string; linksDb?: string; storeDir?: string } = {};

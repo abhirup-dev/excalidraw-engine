@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireLock, LockHeld, lockPath } from "../src/sidecar/lock.ts";
@@ -42,7 +42,7 @@ test("a second engine on the same state dir exits non-zero within 2 s, naming th
   const state = join(scratch, "second");
   const first = (await engine(state)).proc;
   try {
-    const lock = lockPath(join(state, "boards"));
+    const lock = lockPath(join(state, "store"));
     for (let i = 0; i < 100 && !existsSync(lock); i++) await Bun.sleep(50);
     const owner = JSON.parse(readFileSync(lock, "utf8")) as { pid: number; port: number; version: string };
     const info = await healthy(owner.port);
@@ -66,14 +66,13 @@ test("a second engine on the same state dir exits non-zero within 2 s, naming th
     first.kill();
     await first.exited;
   }
-  expect(existsSync(lockPath(join(state, "boards")))).toBe(false);
+  expect(existsSync(lockPath(join(state, "store")))).toBe(false);
 });
 
 test("a stale lock left by a dead engine is taken over", async () => {
   const state = join(scratch, "stale");
-  const lock = lockPath(join(state, "boards"));
-  const { mkdirSync } = await import("node:fs");
-  mkdirSync(join(state, "boards"), { recursive: true });
+  const lock = lockPath(join(state, "store"));
+  mkdirSync(join(state, "store"), { recursive: true });
   writeFileSync(lock, JSON.stringify({ pid: await deadPid(), port: 1, version: "old", git: "old", startedAt: "" }));
   const started = await engine(state);
   const child = started.proc;
@@ -90,10 +89,43 @@ test("an engine started on port 0 records the port it bound in its lock", async 
   const state = join(scratch, "port0");
   const started = await engine(state);
   try {
-    const owner = JSON.parse(readFileSync(lockPath(join(state, "boards")), "utf8")) as { pid: number; port: number };
+    const owner = JSON.parse(readFileSync(lockPath(join(state, "store")), "utf8")) as { pid: number; port: number };
     expect(owner).toMatchObject({ pid: started.proc.pid, port: started.port });
     expect((await healthy(owner.port)).pid).toBe(started.proc.pid);
   } finally {
     await started.stop();
   }
+});
+
+// eng-2xt.3.22: the lock guards the store, whatever the boards dir; a reused pid does not keep a stale lock alive.
+test("two engines with different boards dirs but the same store dir: the second refuses", async () => {
+  const a = join(scratch, "same-store-a");
+  const store = join(a, "store");
+  const first = await spawnEngine(a, { env: { HERDR_DRAW_BOARDS: join(a, "boards-a") } });
+  try {
+    const b = join(scratch, "same-store-b");
+    const second = Bun.spawn([process.execPath, "src/sidecar/main.ts"], {
+      cwd: root,
+      env: engineEnv(b, { AGENT_BOARDS_STORE_DIR: store, HERDR_DRAW_BOARDS: join(b, "boards-b") }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await second.exited).not.toBe(0);
+    expect(await new Response(second.stderr).text()).toContain(`pid ${first.proc.pid}`);
+  } finally {
+    await first.stop();
+  }
+});
+
+test("a lock whose pid is alive but started at another time (pid reuse) is stale and taken over", () => {
+  const path = lockPath(join(scratch, "reused"));
+  mkdirSync(join(scratch, "reused"), { recursive: true });
+  // Our parent is alive, but this lock claims it started years ago: another process that had the same pid.
+  writeFileSync(
+    path,
+    JSON.stringify({ pid: process.ppid, port: 1, version: "x", git: "y", startedAt: "2020-01-01T00:00:00Z" }),
+  );
+  const release = acquireLock(path, 1234);
+  expect(JSON.parse(readFileSync(path, "utf8")).pid).toBe(process.pid);
+  release();
 });

@@ -76,12 +76,13 @@ test("restore keeps the previous state aside and refuses while an engine holds t
   const source = seed(join(scratch, "source2"));
   const file = join(scratch, "state2.tar.gz");
   backup(file, source);
-  const target = seed(join(scratch, "target2"));
+  const target = { ...seed(join(scratch, "target2")), storeDir: join(scratch, "target2", "store") };
   writeFileSync(join(target.boardsDir, "local-only.excalidraw"), "{}");
-  // A live engine (our own pid) owns the target.
-  writeFileSync(lockPath(target.boardsDir), JSON.stringify({ pid: process.pid }));
+  // A live engine (our own pid) owns the target's store.
+  mkdirSync(target.storeDir, { recursive: true });
+  writeFileSync(lockPath(target.storeDir), JSON.stringify({ pid: process.pid }));
   await expect(restore(file, target)).rejects.toThrow(/Stop it first/);
-  rmSync(lockPath(target.boardsDir));
+  rmSync(lockPath(target.storeDir));
   const r = await restore(file, target, new Date("2026-12-19T10:00:00Z"));
   expect(r.previous.boardsDir).toBe(`${target.boardsDir}.pre-restore-2026-12-19T10-00-00-000Z`);
   expect(existsSync(join(r.previous.boardsDir as string, "local-only.excalidraw"))).toBe(true);

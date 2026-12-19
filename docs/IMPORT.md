@@ -42,9 +42,10 @@ Safety:
 
 - The source folder is only read. Nothing is written, renamed or deleted there.
 - `links.sqlite` (comments, share links) is not opened or imported; the command prints where it stays.
-- The engine and the importer must not write the same store at once. If a live engine holds
-  `<boards_dir>/.engine.lock`, the import refuses unless `--store` points at another directory. Stop the engine
-  first (`excalidraw daemon stop`).
+- The engine and the importer must not write the same store at once. If a live engine holds the target store's
+  `<store_dir>/.engine.lock` (or the `--store` directory's), the import refuses; import into another directory with
+  `--store`, or stop the engine first (`excalidraw daemon stop`). A lock whose process is gone, or whose pid now
+  belongs to a process that started at another time (a reboot reused it), is stale and does not block.
 
 ## Rollback
 

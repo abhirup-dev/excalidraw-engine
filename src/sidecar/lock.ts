@@ -1,5 +1,7 @@
-// Single-instance lock: one engine per state dir. The lock file holds the owner's pid, version and port; a second
-// start reads it and refuses, a lock left by a dead process is taken over.
+// Single-instance lock: one engine per store dir (the store is what two engines must never share). The lock file
+// holds the owner's pid, start time, version and port; a second start reads it and refuses. A lock whose pid is dead,
+// or alive but started at another time (the pid was reused, e.g. after a reboot), is stale and taken over. The engine
+// takes it; import, restore and doctor read it.
 import {
   closeSync,
   linkSync,
@@ -34,7 +36,7 @@ export class LockHeld extends Error {
   }
 }
 
-export const lockPath = (boardsDir: string): string => join(boardsDir, ".engine.lock");
+export const lockPath = (storeDir: string): string => join(storeDir, ".engine.lock");
 
 function alive(pid: number): boolean {
   try {
@@ -43,6 +45,28 @@ function alive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+/** When process `pid` started (ms), from ps; null when it cannot be told. */
+function processStart(pid: number): number | null {
+  try {
+    const r = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
+    const t = Date.parse(r.stdout.toString().trim());
+    return r.exitCode === 0 && Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/** How far the lock's start time may be from the process's (module load lags exec; ps has 1 s resolution). */
+const START_SLACK_MS = 30_000;
+
+/** The lock's owner is the process running now: its pid is alive and, when both are known, started when it says. */
+function holds(owner: LockOwner): boolean {
+  if (!alive(owner.pid)) return false;
+  const claimed = Date.parse(owner.startedAt);
+  const actual = Number.isFinite(claimed) ? processStart(owner.pid) : null;
+  return actual === null || Math.abs(actual - claimed) <= START_SLACK_MS;
 }
 
 function readOwner(path: string): LockOwner | null {
@@ -54,10 +78,16 @@ function readOwner(path: string): LockOwner | null {
   }
 }
 
+/** The lock at `path` and whether its owner still holds it; null when there is none (or it is unreadable). */
+export function readLock(path: string): { owner: LockOwner; live: boolean } | null {
+  const owner = readOwner(path);
+  return owner ? { owner, live: holds(owner) } : null;
+}
+
 /** The owner of the lock at `path` when it is held by a live process, else null (no lock, stale or unreadable). */
 export function liveLockOwner(path: string): LockOwner | null {
-  const owner = readOwner(path);
-  return owner && alive(owner.pid) ? owner : null;
+  const lock = readLock(path);
+  return lock?.live ? lock.owner : null;
 }
 
 /** Records in our own lock the port the engine bound (it may have asked for 0); someone else's lock is left alone. */
@@ -99,8 +129,8 @@ export function acquireLock(path: string, port: number): () => void {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }
     const owner = readOwner(path);
-    if (owner && owner.pid !== process.pid && alive(owner.pid)) throw new LockHeld(path, owner);
-    // Stale (dead pid) or unreadable: take it over.
+    if (owner && owner.pid !== process.pid && holds(owner)) throw new LockHeld(path, owner);
+    // Stale (dead or reused pid) or unreadable: take it over.
     try {
       unlinkSync(path);
     } catch (e) {
