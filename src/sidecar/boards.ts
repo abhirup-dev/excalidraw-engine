@@ -153,16 +153,7 @@ class Live {
     this.undo = new BoardUndo(this.canon, id);
     const row = this.canon.board(id);
     let state: BoardState | undefined = legacy;
-    if (row) {
-      const canonical = this.canon.elements(id).map((s) => s.element);
-      for (const e of canonical) this.prepared.set(e.id, e);
-      state = {
-        elements: canonical.map((e) => this.inline(e)),
-        blocks: this.canon.blocks(id),
-        snapshots: this.canon.snapshots(id).map((s) => rawSnapshot(s, (e) => this.inline(e))),
-      };
-      this.rev = row.rev;
-    }
+    if (row) state = this.stored();
     this.store = new Board(
       () => {},
       () => {},
@@ -170,10 +161,11 @@ class Live {
       () => this.writing,
     );
     // What the store already holds needs no derivation.
-    if (row) for (const [key, el] of this.store.elements) this.seen.set(key, el);
-    if (row) for (const [key, block] of this.store.blocks) this.seenBlocks.set(key, block);
-    else this.legacySnapshots = [...this.store.snapshots.values()];
-    for (const [name, snap] of this.store.snapshots) this.seenSnapshots.set(name, snap);
+    if (row) this.markSeen();
+    else {
+      this.legacySnapshots = [...this.store.snapshots.values()];
+      for (const [name, snap] of this.store.snapshots) this.seenSnapshots.set(name, snap);
+    }
     this.hasScene = !!row || this.store.elements.size === 0;
     const s = this.store;
     this.writer = new Writer(
@@ -194,6 +186,61 @@ class Live {
   /** A canonical element as the v1 wire and the raw model carry it: images inline. */
   private inline(e: CanonicalElement): BoardElement {
     return { ...(this.blobs ? attachMedia(e, this.blobs, this.id) : e) } as unknown as BoardElement;
+  }
+
+  /**
+   * The board as the store holds it, as the raw model carries it; also sets the canonical map and revision. An image
+   * whose file cannot be read stays without it rather than failing.
+   */
+  private stored(): BoardState {
+    const row = this.canon.board(this.id);
+    if (row) this.rev = row.rev;
+    this.prepared.clear();
+    for (const { element } of this.canon.elements(this.id)) this.prepared.set(element.id, element);
+    const inline = (e: CanonicalElement): BoardElement => {
+      try {
+        return this.inline(e);
+      } catch {
+        return { ...e } as unknown as BoardElement;
+      }
+    };
+    return {
+      elements: [...this.prepared.values()].map(inline),
+      blocks: this.canon.blocks(this.id),
+      snapshots: this.canon.snapshots(this.id).map((s) => rawSnapshot(s, inline)),
+    };
+  }
+
+  /** Marks everything the raw model holds as derived. */
+  private markSeen(): void {
+    this.seen.clear();
+    this.seenBlocks.clear();
+    this.seenSnapshots.clear();
+    for (const [key, el] of this.store.elements) this.seen.set(key, el);
+    for (const [key, block] of this.store.blocks) this.seenBlocks.set(key, block);
+    for (const [name, snap] of this.store.snapshots) this.seenSnapshots.set(name, snap);
+  }
+
+  /**
+   * Runs the steps after a commit (publishing it, showing it in the raw model). The commit stands whatever happens:
+   * if a step throws, the raw model, its marks and the canonical map are rebuilt from the store and a warning is
+   * logged, so the next derivation cannot see stale raw values as edits and revert the commit. False when it threw.
+   */
+  private afterCommit(steps: () => void): boolean {
+    try {
+      steps();
+      return true;
+    } catch (e) {
+      this.log(`${this.id} warning: a step after commit failed (${String(e)}); rebuilt the board model from the store`);
+      const state = this.stored();
+      this.store.restore({
+        elements: new Map(state.elements.map((e) => [e.id, e])),
+        blocks: new Map(state.blocks.map((b) => [b.id, b])),
+        snapshots: new Map(state.snapshots.map((snap) => [snap.name, snap])),
+      });
+      this.markSeen();
+      return false;
+    }
   }
 
   /** Resolves when no write or transaction is running or queued. */
@@ -220,8 +267,9 @@ class Live {
 
   /**
    * One v1 change: `job` edits the raw model, the change is derived and committed as `who`, then the raw model shows
-   * what the store holds. Resolves with the job's result once committed; on any error nothing is committed, the raw
-   * model is put back and the error is thrown.
+   * what the store holds. Resolves with the job's result once committed. If the job, conversion or the commit fails,
+   * nothing is committed, the raw model is put back and the error is thrown; once the commit is in, nothing is put
+   * back (see `afterCommit`).
    */
   write<T>(job: (b: Board) => T | Promise<T>, who: Author): Promise<T> {
     return this.run(async () => {
@@ -362,7 +410,6 @@ class Live {
       }
       return out;
     });
-    for (const ack of acks) this.committed(ack);
     return acks;
   }
 
@@ -503,8 +550,8 @@ class Live {
     );
     if (!out.ok) return nack(out.code, out.message, out.rev);
     if (!out.duplicate) {
-      this.adopt(out, m.ops);
-      this.committed(out, sub);
+      this.afterCommit(() => this.adopt(out, m.ops));
+      this.afterCommit(() => this.committed(out, sub));
       if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
     return {
@@ -547,8 +594,8 @@ class Live {
         { create: true },
       );
       if (out.ok) {
-        this.adopt(out, ops);
-        this.committed(out);
+        this.afterCommit(() => this.adopt(out, ops));
+        this.afterCommit(() => this.committed(out));
         this.undo.done(client, from === "undo" ? "redo" : "undo", inverse);
       } else this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
     }
@@ -608,39 +655,45 @@ class Live {
     );
     const acks = ops.length ? this.commit(ops, who, lenient) : [];
 
-    // Elements this write changed keep their raw form: agent shorthand (label, start, end) derives to exactly what
-    // was committed, and v1 reads show it. Anything else the commit changed that the raw model has is shown as the
-    // store holds it; generated elements (labels from shorthand) stay out of the raw model, as before.
-    for (const id of changed) this.seen.set(id, raw.get(id));
-    for (const id of removed) this.seen.delete(id);
-    const touched = new Set(changed);
-    const others = [
-      ...new Set(acks.flatMap((a) => a.elements.map((e) => e.id)).filter((id) => !touched.has(id) && raw.has(id))),
-    ];
-    if (others.length) {
-      const kept = others.flatMap((id) => {
-        const e = this.prepared.get(id);
-        return e ? [this.inline(e)] : [];
+    // Each transaction is published even if another's publishing failed; a rebuilt raw model needs no marking.
+    let rebuilt = false;
+    for (const ack of acks) rebuilt = !this.afterCommit(() => this.committed(ack)) || rebuilt;
+    if (!rebuilt)
+      this.afterCommit(() => {
+        // Elements this write changed keep their raw form: agent shorthand (label, start, end) derives to exactly what
+        // was committed, and v1 reads show it. Anything else the commit changed that the raw model has is shown as the
+        // store holds it; generated elements (labels from shorthand) stay out of the raw model, as before.
+        for (const id of changed) this.seen.set(id, raw.get(id));
+        for (const id of removed) this.seen.delete(id);
+        const touched = new Set(changed);
+        const others = [
+          ...new Set(acks.flatMap((a) => a.elements.map((e) => e.id)).filter((id) => !touched.has(id) && raw.has(id))),
+        ];
+        if (others.length) {
+          const kept = others.flatMap((id) => {
+            const e = this.prepared.get(id);
+            return e ? [this.inline(e)] : [];
+          });
+          this.store.adopt(
+            kept,
+            others.filter((id) => !this.prepared.has(id)),
+          );
+          for (const id of others) {
+            const el = this.store.elements.get(id);
+            if (el) this.seen.set(id, el);
+            else this.seen.delete(id);
+          }
+        }
+        for (const b of putBlocks) this.seenBlocks.set(b.id, b);
+        for (const id of dropBlocks) this.seenBlocks.delete(id);
+        for (const name of saveSnapshots) {
+          const row = this.canon.snapshot(this.id, name);
+          if (!row) continue;
+          const snap = rawSnapshot(row, (e) => this.inline(e));
+          this.store.adoptSnapshot(snap);
+          this.seenSnapshots.set(name, snap);
+        }
       });
-      this.store.adopt(
-        kept,
-        others.filter((id) => !this.prepared.has(id)),
-      );
-      for (const id of others) {
-        const el = this.store.elements.get(id);
-        if (el) this.seen.set(id, el);
-        else this.seen.delete(id);
-      }
-    }
-    for (const b of putBlocks) this.seenBlocks.set(b.id, b);
-    for (const id of dropBlocks) this.seenBlocks.delete(id);
-    for (const name of saveSnapshots) {
-      const row = this.canon.snapshot(this.id, name);
-      if (!row) continue;
-      const snap = rawSnapshot(row, (e) => this.inline(e));
-      this.store.adoptSnapshot(snap);
-      this.seenSnapshots.set(name, snap);
-    }
     const elements = acks.flatMap((a) => a.elements);
     if (!elements.length) return;
     const ms = (performance.now() - t0).toFixed(1);

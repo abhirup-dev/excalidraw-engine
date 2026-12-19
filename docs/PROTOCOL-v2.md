@@ -29,7 +29,9 @@ session are handled in order: a `tx` sent right after its `sub` waits for the sn
 Engine side: `src/sidecar/v2.ts` (sessions) on top of the Registry (`src/sidecar/boards.ts`), where every commit to a
 board, from a v2 `tx`, a v1 mod or agent edit, or a derivation, is published in revision order: an `ack` to its
 sender, a `delta` to every other v2 subscriber, a patch to v1 clients. A v2 transaction's elements also enter the
-v1 raw model as complete elements, so v1 REST reads them.
+v1 raw model as complete elements, so v1 REST reads them. A commit stands once the store has it: if publishing it
+or showing it in the raw model then fails, the server logs a warning and rebuilds the raw model from the store (the
+sender still gets its `ack`); it never puts the pre-commit raw model back.
 
 ## Messages
 
