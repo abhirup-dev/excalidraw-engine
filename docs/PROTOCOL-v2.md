@@ -1,0 +1,134 @@
+# Sync protocol v2
+
+The engine's acknowledged, resumable sync protocol. Design and rationale: `docs/PLATFORM-PROPOSAL.md` section 2.3.
+Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` (ops), both exported from
+`src/protocol/index.ts` for the engine and for clients. Tests: `test/protocol-v2.test.ts`.
+
+## Transport
+
+- JSON text frames over a WebSocket at `ws://<host>:<port>/v2` (same port and Host/Origin checks as the rest of the
+  engine). `permessage-deflate` is on.
+- Agents can send the same transaction body over HTTP `POST /b/<board>/tx` and get the `ack`/`nack` as the response
+  body. Both paths go through one code path in the engine.
+- Image bytes never travel in these messages: elements carry `fileId`; `files` maps a fileId to `{hash, mime, size}`
+  and the bytes are at `GET /b/<board>/files/<fileId>`.
+
+## Session
+
+1. The client sends `hello` first. Anything else first is `error hello_required`; no `hello` within 10 s is
+   `error unauthorized`. Both close the socket.
+2. The server answers `welcome` (or `error protocol_unsupported {min, max}` and closes).
+3. The client sends `sub` per board, optionally with `since {epoch, rev}`.
+4. The server sends the board's state: a full `snapshot` (in parts), or one combined resume `delta`.
+5. From then on: the client sends `tx`; it gets `ack` or `nack` for its own transactions and `delta` for everyone
+   else's. Both sides send `ping` every 15 s and answer with `pong`.
+
+Until the auth phase lands, `hello.token` is accepted and ignored and `welcome.role` is `owner`.
+
+## Messages
+
+Every message is an object with a `type`. Board-scoped messages carry `board` (a board id:
+`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`). Ids (client ids, tx ids, sessions, epochs) are 1-128 characters.
+
+### Client to server
+
+| `type` | Fields | Notes |
+|---|---|---|
+| `hello` | `protocol` (int), `client {id, kind, name?, version?}`, `token?`, `caps?` (up to 32 names) | `client.id` is stable per install; `kind` is lowercase (`web`, `herdr`, `cli`, ...). Known caps: `paints`, `server-undo`, `presence`; unknown caps are ignored. |
+| `sub` | `board`, `since? {epoch, rev}` | Subscribe. |
+| `unsub` | `board` | Stop receiving the board. |
+| `tx` | `board`, `id`, `ops` (1-2000), `ifRev?`, `undoGroup?` | One atomic change. `id` is a client-generated UUID, reused verbatim on resend. |
+| `presence` | `board`, `cursor? {x, y} \| null`, `selection?`, `editing?` (up to 1000 ids each), `viewport? {x, y, zoom} \| null` | Not stored, no revision. |
+| `undo`, `redo` | `board` | Only for clients that sent the `server-undo` cap. Scoped to that client id. |
+| `ping`, `pong` | `t?` (number) | Keepalive. |
+
+### Server to client
+
+| `type` | Fields | Notes |
+|---|---|---|
+| `welcome` | `protocol`, `server {version, instance}`, `session`, `role` (`owner`/`edit`/`comment`/`view`), `caps` (the ones granted) | |
+| `error` | `code`, `message`, `min?`, `max?`, `board?` | Connection-level; the server closes after it (codes below). |
+| `snapshot` | `board`, `epoch`, `rev`, `part`, `parts`, `elements` (up to 500), `blocks`, `files`, `comments` | Full state in parts `1..parts`, sent in order. Apply when the last part arrives. `blocks`, `files` and `comments` come in part 1 (empty in later parts). |
+| `delta` | `board`, `rev`, `from`, `tx {id, client, actor} \| null`, `elements`, `blocks` (`[{id, block \| null}]`), `files`, `comments` | A live delta is one transaction by someone else: `from = rev - 1`. A resume delta combines everything after `since.rev`: `from = since.rev`, `tx: null`. Deleted elements arrive as tombstones (`isDeleted: true`). |
+| `ack` | `board`, `id`, `rev`, `results`, `elements`, `blocks`, `duplicate?` | The transaction is committed and on disk. `results`: one `{status, id, overwrote?}` per element touched, in op order. `elements`: the final state of every element it changed. `duplicate`: a resend; the stored ack, nothing applied again. |
+| `nack` | `board`, `id`, `code`, `message`, `retryable`, `rev?` | Nothing was applied. |
+| `presence` | `board`, `session`, `client`, presence fields, `left?` | Another session's presence; `left: true` drops it. |
+| `camera` | `board`, shot fields | Agent-directed viewport move (as in v1). Not stored. |
+| `history` | `board`, `canUndo`, `canRedo` | For `server-undo` clients. |
+| `ping`, `pong` | `t?` | |
+
+### Ops (inside `tx`)
+
+| `op` | Body | Rule |
+|---|---|---|
+| `create` | `element`: a complete Excalidraw element | `exists` if the id is live. |
+| `set` | `id`, `fields`, `base? {version, nonce}`, `clock? {version, nonce}` | Field merge: `base` equal to the stored clock is the fast path (`ok`, stored clock becomes `clock`); a stale or missing `base` merges onto the current element with a server clock (`rebased`). `fields` may not name `id`, `type`, `version`, `versionNonce`, `isDeleted` or server fields. `gone` on a tombstone, `missing` if unknown. A field another writer changed since `base` is listed in `overwrote`. |
+| `delete` | `ids` | Tombstones; deleting a tombstone is a no-op. |
+| `restore` | `ids` | Brings tombstones back. |
+| `block.put` | `block {id, source, x, y, members}` | Creates or replaces a Mermaid block; its elements change in the same transaction. |
+| `block.delete` | `id` | Removes a block. |
+| `snapshot.save` | `name` (up to 200 characters) | Saves a named snapshot of the board as it stands after the ops before it. |
+
+Op statuses: `ok`, `rebased`, `noop`, `exists`, `gone`, `missing`. Later phases add `block.move`, `block.detach`,
+`comment.*` and the coarse `replace`/`clear`/`import` (which will require `ifRev` or `force`); until then they are
+unknown ops (`nack invalid`).
+
+Any transaction may carry `ifRev`: if the board is no longer at that revision the answer is
+`nack precondition_failed` with the current `rev`.
+
+## Ordering guarantee
+
+For each board a subscriber receives `ack`s and `delta`s in revision order. Each live message moves the board by
+exactly one revision: the client's last known revision is `from` for the next `delta` and `rev - 1` for the next
+`ack`. A gap (or an invalid message) means the client resubscribes with `since` its last applied revision.
+
+The originating client gets an `ack`, never a `delta`, for its own transaction, so there is nothing to recognise as
+an echo.
+
+## Resume
+
+`sub {board, since: {epoch, rev}}`:
+
+- Same epoch, and `rev` at or after the board's garbage-collection horizon: one resume `delta` with every element,
+  tombstone and block whose `changedRev > rev` (possibly empty, `from = rev`, `rev` = current).
+- Otherwise (new epoch, too old, or `rev` ahead of the board): a full `snapshot`.
+
+## Errors
+
+`error` codes (connection-level; the socket closes):
+
+| Code | When |
+|---|---|
+| `protocol_unsupported` | `hello.protocol` outside `min..max`. |
+| `bad_message` | Not JSON, or fails validation (the message says which field). |
+| `too_large` | A frame over 4 MB. |
+| `hello_required` | A message before `hello`, or a second `hello`. |
+| `unauthorized` | No `hello` within 10 s; later, a bad token. |
+| `invalid_board` | A board that cannot exist (`board` names it). |
+| `not_subscribed` | A board-scoped message for a board the session did not `sub`. |
+| `backpressure` | The client is not reading fast enough. |
+| `internal` | Engine failure. |
+
+`nack` codes (per transaction; nothing applied):
+
+| Code | Retryable | When |
+|---|---|---|
+| `invalid` | no | An op is invalid; the whole transaction is refused. |
+| `too_large` | no | More than 2000 ops. |
+| `precondition_failed` | no | `ifRev` does not match; `rev` has the current revision. Rebase, then send a new tx. |
+| `not_found` | no | The board does not exist (for clients that may not create it). |
+| `forbidden` | no | The session's role cannot make this change. |
+| `unavailable` | yes | The engine cannot commit right now (e.g. shutting down). Resend the same tx id. |
+| `internal` | yes | Unexpected failure. Resend the same tx id. |
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Message size | 4 MB |
+| Ops per transaction | 2000 |
+| Elements per snapshot part | 500 |
+| Time to send `hello` | 10 s |
+| Ping interval | 15 s |
+| Id length | 128 characters |
+| Resend dedupe window | 7 days (configurable) |
