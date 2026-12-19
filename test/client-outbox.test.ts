@@ -8,7 +8,9 @@ import { IDBFactory } from "fake-indexeddb";
 import { FileStorage } from "../client/outbox-file.ts";
 import { IndexedDbStorage } from "../client/outbox-idb.ts";
 import {
+  leaseLocks,
   MemoryStorage,
+  memoryLocks,
   Outbox,
   OutboxFullError,
   type OutboxStorage,
@@ -65,16 +67,130 @@ test("memory storage: queue survives reopening, ids are unique, epoch change mak
   expect(storage.recoveries[0]?.txs).toHaveLength(1);
 });
 
-test("file storage: one atomic file per outbox and a recovery file a person can read", async () => {
+test("file storage: a directory per outbox, one atomic file per transaction, a recovery file a person can read", async () => {
   const dir = mkdtempSync(join(tmpdir(), "outbox-"));
   const storage = new FileStorage(join(dir, "nested"));
   const rec = await roundTrip(storage);
   expect(rec.location.startsWith(join(dir, "nested", "recovery-k-"))).toBe(true);
   expect(JSON.parse(readFileSync(rec.location, "utf8")).txs[0].id).toBe("two");
   const files = readdirSync(join(dir, "nested"));
-  expect(files.filter((f) => f.endsWith(".tmp"))).toEqual([]);
-  expect(files.filter((f) => f.startsWith("outbox-")).sort()).toEqual(["outbox-k.json"]); // opening writes nothing
-  expect(storage.path(outboxKey("ws://h:1/v2", "a/b"))).toContain("outbox-ws_h_1_v2_a_b.json");
+  expect(files.filter((f) => f.startsWith("outbox-")).sort()).toEqual(["outbox-k"]); // opening "other" writes nothing
+  expect(readdirSync(join(dir, "nested", "outbox-k"))).toEqual(["epoch.json"]); // every tx acked or recovered
+  expect(storage.path(outboxKey("ws://h:1/v2", "a/b"))).toContain("outbox-ws_h_1_v2_a_b");
+
+  const box = await Outbox.open(storage, "per-tx");
+  box.add(tx("a"), "e1");
+  box.add(tx("b"), "e1");
+  box.add(tx("c"), "e1");
+  box.remove("b");
+  await box.flush();
+  const txFiles = readdirSync(storage.path("per-tx")).filter((f) => f.startsWith("tx-"));
+  expect(txFiles.length).toBe(2);
+  expect(readdirSync(storage.path("per-tx")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  expect((await Outbox.open(storage, "per-tx")).list().map((t) => t.id)).toEqual(["a", "c"]);
+});
+
+test("every queue change is one record write, never the whole queue", async () => {
+  const inner = new MemoryStorage();
+  const calls: string[] = [];
+  const counting: OutboxStorage = {
+    load: (k) => inner.load(k),
+    putTx: async (k, seq, t) => {
+      calls.push(`put ${seq} ${t.id}`);
+      return inner.putTx(k, seq, t);
+    },
+    deleteTx: async (k, seq) => {
+      calls.push(`delete ${seq}`);
+      return inner.deleteTx(k, seq);
+    },
+    setEpoch: async (k, e) => {
+      calls.push(`epoch ${e}`);
+      return inner.setEpoch(k, e);
+    },
+    saveRecovery: (r) => inner.saveRecovery(r),
+  };
+  const box = await Outbox.open(counting, "k");
+  for (const id of ["a", "b", "c"]) box.add(tx(id), "e1");
+  box.remove("a");
+  box.settle("e1");
+  await box.flush();
+  expect(calls).toEqual(["epoch e1", "put 1 a", "put 2 b", "put 3 c", "delete 1"]);
+  // Reopened, numbering continues after the highest record.
+  const again = await Outbox.open(counting, "k");
+  again.add(tx("d"), "e1");
+  await again.flush();
+  expect(calls.at(-1)).toBe("put 4 d");
+});
+
+test("storage write errors show in the session status until nothing queued is at risk", async () => {
+  const inner = new MemoryStorage();
+  let failing = true;
+  const flaky: OutboxStorage = {
+    load: (k) => inner.load(k),
+    putTx: async (k, seq, t) => {
+      if (failing) throw new Error("disk full");
+      return inner.putTx(k, seq, t);
+    },
+    deleteTx: (k, seq) => inner.deleteTx(k, seq),
+    setEpoch: (k, e) => inner.setEpoch(k, e),
+    saveRecovery: (r) => inner.saveRecovery(r),
+  };
+  const outbox = await Outbox.open(flaky, "k");
+  const statuses: (string | null)[] = [];
+  const s = new Session({
+    url: "ws://nowhere/v2",
+    board: "b",
+    client: { id: "c", kind: "web" },
+    outbox,
+    onStatus: (st) => statuses.push(st.storageError),
+  });
+  expect(s.status.storageError).toBeNull();
+  const id = s.transact([{ op: "delete", ids: ["x"] }]);
+  await expect(outbox.flush()).rejects.toThrow("disk full");
+  expect(s.status.storageError).toBe("Could not save queued edits: disk full");
+  expect(statuses.at(-1)).toBe("Could not save queued edits: disk full");
+  // Acknowledged (the queue is empty) and the next write succeeds: nothing is at risk any more.
+  failing = false;
+  outbox.remove(id);
+  await outbox.flush().catch(() => {});
+  expect(s.status.storageError).toBeNull();
+  expect(statuses.at(-1)).toBeNull();
+});
+
+test("two tabs on one board keep separate outboxes; a tab gets its own back after a reload", async () => {
+  const storage = new MemoryStorage();
+  const base = outboxKey("ws://h/v2", "board");
+  const locks = memoryLocks();
+  const tabA = await Outbox.claim(storage, base, locks);
+  const tabB = await Outbox.claim(storage, base, locks);
+  expect([tabA.key, tabB.key]).toEqual([base, `${base}#2`]);
+  tabA.add(tx("from-a"), "e1");
+  tabB.add(tx("from-b"), "e1");
+  await tabA.close();
+  await tabB.close();
+  expect((await Outbox.open(storage, base)).list().map((t) => t.id)).toEqual(["from-a"]);
+  expect((await Outbox.open(storage, `${base}#2`)).list().map((t) => t.id)).toEqual(["from-b"]);
+
+  // Browser tabs: leases in shared storage, the owner id surviving a reload (sessionStorage).
+  const shared = new Map<string, string>();
+  const kv = {
+    getItem: (k: string) => shared.get(k) ?? null,
+    setItem: (k: string, v: string) => void shared.set(k, v),
+    removeItem: (k: string) => void shared.delete(k),
+  };
+  let now = 0;
+  const timers = { setInterval: () => 0, clearInterval: () => {}, now: () => now, ttlMs: 1000 };
+  const a1 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-a", timers));
+  const b1 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-b", timers));
+  expect([a1.key, b1.key]).toEqual([base, `${base}#2`]);
+  // Tab A reloads without releasing: same owner, same slot, its queued edit is still there.
+  const a2 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-a", timers));
+  expect(a2.key).toBe(base);
+  expect(a2.list().map((t) => t.id)).toEqual(["from-a"]);
+  // A tab that closed without releasing frees its slot once the lease runs out.
+  now = 5000;
+  const c1 = await Outbox.claim(storage, base, leaseLocks(kv, "tab-c", timers));
+  expect(c1.key).toBe(base);
 });
 
 test("IndexedDB storage: queue and recovery records persist across connections", async () => {
@@ -240,7 +356,8 @@ test("after an epoch change queued edits are not replayed: they become a recover
   const key = outboxKey(engine.url, board);
   const obs = await observe(board);
   // An outbox left from an older life of this board.
-  await storage.save(key, { version: 1, epoch: "gone-epoch", txs: [tx("stale")] });
+  await storage.setEpoch(key, "gone-epoch");
+  await storage.putTx(key, 1, tx("stale"));
   const recovered: Recovery[] = [];
   const c = client(board, await Outbox.open(storage, key), {
     since: { epoch: "gone-epoch", rev: 7 },
