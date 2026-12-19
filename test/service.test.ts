@@ -76,3 +76,33 @@ test("first-run CLI exits with copyable install and start commands and creates n
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("release activation registers fresh services, reloads upgrades and verifies the selected build", async () => {
+  const { activateRelease } = await import("../src/daemon/service.ts");
+  for (const platform of ["linux", "darwin"] as const) {
+    const home = mkdtempSync(join(tmpdir(), "release-home-"));
+    try {
+      const calls: string[] = [];
+      let registered = false;
+      const run = (cmd: string, args: string[]) => {
+        calls.push([cmd, ...args].join(" "));
+        return { status: args.includes("print") && !registered ? 1 : 0, stdout: "", stderr: "" };
+      };
+      const wanted = { version: "1.2.3", git: "abc" };
+      const ops = { platform, home, run, probe: async () => wanted, attempts: 1 };
+      await activateRelease(spec, home, wanted, 3077, ops);
+      expect(calls.some((c) => c.includes(platform === "linux" ? "enable --now" : "bootstrap"))).toBe(true);
+      expect(calls.some((c) => c.includes("restart") || c.includes("kickstart"))).toBe(false);
+      registered = true;
+      calls.length = 0;
+      await activateRelease(spec, home, wanted, 3077, ops);
+      expect(calls.some((c) => c.includes(platform === "linux" ? "restart" : "bootout"))).toBe(true);
+      if (platform === "darwin") expect(calls.at(-1)).toContain("bootstrap");
+      await expect(activateRelease(spec, home, { ...wanted, git: "different" }, 3077, ops)).rejects.toThrow(
+        /selected build/,
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+});
