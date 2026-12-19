@@ -13,22 +13,49 @@ const fontSizeOf = (el: BoardElement, label: { fontSize?: unknown }): number => 
   return 20;
 };
 
+/** Text inside a container keeps this far from its edges on each side (Excalidraw's BOUND_TEXT_PADDING). */
+const PADDING = 5;
+/** A relabel never grows a box wider than this: past it the label wraps and the overflow warning stays. */
+export const MAX_FIT_WIDTH = 1600;
+
+/** Excalidraw's computeContainerDimensionForBoundText: the box size that holds `dimension` of text. */
+function containerDimension(dimension: number, type: string): number {
+  const d = Math.ceil(dimension) + PADDING * 2;
+  if (type === "ellipse") return Math.round((d / Math.sqrt(2)) * 2);
+  if (type === "diamond") return 2 * d;
+  return d;
+}
+
+/**
+ * The size a labelled box needs to show its label unwrapped (what the SDK gives a box created without a size), or
+ * null when the element is not a labelled box.
+ */
+export function labelFit(el: BoardElement): { width: number; height: number; textWidth: number } | null {
+  if (!BOXES.has(el.type) || !el.label || typeof el.label !== "object") return null;
+  const label = el.label as { text?: unknown; fontSize?: unknown; fontFamily?: unknown };
+  if (typeof label.text !== "string" || !label.text) return null;
+  const familyOf = (v: unknown) => (typeof v === "number" || typeof v === "string" ? v : undefined);
+  const entry = getFontEntry(familyOf(label.fontFamily) ?? familyOf(el.fontFamily));
+  const size = fontSizeOf(el, label);
+  const lines = label.text.split("\n");
+  const textWidth = Math.max(...lines.map((line) => measureTextWidth(line, `${size}px ${entry.family}`)));
+  const textHeight = lines.length * size * entry.metrics.lineHeight;
+  return {
+    width: containerDimension(textWidth, el.type),
+    height: containerDimension(textHeight, el.type),
+    textWidth,
+  };
+}
+
 /** One warning per labelled box whose text is wider than the box. Empty when every label fits. */
 export function labelOverflowWarnings(elements: readonly BoardElement[]): string[] {
   const warnings: string[] = [];
   for (const el of elements) {
-    if (!BOXES.has(el.type) || !el.label || typeof el.label !== "object") continue;
-    const label = el.label as { text?: unknown; fontSize?: unknown };
-    if (typeof label.text !== "string" || !label.text) continue;
     if (typeof el.width !== "number" || !Number.isFinite(el.width)) continue;
-    const family = getFontEntry(
-      typeof el.fontFamily === "number" || typeof el.fontFamily === "string" ? el.fontFamily : undefined,
-    ).family;
-    const font = `${fontSizeOf(el, label)}px ${family}`;
-    const measured = Math.max(...label.text.split("\n").map((line) => measureTextWidth(line, font)));
-    if (measured > el.width)
+    const fit = labelFit(el);
+    if (fit && fit.textWidth > el.width)
       warnings.push(
-        `${word(el.type)} ${el.id}: label needs ~${Math.ceil(measured)}px width (has ${Math.round(el.width)})`,
+        `${word(el.type)} ${el.id}: label needs ~${Math.ceil(fit.textWidth)}px width (has ${Math.round(el.width)})`,
       );
   }
   return warnings;
