@@ -190,6 +190,7 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
             }
             const merged = mergeSet(stored, {
               fields: op.fields,
+              ...(op.unset?.length ? { unset: op.unset } : {}),
               client,
               now: at,
               random,

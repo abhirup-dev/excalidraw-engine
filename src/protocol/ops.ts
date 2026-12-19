@@ -9,11 +9,16 @@ export const MAX_OPS = 2000;
 export type Op =
   /** A complete element. Fails with `exists` if the id is live. */
   | { readonly op: "create"; readonly element: CanonicalElement }
-  /** Field changes on a live element. `base` is the clock the client edited; `clock` the one it assigned. */
+  /**
+   * Field changes on a live element: `fields` replaces values, `unset` removes fields (JSON has no way to send a
+   * removal as a value, and null is a real value for many fields). `base` is the clock the client edited; `clock`
+   * the one it assigned.
+   */
   | {
       readonly op: "set";
       readonly id: string;
       readonly fields: Readonly<Record<string, unknown>>;
+      readonly unset?: readonly string[];
       readonly base?: Clock;
       readonly clock?: Clock;
     }
@@ -99,6 +104,16 @@ export function opProblem(op: unknown, at = "op"): string | null {
         return `${at} set: fields expected an object`;
       const bad = Object.keys(o.fields).filter((k) => PROTECTED_FIELDS.has(k));
       if (bad.length) return `${at} set: cannot set ${bad.join(", ")}`;
+      const undef = Object.entries(o.fields).filter(([, v]) => v === undefined);
+      if (undef.length) return `${at} set: ${undef.map(([k]) => k).join(", ")} undefined (remove fields with unset)`;
+      if (o.unset !== undefined) {
+        if (!Array.isArray(o.unset) || !o.unset.every((k) => typeof k === "string" && k.length > 0))
+          return `${at} set: unset expected a list of field names`;
+        const locked = o.unset.filter((k: string) => PROTECTED_FIELDS.has(k));
+        if (locked.length) return `${at} set: cannot unset ${locked.join(", ")}`;
+        const both = o.unset.filter((k: string) => Object.hasOwn(o.fields as object, k));
+        if (both.length) return `${at} set: ${both.join(", ")} both set and unset`;
+      }
       if (o.base !== undefined && !isClock(o.base)) return `${at} set: base is not a clock`;
       if (o.clock !== undefined && !isClock(o.clock)) return `${at} set: clock is not a clock`;
       return null;
@@ -129,6 +144,22 @@ export function opsProblem(ops: unknown): string | null {
     if (problem) return problem;
   }
   return null;
+}
+
+/** The fields a set names: the ones it sets and the ones it removes. */
+export const setNames = (op: { readonly fields: object; readonly unset?: readonly string[] }): string[] => [
+  ...Object.keys(op.fields),
+  ...(op.unset ?? []),
+];
+
+/** An element after a set: named fields replaced, `unset` fields removed. */
+export function applySet<T extends object>(
+  el: T,
+  op: { readonly fields: Readonly<Record<string, unknown>>; readonly unset?: readonly string[] },
+): T {
+  const out: Record<string, unknown> = { ...el, ...op.fields };
+  for (const k of op.unset ?? []) delete out[k];
+  return out as T;
 }
 
 export const tooManyOps = (ops: readonly unknown[]): boolean => ops.length > MAX_OPS;

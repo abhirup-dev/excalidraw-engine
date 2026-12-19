@@ -141,6 +141,19 @@ test("a snapshot fills the editor outside undo; local edits become create, set (
   ]);
 });
 
+test("a field the editor drops is sent as unset, and a pending removal is not undone by a remote patch", () => {
+  const { editor, session, binding } = local();
+  const r = { ...rect("r"), customData: { note: "x" } } as CanonicalElement;
+  binding.handlers.onSnapshot?.(snapshot([r]), { epochChanged: false });
+  const { customData: _drop, ...without } = editor.get("r") as EditorElement;
+  editor.elements = [{ ...without, version: r.version + 1 } as EditorElement];
+  editor.emit();
+  expect(session.sent).toEqual([[expect.objectContaining({ op: "set", id: "r", fields: {}, unset: ["customData"] })]]);
+  binding.handlers.onDelta?.(delta(2, [bumped(r, { x: 30 })]));
+  expect(editor.get("r")).toMatchObject({ x: 30 });
+  expect(editor.get("r")).not.toHaveProperty("customData");
+});
+
 test("an element mid-gesture sends nothing until the gesture ends, then one set with the final value", () => {
   const { editor, session, binding } = local();
   binding.handlers.onSnapshot?.(snapshot([rect("r"), rect("other", 100)]), { epochChanged: false });

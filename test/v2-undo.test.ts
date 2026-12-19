@@ -328,3 +328,23 @@ test("revision order holds with undos mixed into concurrent writes", async () =>
     expect(live(c)).toHaveLength(final() - snap.rev);
   }
 });
+
+test("undo of a field removal puts the field back; redo removes it again", async () => {
+  const reg = new Registry((raw) => prepareElements(raw));
+  const sub = {
+    client: { id: "undo-unset", kind: "web" },
+    actor: { kind: "human" },
+    caps: ["server-undo"],
+    send: () => {},
+  };
+  await reg.v2Subscribe(sub, "unset-undo");
+  const el = { ...(complete({ id: "u", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1) as object), customData: { k: 1 } };
+  await reg.v2Transact(sub, { type: "tx", board: "unset-undo", id: "c", ops: [{ op: "create", element: el as never }] });
+  await reg.v2Transact(sub, { type: "tx", board: "unset-undo", id: "s", ops: [{ op: "set", id: "u", fields: {}, unset: ["customData"] }] });
+  const stored = () => reg.get("unset-undo").canon.element("unset-undo", "u")?.element;
+  expect(stored()).not.toHaveProperty("customData");
+  await reg.v2Undo(sub, "unset-undo", "undo");
+  expect(stored()?.customData).toEqual({ k: 1 });
+  await reg.v2Undo(sub, "unset-undo", "redo");
+  expect(stored()).not.toHaveProperty("customData");
+});

@@ -15,7 +15,7 @@
 // What survives the filter still applies; a step with nothing left is consumed and changes nothing.
 import type { FieldClock, FieldClocks, Store } from "../core/store.ts";
 import type { Ack, Op } from "../core/tx.ts";
-import type { CanonicalElement, DiagramBlock } from "../protocol/index.ts";
+import { applySet, type CanonicalElement, type DiagramBlock, setNames } from "../protocol/index.ts";
 
 /** At most this many undo steps per client and board; the oldest is dropped. */
 export const UNDO_DEPTH = 100;
@@ -116,9 +116,12 @@ export class BoardUndo {
         case "set": {
           const cur = el(op.id);
           if (!cur || cur.isDeleted) break; // `missing` or `gone`
-          const fields = Object.fromEntries(Object.keys(op.fields).map((f) => [f, cur[f]]));
-          els.set(op.id, { ...cur, ...op.fields });
-          steps.push([{ op: "set", id: op.id, fields }]);
+          // The inverse puts back each named field's value, or removes a field that was not there.
+          const names = setNames(op);
+          const fields = Object.fromEntries(names.filter((f) => cur[f] !== undefined).map((f) => [f, cur[f]]));
+          const unset = names.filter((f) => cur[f] === undefined);
+          els.set(op.id, applySet(cur, op));
+          steps.push([{ op: "set", id: op.id, fields, ...(unset.length ? { unset } : {}) }]);
           elements.add(op.id);
           break;
         }
@@ -238,8 +241,11 @@ export class BoardUndo {
         case "set": {
           if (!alive(op.id)) break;
           const clocks = stored(op.id)?.fieldClocks ?? {};
-          const fields = Object.fromEntries(Object.entries(op.fields).filter(([f]) => clocks[f]?.[2] === client));
-          if (Object.keys(fields).length) out.push({ op: "set", id: op.id, fields });
+          const mine = (f: string) => clocks[f]?.[2] === client;
+          const fields = Object.fromEntries(Object.entries(op.fields).filter(([f]) => mine(f)));
+          const unset = (op.unset ?? []).filter(mine);
+          if (Object.keys(fields).length || unset.length)
+            out.push({ op: "set", id: op.id, fields, ...(unset.length ? { unset } : {}) });
           break;
         }
         case "delete": {

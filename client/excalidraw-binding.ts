@@ -6,6 +6,7 @@
 // (the v1 viewer sync), minus what v2 makes unnecessary: acks replace state-matching confirmation, the session's
 // outbox replaces the localStorage journal.
 import {
+  applySet,
   type CanonicalElement,
   ELEMENT_TYPES,
   elementProblems,
@@ -90,16 +91,24 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return ka.length === Object.keys(rb).length && ka.every((k) => sameValue((a as Record<string, unknown>)[k], rb[k]));
 }
 
-/** The fields of `after` a `set` must carry to turn `before` into it. */
-export function changedFields(before: object, after: EditorElement): Record<string, unknown> {
+/** What a `set` must carry to turn `before` into `after`: changed fields, and fields `after` no longer has. */
+export function changes(before: object, after: EditorElement): SetChange {
   const b = before as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(after)) if (!NOT_SET.has(k) && !sameValue(b[k], v)) out[k] = v;
+  const fields: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(after)) if (v !== undefined && !NOT_SET.has(k) && !sameValue(b[k], v)) fields[k] = v;
+  const unset = Object.keys(b).filter((k) => !NOT_SET.has(k) && b[k] !== undefined && after[k] === undefined);
   // A bound text's layout follows its container; editors measure fonts differently, so it is never sent alone.
   if (after.type === "text" && after.containerId && b.containerId === after.containerId)
-    for (const k of BOUND_TEXT_LAYOUT) delete out[k];
-  return out;
+    for (const k of BOUND_TEXT_LAYOUT) delete fields[k];
+  return { fields, unset: unset.filter((k) => !(after.type === "text" && BOUND_TEXT_LAYOUT.includes(k))) };
 }
+
+export interface SetChange {
+  readonly fields: Record<string, unknown>;
+  readonly unset: string[];
+}
+
+const isEmpty = (c: SetChange) => !Object.keys(c.fields).length && !c.unset.length;
 
 /** Ids the editor is mid-gesture on: their local changes wait, and remote changes to them are held. */
 export function activeIds(state: EditorAppState): Set<string> {
@@ -180,19 +189,30 @@ interface Overlay {
   created?: CanonicalElement;
   deleted?: boolean;
   fields: Record<string, unknown>;
+  /** Fields pending sets removed (and no later pending set put back). */
+  removed: Set<string>;
 }
 
 function overlays(pending: readonly PendingTx[]): Map<string, Overlay> {
   const out = new Map<string, Overlay>();
   const at = (id: string) => {
     let o = out.get(id);
-    if (!o) out.set(id, (o = { fields: {} }));
+    if (!o) out.set(id, (o = { fields: {}, removed: new Set() }));
     return o;
   };
   for (const tx of pending)
     for (const op of tx.ops) {
-      if (op.op === "create") Object.assign(at(op.element.id), { created: op.element, deleted: false, fields: {} });
-      else if (op.op === "set") Object.assign(at(op.id).fields, op.fields);
+      if (op.op === "create")
+        Object.assign(at(op.element.id), { created: op.element, deleted: false, fields: {}, removed: new Set() });
+      else if (op.op === "set") {
+        const o = at(op.id);
+        for (const k of Object.keys(op.fields)) o.removed.delete(k);
+        Object.assign(o.fields, op.fields);
+        for (const k of op.unset ?? []) {
+          delete o.fields[k];
+          o.removed.add(k);
+        }
+      }
       else if (op.op === "delete") for (const id of op.ids) at(id).deleted = true;
       else if (op.op === "restore") for (const id of op.ids) at(id).deleted = false;
     }
@@ -301,20 +321,21 @@ export class ExcalidrawBinding {
         }
         return [{ op: "create", element }];
       }
-      const fields = changedFields(known, el);
+      const change = changes(known, el);
       const restore: Op[] = known.isDeleted ? [{ op: "restore", ids: [id] }] : [];
-      return Object.keys(fields).length ? [...restore, this.set(id, fields)] : restore;
+      return isEmpty(change) ? restore : [...restore, this.set(id, change)];
     }
-    const fields = changedFields(before as EditorElement, el);
-    return Object.keys(fields).length ? [this.set(id, fields)] : [];
+    const change = changes(before as EditorElement, el);
+    return isEmpty(change) ? [] : [this.set(id, change)];
   }
 
-  private set(id: string, fields: Record<string, unknown>): Op {
+  private set(id: string, { fields, unset }: SetChange): Op {
     const known = this.shadow.get(id);
     return {
       op: "set",
       id,
       fields,
+      ...(unset.length ? { unset } : {}),
       ...(known ? { base: { version: known.version, nonce: known.versionNonce } } : {}),
     };
   }
@@ -438,8 +459,11 @@ export class ExcalidrawBinding {
     }
     const base = pend.created ?? server ?? cur;
     if (!base) return undefined;
-    const value: Record<string, unknown> = { ...(base === cur ? cur : editorElement(base as CanonicalElement)) };
-    Object.assign(value, pend.fields, { version: Math.max(version, (base as EditorElement).version) });
+    const value: Record<string, unknown> = applySet(base === cur ? cur : editorElement(base as CanonicalElement), {
+      fields: pend.fields,
+      unset: [...pend.removed],
+    });
+    value.version = Math.max(version, (base as EditorElement).version);
     if (pend.deleted !== undefined) value.isDeleted = pend.deleted;
     return value as EditorElement;
   }

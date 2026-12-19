@@ -2,12 +2,14 @@
 // The server applies transactions in arrival order and that order is final: a later set wins field by field, and
 // fields a set didn't name are never touched. When a set names a field that another client changed after the
 // clock the set was based on, the set still wins but its result lists that field under `overwrote`.
-import { type CanonicalElement, type Clock, clockOf, sameClock } from "../protocol/index.ts";
+import { applySet, type CanonicalElement, type Clock, clockOf, sameClock } from "../protocol/index.ts";
 import { editorClock, withClock } from "./clock.ts";
 import type { FieldClock, FieldClocks, StoredElement } from "./store.ts";
 
 export interface SetInput {
   readonly fields: Readonly<Record<string, unknown>>;
+  /** Fields the set removes. */
+  readonly unset?: readonly string[];
   readonly base?: Clock;
   readonly clock?: Clock;
   /** The writing client; a client never conflicts with its own earlier writes. */
@@ -25,7 +27,8 @@ export interface SetOutcome {
 }
 
 /** Whether the change recorded in `c` is part of the history the writer saw at `base`. */
-const seenAt = (c: FieldClock, base: Clock): boolean => c[0] < base.version || (c[0] === base.version && c[1] === base.nonce);
+const seenAt = (c: FieldClock, base: Clock): boolean =>
+  c[0] < base.version || (c[0] === base.version && c[1] === base.nonce);
 
 const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
@@ -33,7 +36,7 @@ const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) =
 export function mergeSet(stored: StoredElement, input: SetInput): SetOutcome {
   const was = clockOf(stored.element);
   const { clock, status } = editorClock(was, input.base, input.clock, input.random);
-  const named = Object.keys(input.fields);
+  const named = [...Object.keys(input.fields), ...(input.unset ?? [])];
   const base = input.base;
   // Without a base (agents) there is nothing to compare against: later arrival wins silently.
   const overwrote =
@@ -47,6 +50,6 @@ export function mergeSet(stored: StoredElement, input: SetInput): SetOutcome {
       : [];
   const fieldClocks: Record<string, FieldClock> = { ...stored.fieldClocks };
   for (const f of named) fieldClocks[f] = [clock.version, clock.nonce, input.client];
-  const element = withClock({ ...stored.element, updated: input.now, ...input.fields }, clock);
+  const element = withClock(applySet({ ...stored.element, updated: input.now }, input), clock);
   return { element, fieldClocks, status, overwrote };
 }
