@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
-import { lockPath } from "../sidecar/lock.ts";
+import { lockPath, readLock } from "../sidecar/lock.ts";
 import { BUILD } from "../version.ts";
 import { SERVICE, unitPath } from "./service.ts";
 
@@ -166,18 +166,8 @@ export async function gather(): Promise<DoctorInputs> {
     service = { active: out && /state = running/.test(out) ? "active" : "inactive", enabled: "loaded" };
   }
   let lock: DoctorInputs["lock"] = null;
-  try {
-    const { pid } = JSON.parse(readFileSync(lockPath(config.boardsDir), "utf8")) as { pid: number };
-    let alive = true;
-    try {
-      process.kill(pid, 0);
-    } catch (e) {
-      alive = (e as NodeJS.ErrnoException).code === "EPERM";
-    }
-    lock = { pid, alive };
-  } catch {
-    // no lock
-  }
+  const held = readLock(lockPath(config.storeDir));
+  if (held) lock = { pid: held.owner.pid, alive: held.live };
   const health = await fetch(`http://127.0.0.1:${config.port}/health`, { signal: AbortSignal.timeout(2000) })
     .then((r) => (r.ok ? (r.json() as Promise<NonNullable<DoctorInputs["health"]>>) : { service: `HTTP ${r.status}` }))
     .catch(() => null);

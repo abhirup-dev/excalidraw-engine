@@ -325,10 +325,9 @@ test("CLI: excalidraw import --from <dir> end to end, re-runnable, refuses while
   expect(bad.out).toMatch(/^broken\s.*FAILED$/m);
   expect(bad.out).toContain("1 failed");
 
-  // While a live engine holds the lock for this state, the default store is refused; --store elsewhere is fine.
-  mkdirSync(boardsDir, { recursive: true });
+  // While a live engine holds the store's lock, importing into it is refused; --store elsewhere is fine.
   const lock = { pid: process.pid, port: 1, version: "t", git: "t", startedAt: "t" };
-  writeFileSync(join(boardsDir, ".engine.lock"), JSON.stringify(lock));
+  writeFileSync(join(root, "store", ".engine.lock"), JSON.stringify(lock));
   const locked = await run("import", "--from", src, "--board", "short");
   expect(locked.code).toBe(1);
   expect(locked.err).toContain("The board engine is running");

@@ -44,7 +44,7 @@ export function startEngine(host: Host = {}) {
   const { port } = config;
   const log = logger("sidecar");
   // One engine per state dir; throws LockHeld when another live engine owns it.
-  const release = acquireLock(lockPath(config.boardsDir), port);
+  const release = acquireLock(lockPath(config.storeDir), port);
   process.on("exit", release);
   // Unexpected failures land in the log too, not only on the detached process's stderr.
   process.on("uncaughtException", (e) => log(`uncaught: ${e.stack ?? String(e)}`));
@@ -249,7 +249,7 @@ export function startEngine(host: Host = {}) {
     recheck.unref();
   }
   const server = servers.values().next().value as ReturnType<typeof Bun.serve>;
-  setLockPort(lockPath(config.boardsDir), boundPort);
+  setLockPort(lockPath(config.storeDir), boundPort);
   log(
     `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on ${[...servers.keys()].map((h) => `http://${h}:${boundPort}`).join(", ")} (boards at /b/<board>, mods at ws://127.0.0.1:${boundPort}/)`,
   );

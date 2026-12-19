@@ -97,8 +97,8 @@ export async function runImport(
 ): Promise<ImportReport> {
   const from = resolve(args.from);
   const storeDir = resolve(args.store ?? config.storeDir);
-  if (!args.dryRun && !args.store) {
-    const owner = liveLockOwner(lockPath(config.boardsDir));
+  if (!args.dryRun) {
+    const owner = liveLockOwner(lockPath(storeDir));
     if (owner)
       throw Error(
         `The board engine is running (pid ${owner.pid}, port ${owner.port}) and owns ${storeDir}. ` +
@@ -159,7 +159,11 @@ export function formatReport(report: ImportReport, linksDb: string): string {
     statusCell(b),
   ]);
   const widths = head.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] as string).length)));
-  const line = (r: string[]) => r.map((c, i) => c.padEnd(widths[i] as number)).join("  ").trimEnd();
+  const line = (r: string[]) =>
+    r
+      .map((c, i) => c.padEnd(widths[i] as number))
+      .join("  ")
+      .trimEnd();
   const out = [line(head), ...rows.map(line)];
   for (const b of report.boards) for (const e of b.errors.slice(0, 10)) out.push(`${b.board}: ${e}`);
   const count = (s: string) => report.boards.filter((b) => b.ok && b.status === s).length;
@@ -168,7 +172,9 @@ export function formatReport(report: ImportReport, linksDb: string): string {
     "",
     `${report.dryRun ? "Dry run (nothing written): " : ""}${report.boards.length} board(s) from ${report.from}: ` +
       `${count("imported")} imported, ${count("replaced")} replaced, ${count("skipped")} skipped, ${failed} failed.`,
-    report.dryRun ? "Store untouched." : `Store: ${join(report.store, "boards.db")} (blobs in ${join(report.store, "blobs")}).`,
+    report.dryRun
+      ? "Store untouched."
+      : `Store: ${join(report.store, "boards.db")} (blobs in ${join(report.store, "blobs")}).`,
     `Source files were only read. Comments and share links stay in ${linksDb}; they are not imported.`,
   );
   return out.join("\n");
