@@ -288,14 +288,13 @@ test("syncs scenes, patches and editor ops through a real sidecar without echo",
     Object.assign(moving, { x: 125, version: moving.version + 1 });
     helper.change();
     await eventually(() => expect(heldEchoes.has(125)).toBe(true));
-    expect(await get("local")).toMatchObject({ x: 125, version: created.version + 2, versionNonce: 42 });
+    // REST reads show the store's element (its clock, as the mod's patches do), not the editor's last copy.
+    expect(await get("local")).toMatchObject({ x: 125, version: created.version + 2 });
     Object.assign(moving, { x: 175, version: moving.version + 1 });
     helper.change();
     TrackedSocket.latest?.dispatchEvent(new MessageEvent("message", { data: heldEchoes.get(125) }));
     expect(helper.current("local").x).toBe(175);
-    await eventually(async () =>
-      expect(await get("local")).toMatchObject({ x: 175, version: created.version + 3, versionNonce: 42 }),
-    );
+    await eventually(async () => expect(await get("local")).toMatchObject({ x: 175, version: created.version + 3 }));
     await eventually(() => expect(window.agentBoardSync?.status.rev).toBe(7));
 
     await write("DELETE", "/remote");
@@ -342,9 +341,8 @@ test("syncs scenes, patches and editor ops through a real sidecar without echo",
       fillStyle: "unsupported",
     };
     await write("POST", "", arrow);
-    const storedArrow = await get(arrow.id);
-    expect(storedArrow).not.toHaveProperty("width");
-    expect(storedArrow).not.toHaveProperty("height");
+    // REST reads show the stored, complete arrow: its size comes from its points.
+    expect(await get(arrow.id)).toMatchObject({ width: 100, height: 35, points: arrow.points });
     await eventually(() =>
       expect(helper.current(arrow.id)).toMatchObject({
         width: 100,

@@ -9,6 +9,11 @@ import { describeScene, prepareElement, prepareUpdate } from "../src/board/prepa
 import { Board } from "../src/board/store.ts";
 import { measureTextWidth } from "../src/board/upstream/core/render/text-metrics.js";
 import { Registry } from "../src/sidecar/boards.ts";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { withSeeds } from "../src/sidecar/seeds.ts";
+
+/** The engine's converter: reads come from the store, so labels must really be generated. */
+const convert = (raw: Parameters<typeof withSeeds>[0]) => prepareElements(withSeeds(raw));
 
 const rect = (extra: Record<string, unknown> = {}) =>
   prepareElement({ id: "api", type: "rectangle", x: 0, y: 0, width: 120, height: 60, ...extra });
@@ -158,7 +163,7 @@ describe("label overflow warnings", () => {
   });
 });
 
-const boards = new Registry(async () => []);
+const boards = new Registry(convert);
 const boardUrl = `http://127.0.0.1:${
   Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => handle(boards, req) }).port
 }/b/board-test`;
@@ -276,7 +281,7 @@ test.serial("block put is replayable, preserves manual edits on move, and reject
 test.serial(
   "a legacy sidecar still serves plain scenes and refuses a structured import before replacing anything",
   async () => {
-    const legacy = new Registry(async () => []);
+    const legacy = new Registry(convert);
     await legacy.write("legacy", (b) => b.batch([rect()]), { client: "test", actor: { kind: "agent" } });
     const server = Bun.serve({
       port: 0,

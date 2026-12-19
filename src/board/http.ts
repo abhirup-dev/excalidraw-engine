@@ -7,6 +7,7 @@ import type { Author } from "../protocol/index.ts";
 import { collectFiles } from "./media.ts";
 import { compileMermaidBlock } from "./mermaid-block.ts";
 import { render } from "./render.ts";
+import { readView } from "./shorthand.ts";
 import { type Board, type BoardChange, type BoardElement, BoardError, type DiagramBlock, isBlockId } from "./store.ts";
 import { RenderError } from "./upstream/core/render/index.js";
 
@@ -99,7 +100,7 @@ async function route(boards: Boards, id: string, req: Request, path: string, q: 
       reset: (job) => boards.reset?.(id, job, who) ?? Promise.resolve(job()),
     });
   if (path.startsWith("/api/snapshots")) return snapshots(b, req, path.slice("/api/snapshots".length), write);
-  if (key === "GET /api/scene") return json({ elements: b.list(), blocks: [...b.blocks.values()] });
+  if (key === "GET /api/scene") return json({ elements: b.list().map(readView), blocks: [...b.blocks.values()] });
   if (key === "GET /api/blocks") return json({ blocks: [...b.blocks.values()] });
   const blockPath = /^\/api\/blocks\/([^/]+)(\/detach)?$/.exec(path);
   if (blockPath?.[1]) {
@@ -120,8 +121,8 @@ async function elements(
   rest: string,
   { q, write, reset }: { q: URLSearchParams; write: Write; reset: <T>(job: () => T) => Promise<T> },
 ): Promise<Response> {
-  const all = (els: unknown[]) => json({ success: true, elements: els, count: els.length });
-  const one = (element: unknown) => json({ success: true, element });
+  const all = (els: BoardElement[]) => json({ success: true, elements: els.map(readView), count: els.length });
+  const one = (element: BoardElement) => json({ success: true, element: readView(element) });
   const key = `${req.method} ${rest}`;
   if (key === "GET ") return all(b.list());
   if (key === "POST ") {

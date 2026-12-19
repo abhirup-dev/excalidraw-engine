@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { prepare, render } from "../src/board/render.ts";
 import { sceneFile } from "../src/board/scene-file.ts";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { withSeeds } from "../src/sidecar/seeds.ts";
+
+/** The engine's converter: reads come from the store, so labels must really be generated. */
+const convert = (raw: Parameters<typeof withSeeds>[0]) => prepareElements(withSeeds(raw));
 
 test("container labels honour each alignment and keep centred defaults", async () => {
   for (const verticalAlign of ["top", "middle", "bottom"]) {
@@ -180,7 +185,7 @@ test("add, apply and update expose only nonempty top-level warnings", async () =
   const { run } = await import("../src/board/cli.ts");
   const { handle } = await import("../src/board/http.ts");
   const { Registry } = await import("../src/sidecar/boards.ts");
-  const boards = new Registry(async () => []);
+  const boards = new Registry(convert);
   const originalFetch = globalThis.fetch;
   const originalWrite = process.stdout.write;
   let output = "";
