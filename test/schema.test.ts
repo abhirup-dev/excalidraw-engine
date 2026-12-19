@@ -36,6 +36,7 @@ test("a fresh database gets every table, the latest schema, WAL and an instance 
       "grants",
       "messages",
       "meta",
+      "noop_receipts",
       "snapshots",
       "snapshot_files",
       "threads",

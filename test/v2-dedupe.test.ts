@@ -109,5 +109,8 @@ test("past the retention window a tx id is forgotten (GC trims tx rows)", async 
   expect(trimmed).toMatchObject([{ board: "old", trimmedTx: 1 }]);
   // Now the resend is a new transaction: the create finds the element live.
   await a.send(tx);
-  expect(a.last()).toMatchObject({ type: "ack", rev: 2, results: [{ status: "exists", id: "o" }] });
+  expect(a.last()).toMatchObject({ type: "ack", rev: 1, results: [{ status: "exists", id: "o" }] });
+  expect(a.last()).not.toHaveProperty("duplicate");
+  await a.send(tx);
+  expect(a.last()).toMatchObject({ duplicate: true, rev: 1 });
 });

@@ -396,3 +396,19 @@ test("idle eviction respects sessions and queued writes, then reloads committed 
   expect(boards.revision("alpha")?.rev).toBe(1);
   expect(blobs.file("alpha", "icon")?.mime).toBe("image/png");
 });
+
+test("repeated v1 image reads reuse the encoding until a hash changes", () => {
+  blobs.attach("alpha", "image", blobs.put(PNG, "image/png").hash);
+  let reads = 0;
+  const get = blobs.get.bind(blobs);
+  blobs.get = (hash) => {
+    reads++;
+    return get(hash);
+  };
+  const first = fileEntry(blobs, "alpha", "image");
+  expect(fileEntry(blobs, "alpha", "image")).toEqual(first);
+  expect(reads).toBe(1);
+  blobs.attach("alpha", "image", blobs.put(GIF, "image/gif").hash);
+  expect(fileEntry(blobs, "alpha", "image")?.mimeType).toBe("image/gif");
+  expect(reads).toBe(2);
+});

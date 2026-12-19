@@ -19,7 +19,8 @@ const block = (id: string, members: string[], extra: Partial<DiagramBlock> = {})
   ...extra,
 });
 let seq = 0;
-const run = (s: SqliteStore, ops: Op[]) => applyTx(s, "b", { id: `t${++seq}`, ops }, { create: true, now: () => 1000 + seq });
+const run = (s: SqliteStore, ops: Op[]) =>
+  applyTx(s, "b", { id: `t${++seq}`, ops }, { create: true, now: () => 1000 + seq });
 const ok = (o: ReturnType<typeof run>): Ack => {
   if (!o.ok) throw new Error(o.message);
   return o;
@@ -48,7 +49,12 @@ test("a block and its elements commit in one transaction, and roll back together
     const n = run(s, [{ op: "block.put", block: wrong }]);
     expect(n.ok).toBe(false);
   }
-  const del = ok(run(s, [{ op: "delete", ids: ["flow:a", "flow:b"] }, { op: "block.delete", id: "flow" }]));
+  const del = ok(
+    run(s, [
+      { op: "delete", ids: ["flow:a", "flow:b"] },
+      { op: "block.delete", id: "flow" },
+    ]),
+  );
   expect(del.blocks).toEqual([{ id: "flow", block: null }]);
   expect(s.blocks("b")).toEqual([]);
   expect(ok(run(s, [{ op: "block.delete", id: "flow" }])).results).toEqual([{ status: "missing", id: "flow" }]);
@@ -56,7 +62,12 @@ test("a block and its elements commit in one transaction, and roll back together
 
 test("a snapshot holds the live elements and blocks as of its place in the transaction", () => {
   const s = new SqliteStore(openDatabase(":memory:"));
-  ok(run(s, [{ op: "create", element: el("keep") }, { op: "create", element: el("gone") }]));
+  ok(
+    run(s, [
+      { op: "create", element: el("keep") },
+      { op: "create", element: el("gone") },
+    ]),
+  );
   const a = ok(
     run(s, [
       { op: "delete", ids: ["gone"] },
@@ -129,4 +140,27 @@ test("Mermaid blocks and snapshots from the REST API run as transactions on the 
   for (const id of members) expect(live.canon.element("m", id)?.element.isDeleted).toBe(true);
   // The snapshot is untouched by later changes.
   expect(live.canon.snapshot("m", "with flow")?.blocks.map((b) => b.id)).toEqual(["flow"]);
+});
+
+test("cold snapshot list does not read compressed scene bodies", async () => {
+  const store = new SqliteStore(openDatabase(":memory:"));
+  ok(
+    run(store, [
+      { op: "create", element: el("one") },
+      { op: "snapshot.save", name: "kept" },
+    ]),
+  );
+  store.db.exec("UPDATE snapshots SET content=x'00'");
+  const boards = new Registry(
+    async () => [],
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    { store },
+  );
+  const response = await call(boards, "GET", "/b/b/api/snapshots");
+  expect(response.status).toBe(200);
+  expect(store.snapshotList("b")[0]).toMatchObject({ name: "kept", elementCount: 1 });
+  expect(() => store.snapshot("b", "kept")).toThrow();
 });

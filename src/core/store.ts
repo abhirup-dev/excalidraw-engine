@@ -84,7 +84,7 @@ export interface Store {
   findTx(board: string, client: string, txId: string): TxRecord | null;
   lastHumanEdit(board: string): number | null;
   audit(board: string, after: number, limit: number): Omit<TxRecord, "ack">[];
-  recordTx(record: TxRecord): void;
+  recordTx(record: TxRecord, noop?: boolean): void;
   /** Removes tombstones that became tombstones before `deletedBefore`; returns their ids and highest changed_rev. */
   purgeTombstones(board: string, deletedBefore: number): { ids: string[]; maxRev: number };
   setGcRev(board: string, rev: number): void;
@@ -106,6 +106,7 @@ export interface Store {
   /** Saves (or replaces) a named snapshot of the given content. */
   putSnapshot(board: string, snapshot: SnapshotRow): void;
   snapshot(board: string, name: string): SnapshotRow | null;
+  snapshotList(board: string): { name: string; createdAt: number; elementCount: number }[];
   snapshots(board: string): SnapshotRow[];
 }
 
@@ -258,7 +259,12 @@ export class SqliteStore implements Store {
     const r = this.db
       .query("SELECT * FROM tx WHERE board = ? AND client = ? AND tx_id = ?")
       .get(board, client, txId) as TxSql | null;
-    if (!r) return null;
+    if (!r) {
+      const prior = this.db
+        .query("SELECT receipt FROM noop_receipts WHERE board=? AND client=? AND tx_id=?")
+        .get(board, client, txId) as { receipt: string } | null;
+      return prior ? JSON.parse(prior.receipt) : null;
+    }
     return {
       board: r.board,
       rev: r.rev,
@@ -292,7 +298,13 @@ export class SqliteStore implements Store {
     }));
   }
 
-  recordTx(t: TxRecord): void {
+  recordTx(t: TxRecord, noop = false): void {
+    if (noop) {
+      this.db
+        .query("INSERT INTO noop_receipts VALUES(?,?,?,?,?)")
+        .run(t.board, t.client, t.txId, t.at, JSON.stringify(t));
+      return;
+    }
     this.db
       .query(
         "INSERT INTO tx (board, rev, epoch, client, tx_id, actor, at, summary, ack) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -322,13 +334,17 @@ export class SqliteStore implements Store {
   }
 
   trimTx(board: string, before: number): number {
-    return this.db.query("DELETE FROM tx WHERE board = ? AND at < ?").run(board, before).changes;
+    return (
+      this.db.query("DELETE FROM noop_receipts WHERE board=? AND at<?").run(board, before).changes +
+      this.db.query("DELETE FROM tx WHERE board = ? AND at < ?").run(board, before).changes
+    );
   }
 
   rotateEpoch(board: string): string {
     const epoch = crypto.randomUUID();
     this.atomic(() => {
       this.db.query("UPDATE boards SET epoch = ? WHERE id = ?").run(epoch, board);
+      this.db.query("DELETE FROM noop_receipts WHERE board=?").run(board);
       this.db.query("DELETE FROM tx WHERE board = ?").run(board);
     });
     return epoch;
@@ -377,11 +393,11 @@ export class SqliteStore implements Store {
     const content = Bun.gzipSync(new TextEncoder().encode(JSON.stringify({ elements: s.elements, blocks: s.blocks })));
     this.db
       .query(
-        `INSERT INTO snapshots (board, name, rev, created_at, content) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO snapshots (board, name, rev, created_at, content, element_count) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (board, name) DO UPDATE SET rev = excluded.rev, created_at = excluded.created_at,
-           content = excluded.content`,
+           content = excluded.content, element_count=excluded.element_count`,
       )
-      .run(board, s.name, s.rev, s.createdAt, content);
+      .run(board, s.name, s.rev, s.createdAt, content, s.elements.length);
     pinSnapshotFiles(this.db, board, s.name, s.elements);
   }
 
@@ -390,6 +406,14 @@ export class SqliteStore implements Store {
       .query("SELECT name, rev, created_at, content FROM snapshots WHERE board = ? AND name = ?")
       .get(board, name) as SnapshotSql | null;
     return r ? snapshotRow(r) : null;
+  }
+
+  snapshotList(board: string) {
+    return this.db
+      .query(
+        "SELECT name,created_at AS createdAt,element_count AS elementCount FROM snapshots WHERE board=? ORDER BY created_at,name",
+      )
+      .all(board) as { name: string; createdAt: number; elementCount: number }[];
   }
 
   snapshots(board: string): SnapshotRow[] {

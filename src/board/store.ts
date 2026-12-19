@@ -12,6 +12,7 @@ import { labelFit, MAX_FIT_WIDTH } from "./overflow.ts";
 export type BoardElement = Record<string, unknown> & { id: string; type: string };
 
 export interface Snapshot {
+  readonly elementCount?: number;
   readonly name: string;
   readonly elements: BoardElement[];
   readonly blocks?: readonly DiagramBlock[];

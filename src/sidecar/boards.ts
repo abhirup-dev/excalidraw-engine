@@ -253,7 +253,21 @@ class Live {
     return {
       elements,
       blocks: this.canon.blocks(this.id),
-      snapshots: this.canon.snapshots(this.id).map((s) => rawSnapshot(s, (e) => this.inline(e, s.name))),
+      snapshots: this.canon.snapshotList(this.id).map(({ name, createdAt, elementCount }) => {
+        let scene: Snapshot | undefined;
+        const read = () => (scene ??= rawSnapshot(this.canon.snapshot(this.id, name)!, (e) => this.inline(e, name)));
+        return {
+          name,
+          createdAt: new Date(createdAt).toISOString(),
+          elementCount,
+          get elements() {
+            return read().elements;
+          },
+          get blocks() {
+            return read().blocks ?? [];
+          },
+        };
+      }),
     };
   }
 
@@ -494,6 +508,7 @@ class Live {
    * v2 delta for every v2 subscriber except `origin` (which gets the ack), the export mirror.
    */
   private committed(ack: Ack, origin?: V2Sub): void {
+    if (ack.noop) return;
     this.rev = ack.rev;
     const duration = performance.now() - this.started;
     this.metrics.commits++;
@@ -745,11 +760,11 @@ class Live {
             throw new BoardError(e instanceof Error ? e.message : String(e));
           }
           outcome = commit();
-          if (!outcome.ok || outcome.duplicate) throw rejected;
+          if (!outcome.ok || outcome.duplicate || outcome.noop) throw rejected;
           return outcome;
         });
       } catch (e) {
-        if (e === rejected && outcome) return outcome;
+        if (e === rejected && outcome) return outcome.ok && outcome.noop ? commit() : outcome;
         throw e;
       }
     };
@@ -757,7 +772,7 @@ class Live {
     if (!preview && !out.ok) this.metrics.rejected++;
     if (!preview && out.ok && out.duplicate) this.metrics.duplicate++;
     if (!out.ok) return nack(out.code, out.message, out.rev);
-    if (!preview && !out.duplicate) {
+    if (!preview && !out.duplicate && !out.noop) {
       // Published first: committed() updates the canonical map the raw model is projected from.
       this.afterCommit(() => this.committed(out, sub));
       this.afterCommit(() => this.adopt(out, m.ops));

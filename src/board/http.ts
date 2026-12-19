@@ -268,7 +268,7 @@ async function snapshots(b: Board, req: Request, rest: string, write: Write): Pr
   if (req.method === "GET" && !rest) {
     const list = [...b.snapshots.values()].map((s) => ({
       name: s.name,
-      elementCount: s.elements.length,
+      elementCount: s.elementCount ?? s.elements.length,
       createdAt: s.createdAt,
     }));
     return json({ success: true, snapshots: list, count: list.length });

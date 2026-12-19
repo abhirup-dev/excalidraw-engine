@@ -22,7 +22,12 @@ const rect = (id: string, extra: Partial<CanonicalElement> = {}): CanonicalEleme
 
 let seq = 0;
 const send = (s: SqliteStore, client: string, ops: Op[], random?: () => number): Ack => {
-  const o = applyTx(s, "b", { id: `t${++seq}`, client, ops }, { create: true, now: () => 1, ...(random ? { random } : {}) });
+  const o = applyTx(
+    s,
+    "b",
+    { id: `t${++seq}`, client, ops },
+    { create: true, now: () => 1, ...(random ? { random } : {}) },
+  );
   if (!o.ok) throw new Error(o.message);
   return o;
 };
@@ -143,7 +148,11 @@ function view(c: Client): Map<string, CanonicalElement> {
 
 const FIELDS = ["x", "y", "width", "strokeColor", "opacity"] as const;
 const value = (f: (typeof FIELDS)[number], r: () => number) =>
-  f === "strokeColor" ? ["#000", "#f00", "#0f0", "#00f"][Math.floor(r() * 4)] : f === "opacity" ? 10 + Math.floor(r() * 90) : Math.floor(r() * 500);
+  f === "strokeColor"
+    ? ["#000", "#f00", "#0f0", "#00f"][Math.floor(r() * 4)]
+    : f === "opacity"
+      ? 10 + Math.floor(r() * 90)
+      : Math.floor(r() * 500);
 
 function simulate(seed: number) {
   const r = prng(seed);
@@ -217,15 +226,19 @@ function simulate(seed: number) {
       flagged += expected.length;
     }
     for (const other of clients)
-      other.inbox.push(
-        other === c ? { rev: o.rev, elements: o.elements, ack: p.id, results: o.results } : { rev: o.rev, elements: o.elements },
-      );
+      if (other === c || !o.noop)
+        other.inbox.push(
+          other === c
+            ? { rev: o.rev, elements: o.elements, ack: p.id, results: o.results }
+            : { rev: o.rev, elements: o.elements },
+        );
   };
 
   const deliverDown = (c: Client) => {
     const m = c.inbox.shift() as Msg;
-    // Ordering guarantee: every delta/ack a client receives is exactly one revision after the last.
-    expect(m.rev, `seed ${seed} rev order`).toBe(c.rev + 1);
+    // Only the author receives a no-op receipt, at the current revision.
+    const noop = m.ack && m.results?.every((r) => ["missing", "gone", "exists", "noop"].includes(r.status));
+    expect(m.rev, `seed ${seed} rev order`).toBe(c.rev + (noop ? 0 : 1));
     c.rev = m.rev;
     for (const e of m.elements) c.confirmed.set(e.id, e);
     if (m.ack) {

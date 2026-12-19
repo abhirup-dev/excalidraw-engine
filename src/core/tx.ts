@@ -35,6 +35,7 @@ export interface Ack {
   /** Blocks this transaction changed: the block, or null when it was deleted. */
   readonly blocks?: readonly { readonly id: string; readonly block: DiagramBlock | null }[];
   /** True when this is a resend of an already committed transaction; nothing was applied again. */
+  readonly noop?: boolean;
   readonly duplicate?: boolean;
 }
 
@@ -145,7 +146,7 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
       if (tx.ifRev !== undefined && tx.ifRev !== row.rev)
         throw new Abort("precondition_failed", `board is at rev ${row.rev}, not ${tx.ifRev}`, row.rev);
 
-      const rev = row.rev + 1;
+      let rev = row.rev + 1;
       const changed = new Map<string, CanonicalElement>();
       const blocks = new Map<string, DiagramBlock | null>();
       const results: OpResult[] = [];
@@ -257,25 +258,31 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
         }
       }
 
-      store.setRev(board, rev, at);
-      store.recordTx({
-        board,
-        rev,
-        epoch: row.epoch,
-        client,
-        txId: tx.id,
-        actor,
-        at,
-        summary: { ops: summary, changed: changed.size },
-        ack: {
+      const noop = !changed.size && !blocks.size && !summary["snapshot.save"];
+      if (noop) rev = row.rev;
+      else store.setRev(board, rev, at);
+      store.recordTx(
+        {
+          board,
           rev,
-          results,
-          elements: [...changed.values()],
-          ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),
+          epoch: row.epoch,
+          client,
+          txId: tx.id,
+          actor,
+          at,
+          summary: { ops: summary, changed: changed.size },
+          ack: {
+            rev,
+            results,
+            elements: [...changed.values()],
+            ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),
+          },
         },
-      });
+        noop,
+      );
       return {
         ok: true,
+        ...(noop ? { noop: true } : {}),
         board,
         epoch: row.epoch,
         rev,
