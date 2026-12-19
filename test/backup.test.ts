@@ -196,6 +196,23 @@ test("after a restore every board has a new epoch and no tx rows, and a resuming
     };
     await boards.v2Subscribe(sub, "b", { epoch: before?.epoch as string, rev: before?.rev as number });
     expect(got[0]).toMatchObject({ type: "snapshot", epoch: row?.epoch });
+    const { agentApi } = await import("../src/sidecar/agent-api.ts");
+    const url = "http://localhost/v2/boards/b/";
+    const stale = await agentApi(
+      boards,
+      new Request(url + "clear", {
+        method: "POST",
+        body: JSON.stringify({ id: "stale", ifRev: before?.rev, ifEpoch: before?.epoch }),
+      }),
+      "b",
+      "clear",
+    );
+    expect(stale.status).toBe(409);
+    expect(
+      (await agentApi(boards, new Request(url + "changes?since=1&epoch=" + before?.epoch), "b", "changes")).status,
+    ).toBe(409);
+    expect(restored.board("b")?.rev).toBe(1);
+    expect(restored.element("b", "box")?.element.isDeleted).toBeFalsy();
   } finally {
     back.close();
   }

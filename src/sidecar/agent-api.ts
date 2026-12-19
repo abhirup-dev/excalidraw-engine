@@ -201,11 +201,14 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     }
     const problem = action === "tx" ? (clientMessageProblems(tx)[0] ?? opsProblem(b.ops)) : null;
     if (problem) throw new BoardError(problem);
+    if (b.ifEpoch !== undefined && (typeof b.ifEpoch !== "string" || !b.ifEpoch))
+      throw new BoardError("Expected a nonempty ifEpoch");
     const result = await live.agentTx(
       restAuthor(req, peer),
       tx as Extract<ClientMessage, { type: "tx" }>,
       b.dryRun === true,
       action === "tx" ? undefined : (d, images) => edit(d, action, b, images),
+      b.ifEpoch ?? row.epoch,
     );
     if (result.type === "nack")
       return error(
@@ -214,7 +217,11 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
         result.message,
         {
           rev: result.rev,
-          changes: result.code === "precondition_failed" ? live.agentState(Number(b.ifRev)) : undefined,
+          epoch: boards.revision(id)?.epoch,
+          changes:
+            result.code === "precondition_failed" && b.ifRev !== undefined && (!b.ifEpoch || b.ifEpoch === row.epoch)
+              ? live.agentState(Number(b.ifRev))
+              : undefined,
         },
       );
     if (result.type !== "ack") throw Error("Missing transaction receipt");

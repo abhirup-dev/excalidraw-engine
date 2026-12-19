@@ -162,3 +162,28 @@ test("default describe is a bounded graph with connections, labels and comment c
     api.stop(true);
   }
 });
+
+test("a stale epoch cannot clear a recovered board at the same revision or read its history", async () => {
+  const call = (...args: string[]) => run([...args, "--board", "epoch-case", "--json"]);
+  const { epoch } = JSON.parse((await call("create")).text);
+  expect((await call("add", JSON.stringify({ id: "safe", type: "rectangle", x: 0, y: 0 }))).code).toBe(0);
+  await call("archive");
+  await call("unarchive");
+  const stale = await fetch(origin + "/v2/boards/epoch-case/clear", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: "stale", ifRev: 1, ifEpoch: epoch }),
+  });
+  expect(stale.status).toBe(409);
+  const current = decode((await run(["describe", "--board", "epoch-case"])).text) as { epoch: string; rev: number };
+  expect(current.rev).toBe(1);
+  expect(current.epoch).toBeTruthy();
+  expect(current.epoch).not.toBe(epoch);
+  for (const cmd of ["changes", "wait"]) {
+    const r = await call(cmd, "--since", "1", "--epoch", epoch);
+    expect(JSON.parse(r.text).code).toBe("resync_required");
+  }
+  expect((await call("clear", "--if-rev", "1", "--if-epoch", epoch)).code).toBe(1);
+  expect((await call("get", "safe")).code).toBe(0);
+  expect((await call("clear", "--if-rev", "1", "--if-epoch", current.epoch)).code).toBe(0);
+});

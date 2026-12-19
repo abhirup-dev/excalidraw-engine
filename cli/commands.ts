@@ -8,7 +8,7 @@ import { graphSummary } from "./graph.ts";
 
 type Data = Record<string, unknown>;
 type Spec = { summary: string; args: string; flags: string; example: string };
-const changes = "if-rev dry-run tx-id";
+const changes = "if-rev if-epoch dry-run tx-id";
 const commands: Record<string, Spec> = {};
 function define(cmd: string, summary: string, args = "", flags = "", example = "") {
   commands[cmd] = { summary, args, flags, example };
@@ -24,8 +24,8 @@ define("get", "Read an element", "ID", "full", "box");
 define("export", "Export the complete scene");
 define("link", "Print the viewer address");
 define("log", "List changes by author", "", "since full", "--since 0");
-define("changes", "Read changes after a revision", "", "since full", "--since 0");
-define("wait", "Wait for changes", "", "since timeout full", "--since 0 --timeout 30000");
+define("changes", "Read changes after a revision", "", "since epoch full", "--since 0");
+define("wait", "Wait for changes", "", "since epoch timeout full", "--since 0 --timeout 30000");
 define("add", "Add a shorthand element", "JSON", changes, `'{"id":"box","type":"rectangle","x":0,"y":0}'`);
 define(
   "image",
@@ -40,10 +40,10 @@ define("arrange", "Position elements together", "JSON", changes, `'[{"id":"box",
 define("block", "Put a Mermaid block", "put ID SOURCE", changes, `put flow 'flowchart LR; A-->B'`);
 define("apply", "Apply a canonical transaction", "JSON", changes, "tx.json");
 define("snapshot", "Save a named checkpoint", "NAME", changes, "before");
-define("restore", "Restore a checkpoint", "NAME", changes + " force", "before --if-rev 2");
-define("clear", "Clear the board", "", changes + " force", "--if-rev 2");
+define("restore", "Restore a checkpoint", "NAME", changes + " force", "before --if-rev 2 --if-epoch E");
+define("clear", "Clear the board", "", changes + " force", "--if-rev 2 --if-epoch E");
 for (const key of ["import", "replace"])
-  define(key, "Replace the scene", "JSON", changes + " force", "scene.json --if-rev 2");
+  define(key, "Replace the scene", "JSON", changes + " force", "scene.json --if-rev 2 --if-epoch E");
 define("camera", "Move attached viewers", "JSON", "", `'{"action":"fit"}'`);
 define("screenshot", "Render without a viewer", "", "format out", "--format svg --out view.svg");
 define("doctor", "Diagnose the local service");
@@ -137,12 +137,16 @@ async function read(arg: string) {
 }
 async function payload(cmd: string, pos: string[], o: Record<string, string>) {
   const b: Data = {};
+  if (o["if-epoch"]) b.ifEpoch = o["if-epoch"];
   if (o["if-rev"]) b.ifRev = number(o["if-rev"], "if-rev");
   if (o.force) b.force = true;
   if (o["dry-run"]) b.dryRun = true;
   check(!o.force || b.ifRev === undefined, "Use only one of --force and --if-rev");
   if (["clear", "import", "replace", "restore"].includes(cmd))
-    check(o.force || b.ifRev !== undefined, "Supply --if-rev N or --force");
+    check(
+      o.force || (b.ifRev !== undefined && b.ifEpoch),
+      "Supply --if-rev N and --if-epoch E from board describe, or --force",
+    );
   if (cmd === "block") {
     check(pos[0] === "put", "Expected block put ID SOURCE");
     b.target = pos[1];
@@ -178,6 +182,7 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
         b.ops = value.ops;
         b.id = value.id;
         b.ifRev ??= value.ifRev;
+        b.ifEpoch ??= value.ifEpoch;
       } else if (cmd === "replace" || cmd === "import") {
         check(Array.isArray(value.elements), "Expected scene elements");
         b.elements = value.elements;
@@ -288,6 +293,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       "Use --fields id,elements,viewers",
     );
     const query = new URLSearchParams();
+    if (o.epoch) query.set("epoch", o.epoch);
     if (["changes", "wait"].includes(cmd) || o.since)
       query.set(cmd === "log" ? "after" : "since", String(number(o.since, "since")));
     if (o.timeout) {
@@ -331,6 +337,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         code: data.code ?? "request_failed",
         message: data.message ?? data.error ?? res.statusText,
         rev: data.rev,
+        epoch: data.epoch,
         help: [hint],
       });
       return 1;
@@ -367,6 +374,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       print({
         board,
         rev: data.rev,
+        epoch: data.epoch,
         tx: data.id,
         touched: data.touched,
         duplicate: data.duplicate ?? false,
@@ -379,6 +387,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         "board",
         cmd,
         ...pos.map((p) => "'" + p.replaceAll("'", "'\\''") + "'"),
+        ...(o.epoch ? ["--epoch", o.epoch] : []),
         ...(o.since ? ["--since", o.since] : []),
       ].join(" ") + scope;
     if (cmd === "describe" && !o.json && !o.full) {
