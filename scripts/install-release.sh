@@ -32,8 +32,8 @@ esac
 [[ $(bun --version) == "$(cat "$dest/.bun-version")" ]]
 # A rollback cannot undo a database migration. Inspect the target's own
 # schema support against the configured store without opening it for writes.
-(
-  cd "$dest"
+schema_check() (
+  cd "$1" || exit 1
   bun -e '
     import {Database} from "bun:sqlite";
     import {join} from "node:path";
@@ -48,6 +48,7 @@ esac
       } finally {db.close()}
     }'
 )
+schema_check "$dest"
 # Boot on a disposable loopback port before changing the selected build.
 env -i HOME="$stage" PATH="$PATH" AGENT_BOARDS_CONFIG="$stage/config.toml" AGENT_BOARDS_STATE_DIR="$stage/state" AGENT_BOARDS_STORE_DIR="$stage/store" AGENT_BOARDS_PORT=0 AGENT_BOARDS_LISTEN=127.0.0.1 \
   bun "$dest/src/sidecar/main.ts" >"$stage/probe.log" 2>&1 &
@@ -69,16 +70,32 @@ trap 'rm -rf "$stage"' EXIT
 if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
   (cd "$dest" && bun -e 'import {activateRelease} from "./src/daemon/service.ts"; if(typeof activateRelease!=="function") throw Error("Target lacks verified service activation")')
 fi
+prior=""
+if [[ -L "$root/current" ]]; then prior=$(cd "$root/current" && pwd -P); fi
 ln -s "$dest" "$stage/current"
 bun -e 'require("node:fs").renameSync(process.argv[1],process.argv[2])' "$stage/current" "$root/current"
 if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
-  (
-    cd "$root/current"
+  if ! (
+    cd "$root/current" || exit 1
     AGENT_BOARDS_SERVICE_ROOT="$root/current" bun -e '
       import {activateRelease,currentSpec} from "./src/daemon/service.ts";
       import {runtimeConfig} from "./src/config.ts";
       import {BUILD} from "./src/version.ts";
       const config=runtimeConfig();
       await activateRelease(currentSpec(),config.logsDir,BUILD,config.port);'
-  )
+  ); then
+    echo "Activation failed. Running version unverified. Check /health and service logs." >&2
+    # A supervisor may still be starting the target. Never select an older
+    # reader if even a pending migration could leave it unable to start.
+    if [[ -n "$prior" ]] && schema_check "$prior" &&
+      bun -e 'const [old,next]=await Promise.all(process.argv.slice(1).map(p=>import(p+"/src/core/schema.ts")));
+        process.exit(old.SCHEMA_VERSION>=next.SCHEMA_VERSION?0:1)' "$prior" "$dest"; then
+      ln -s "$prior" "$stage/prior"
+      bun -e 'require("node:fs").renameSync(process.argv[1],process.argv[2])' "$stage/prior" "$root/current"
+      echo "Restored selection to $prior. Retry rollback with its tag to activate and verify." >&2
+    else
+      echo "Selection remains $dest. No safe previous reader confirmed. Retry rollback $tag after correcting service errors. Restore a compatible backup before downgrading." >&2
+    fi
+    exit 1
+  fi
 fi
