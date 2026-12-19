@@ -114,7 +114,7 @@ describe("build identity", () => {
       const body = (await (await fetch(new URL(path, server.url))).json()) as Record<string, string>;
       expect(body.version).toBe(pkg.version);
       expect(body.git).toMatch(/^([0-9a-f]{7,}(-dirty)?|unknown)$/);
-      expect(Number.isNaN(Date.parse(body.startedAt))).toBe(false);
+      expect(Number.isNaN(Date.parse(body.startedAt ?? ""))).toBe(false);
     }
   });
 });
