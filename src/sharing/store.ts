@@ -6,7 +6,8 @@ import { isLocalBoardId } from "../canvas/protocol";
 import { publicOrigin } from "./public-origin";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 const WEEK = 7 * 86400000;
-export function openStore(path?: string) {
+export function openStore(file?: string) {
+  let path = file;
   if (!path) {
     const dir = homedir() + "/.local/state/agent-boards-mobile";
     mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -29,6 +29,7 @@ else `/usr/bin/chromium` / `google-chrome`, else Playwright's cache (`bunx playw
 ```sh
 bun install                 # also installs mobile/ (postinstall)
 bun run check               # tsc + all tests; the viewer test builds its own bundle into a temp dir
+bun run ci                  # what CI runs: frozen install, biome lint, check
 (cd mobile && bun run build) # only needed to serve the viewer from mobile/dist
 ln -sfn "$PWD/cli/excalidraw.ts" ~/.local/bin/excalidraw
 ```
