@@ -162,7 +162,14 @@ interface EditorElement extends Element {
 }
 interface EditorApi {
   getSceneElements(): EditorElement[];
-  getAppState(): { offsetLeft: number; offsetTop: number; scrollX: number; scrollY: number; zoom: { value: number } };
+  getAppState(): {
+    collaborators: Map<string, { pointer?: object; selectedElementIds?: Record<string, boolean> }>;
+    offsetLeft: number;
+    offsetTop: number;
+    scrollX: number;
+    scrollY: number;
+    zoom: { value: number };
+  };
   setViewport(opts: { target: EditorElement[]; fit: "scale-down"; animation: false }): void;
 }
 
@@ -304,6 +311,28 @@ async function liveEdits({ rest, page, tab2, pushed }: Run) {
   check("browser drag reaches the server", true, `x 200 -> ${moved}`);
   await untilScene(tab2, "tab2 sees drag", (v) => v.find((e) => e.id === pushed)?.x === moved);
   check("tabs stay in sync", true);
+  if (new URL(page.url()).pathname.startsWith("/b/")) {
+    await tab2.waitForFunction(
+      (id) =>
+        Array.from(
+          (globalThis as unknown as { reviewEditor: EditorApi }).reviewEditor.getAppState().collaborators.values(),
+        ).some((peer) => peer.pointer && peer.selectedElementIds?.[id]),
+      pushed,
+      { timeout: 5000 },
+    );
+    check("peer sees the cursor and selected shape", true);
+    await rest("POST", "/api/camera", { action: "zoom", zoom: 0.73, duration: 0 });
+    for (const tab of [page, tab2])
+      await tab.waitForFunction(
+        () =>
+          Math.abs(
+            (globalThis as unknown as { reviewEditor: EditorApi }).reviewEditor.getAppState().zoom.value - 0.73,
+          ) < 0.001,
+        undefined,
+        { timeout: 5000 },
+      );
+    check("both viewers apply the same camera shot", true);
+  }
   return moved;
 }
 

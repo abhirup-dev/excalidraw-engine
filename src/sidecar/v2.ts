@@ -147,8 +147,8 @@ export class V2Server {
         s.hello = true;
         s.client = m.client;
         s.actor = { kind: actorKind(m.client.kind), ...(m.client.name ? { name: m.client.name } : {}) };
-        // Only caps this engine implements are granted (paints and presence follow).
-        const implemented: readonly string[] = ["server-undo"];
+        // Only caps this engine implements are granted (paints follow).
+        const implemented: readonly string[] = ["server-undo", "presence"];
         s.caps = (m.caps ?? []).filter((c) => (CAPS as readonly string[]).includes(c) && implemented.includes(c));
         s.message({
           type: "welcome",
@@ -187,9 +187,12 @@ export class V2Server {
       case "ping":
         s.message({ type: "pong", ...(m.t === undefined ? {} : { t: m.t }) });
         return;
-      case "pong":
       case "presence":
-        // Presence arrives with its own item; until then it is accepted and ignored.
+        if (!this.boards.v2Subscribed(s, m.board))
+          return this.end(ws, s, "not_subscribed", "Subscribe before sending presence", { board: m.board });
+        this.boards.v2Presence(s, m.board, { ...m, left: false });
+        return;
+      case "pong":
         return;
     }
   }

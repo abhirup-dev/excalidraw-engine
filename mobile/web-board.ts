@@ -4,6 +4,7 @@ import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from
 import { randomId } from "../client/id";
 import { leaseLocks, Outbox, outboxKey } from "../client/outbox";
 import { IndexedDbStorage } from "../client/outbox-idb";
+import { MAX_PRESENCE_IDS } from "../src/protocol/v2";
 import { Session } from "../client/session";
 import { frameShot, interpolateCamera, type Shot } from "../src/canvas/camera";
 
@@ -72,6 +73,29 @@ export function connectBoard(
       }
     };
   }
+  let cursor: { x: number; y: number } | null = null;
+  let last = "",
+    timer: number | undefined;
+  const peers = new Map<string, unknown>();
+  function renderPeers() {
+    api.updateScene({ collaborators: new Map(peers) } as Parameters<typeof api.updateScene>[0]);
+  }
+  function publish() {
+    if (timer !== undefined || stopped) return;
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      const state = api.getAppState();
+      const selection = Object.keys(state.selectedElementIds)
+        .filter((id) => state.selectedElementIds[id])
+        .slice(0, MAX_PRESENCE_IDS);
+      const editing = state.editingTextElement ? [state.editingTextElement.id] : [];
+      const signature = JSON.stringify([cursor, selection, editing]);
+      if (signature === last) return;
+      last = signature;
+      session?.sendBoardMessage({ type: "presence", cursor, selection, editing });
+    }, 50);
+  }
+  const off = api.onChange(publish);
   async function start() {
     const owner = identity(sessionStorage, "agentboards:tab");
     const id = identity(localStorage, "agentboards:install");
@@ -85,6 +109,7 @@ export function connectBoard(
       url,
       board,
       client: { id, kind: "web" },
+      caps: ["presence"],
       outbox: box,
       ...binding.handlers,
       onSnapshot(state, info) {
@@ -97,6 +122,18 @@ export function connectBoard(
         }
       },
       onMessage(msg) {
+        if (msg.type === "presence") {
+          if (msg.left) peers.delete(msg.session);
+          else
+            peers.set(msg.session, {
+              username: msg.client.name ?? msg.client.kind,
+              pointer: msg.cursor ? { ...msg.cursor, tool: "pointer" } : undefined,
+              selectedElementIds: Object.fromEntries(
+                [...(msg.selection ?? []), ...(msg.editing ?? [])].map((id) => [id, true]),
+              ),
+            });
+          renderPeers();
+        }
         if (msg.type === "camera") camera(msg as unknown as Shot);
       },
       onRecovery(record) {
@@ -104,6 +141,14 @@ export function connectBoard(
       },
       onStatus(s) {
         if (stopped) return;
+        if (s.state === "offline" || s.state === "syncing") {
+          last = "";
+          if (peers.size) {
+            peers.clear();
+            renderPeers();
+          }
+        }
+        if (s.state === "live") publish();
         const el = document.getElementById("status")!;
         el.dataset.live = String(s.state === "live" && !s.storageError);
         el.textContent = s.storageError || (s.state === "live" ? "Live" : s.pending ? s.pending + " pending" : s.state);
@@ -121,11 +166,17 @@ export function connectBoard(
     if (!stopped) notice(String(error));
   });
   return {
+    pointer({ x, y }: { x: number; y: number }) {
+      cursor = { x, y };
+      publish();
+    },
     get status() {
       return session?.status ?? { state: "connecting" };
     },
     stop() {
       stopped = true;
+      off();
+      window.clearTimeout(timer);
       binding.stop();
       session?.stop();
       reviews?.close();

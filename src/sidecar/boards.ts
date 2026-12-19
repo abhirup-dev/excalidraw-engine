@@ -81,6 +81,7 @@ export interface Viewer {
 
 /** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
 export interface V2Sub {
+  readonly id?: string;
   readonly client: ClientInfo;
   readonly actor: { readonly kind: string; readonly name?: string };
   /** Caps granted in `welcome`; `server-undo` makes its transactions undoable (src/sidecar/undo.ts). */
@@ -885,9 +886,32 @@ export class Registry implements Boards {
     b.v2Subscribe(sub, since);
   }
 
+  /** Presence is session-local, never part of a snapshot or a revision. */
+  v2Presence(sub: V2Sub, id: string, state: import("../protocol/v2.ts").PresenceState & { left?: boolean }) {
+    const board = this.live.get(id);
+    if (!board?.v2.has(sub) || !sub.id || !sub.caps?.includes("presence")) return;
+    const { cursor, selection, editing, viewport, left } = state;
+    const data = JSON.stringify({
+      type: "presence",
+      board: id,
+      session: sub.id,
+      client: sub.client,
+      cursor,
+      selection,
+      editing,
+      viewport,
+      left,
+    });
+    for (const peer of board.v2) if (peer !== sub && peer.caps?.includes("presence")) peer.send(data);
+  }
+
   /** Stops one board's deltas to a v2 session, or all of them (the session ended). */
   v2Unsubscribe(sub: V2Sub, id?: string): void {
-    for (const b of this.live.values()) if (id === undefined || b.id === id) b.v2.delete(sub);
+    for (const b of this.live.values())
+      if (id === undefined || b.id === id) {
+        this.v2Presence(sub, b.id, { left: true });
+        b.v2.delete(sub);
+      }
   }
 
   /** Whether the v2 session is subscribed to the board. */

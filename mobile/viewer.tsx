@@ -191,6 +191,7 @@ function launch(raw: string) {
         <div id="notice" hidden role="alert" />
         <div id="editor" inert>
           <Excalidraw
+            onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
               connect(editor);
               setReady(true);
