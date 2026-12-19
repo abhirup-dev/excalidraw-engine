@@ -148,6 +148,7 @@ export class Outbox {
   private bytes = 0;
   private writes: Promise<void> = Promise.resolve();
   private writeError: unknown = null;
+  private quarantine: Error | null = null;
   private release: (() => void) | null = null;
   /** The last storage write failure, while it can still matter (queued edits may not survive a reload). */
   storageError: string | null = null;
@@ -194,7 +195,7 @@ export class Outbox {
     locks: OutboxLocks,
     cap: Partial<OutboxCap> = {},
   ): Promise<Outbox> {
-    const keys = Array.from({ length: MAX_SLOTS }, (_, i) => i === 0 ? base : `${base}#${i + 1}`);
+    const keys = Array.from({ length: MAX_SLOTS }, (_, i) => (i === 0 ? base : `${base}#${i + 1}`));
     for (const key of locks.prioritize ? await locks.prioritize(keys) : keys) {
       const release = await locks.tryHold(key);
       if (!release) continue;
@@ -233,6 +234,7 @@ export class Outbox {
 
   /** Queues a transaction made against `epoch` (null when the client has not synced yet). Throws at the cap. */
   add(tx: PendingTx, epoch: string | null): void {
+    if (this.quarantine) throw this.quarantine;
     const bytes = sizeOf(tx);
     if (this.ops + tx.ops.length > this.cap.maxOps || this.bytes + bytes > this.cap.maxBytes) {
       this.full = true;
@@ -283,11 +285,19 @@ export class Outbox {
     this.bytes = 0;
     this.full = false;
     let location = "";
+    // Publish the new epoch only after every old row has a durable recovery copy
+    // and has been removed. Further writes must never bypass a failed transition.
+    this.queueEpoch = this.storedEpoch = epoch;
     const saved = this.write(async () => {
-      location = await this.storage.saveRecovery(record);
-      for (const seq of seqs) await this.storage.deleteTx(this.key, seq);
+      try {
+        location = await this.storage.saveRecovery(record);
+        for (const seq of seqs) await this.storage.deleteTx(this.key, seq);
+        await this.storage.setEpoch(this.key, epoch);
+      } catch (error) {
+        this.quarantine = new Error(`Recovery failed. Reload before editing: ${String(error)}`);
+        throw this.quarantine;
+      }
     });
-    this.setEpoch(epoch);
     return saved.then((ok) => {
       if (!ok) throw this.writeError;
       return { ...record, location };
@@ -318,17 +328,22 @@ export class Outbox {
    * the queue is empty again (then nothing queued can be lost). Resolves true when the write succeeded.
    */
   private write(op: () => Promise<void>): Promise<boolean> {
-    const done = this.writes.then(op).then(
-      () => {
-        if (this.storageError !== null && !this.txs.length) this.setStorageError(null);
-        return true;
-      },
-      (e) => {
-        this.writeError ??= e;
-        this.setStorageError(`Could not save queued edits: ${e instanceof Error ? e.message : String(e)}`);
-        return false;
-      },
-    );
+    const done = this.writes
+      .then(() => {
+        if (this.quarantine) throw this.quarantine;
+        return op();
+      })
+      .then(
+        () => {
+          if (this.storageError !== null && !this.txs.length) this.setStorageError(null);
+          return true;
+        },
+        (e) => {
+          this.writeError ??= e;
+          this.setStorageError(`Could not save queued edits: ${e instanceof Error ? e.message : String(e)}`);
+          return false;
+        },
+      );
     this.writes = done.then(() => undefined);
     return done;
   }

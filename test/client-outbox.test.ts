@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { FileStorage } from "../client/outbox-file.ts";
 import { IndexedDbStorage } from "../client/outbox-idb.ts";
 import {
@@ -408,4 +408,56 @@ test("a full outbox shows read-only with the reason while synced", async () => {
   await c.live();
   expect(c.s.status.detail).toBeNull();
   c.s.stop();
+});
+
+for (const fault of ["save", "delete", "epoch"])
+  test("failed recovery never relabels queued edits: " + fault, async () => {
+    const disk = new MemoryStorage();
+    const box = await Outbox.open(disk, "k");
+    box.add(tx("one"), "old");
+    box.add(tx("two"), "old");
+    await box.flush();
+    const fail = async () => {
+      throw new Error("injected " + fault);
+    };
+    if (fault === "save") disk.saveRecovery = fail;
+    if (fault === "delete") {
+      const del = disk.deleteTx.bind(disk);
+      disk.deleteTx = (key, seq) => (seq === 2 ? fail() : del(key, seq));
+    }
+    if (fault === "epoch") disk.setEpoch = fail;
+    const recovery = box.settle("new")!;
+    box.settle("new");
+    await expect(recovery).rejects.toThrow("injected");
+    await box.flush().catch(() => {});
+    const reopened = await Outbox.open(disk, "k");
+    expect(reopened.epoch).toBe("old");
+    expect(box.storageError).toContain("injected");
+    const all = new Set([...reopened.list(), ...disk.recoveries.flatMap((r) => r.txs)].map((t) => t.id));
+    expect([...all].sort()).toEqual(["one", "two"]);
+    expect(() => box.add(tx("later"), "new")).toThrow("injected");
+  });
+
+test("an IndexedDB abort after recovery request success leaves the old rows intact", async () => {
+  const storage = new IndexedDbStorage("abort-after-success", new IDBFactory());
+  const box = await Outbox.open(storage, "k");
+  box.add(tx("old"), "before");
+  await box.flush();
+  const proto = IDBObjectStore.prototype;
+  const original = proto.add;
+  try {
+    proto.add = function (this: typeof proto, ...args: Parameters<typeof original>) {
+      const request = original.apply(this, args);
+      if (this.name === "recovery") request.addEventListener("success", () => this.transaction.abort());
+      return request;
+    };
+    await expect(box.settle("after")!).rejects.toThrow("aborted");
+  } finally {
+    proto.add = original;
+  }
+  expect(await storage.recoveries()).toEqual([]);
+  const again = await Outbox.open(storage, "k");
+  expect(again.epoch).toBe("before");
+  expect(again.list().map((t) => t.id)).toEqual(["old"]);
+  storage.close();
 });
