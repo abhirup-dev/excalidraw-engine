@@ -1,3 +1,4 @@
+import { applyPatch } from "./operations.ts";
 // The board REST API, one per board under /b/<board>/: the routes and answers of mcp-excalidraw-server 2.1.2
 // that the excalidraw skill's CLI uses (element CRUD, batch, search, clear, snapshots, headless screenshots,
 // health). A plain (boards, Request) -> Response function, so tests need no port.
@@ -153,6 +154,11 @@ async function elements(
     return one(await write((d) => d.create(input)));
   }
   if (key === "GET /search") return all(b.search(q));
+  if (key === "POST /patch") {
+    const patch = await body(req);
+    const result = await write((d) => applyPatch(d, patch));
+    return json({ success: true, created: result.created.map(readView), updated: result.updated.map(readView) });
+  }
   if (key === "POST /batch") {
     const { elements: els, replace = false, blocks } = await body(req);
     if (typeof replace !== "boolean") throw new BoardError("replace must be a boolean");

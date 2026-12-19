@@ -9,9 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import { type Alignment, align, type Direction, distribute, duplicate, group, setLocked, ungroup } from "./arrange.ts";
 import { BoardClient, BoardHttpError, UnreachableError } from "./client.ts";
-import { attachFiles, collectFiles } from "../core/media.ts";
+import { collectFiles } from "../core/media.ts";
 import { labelOverflowWarnings } from "./overflow.ts";
-import { describeScene, prepareElement, prepareUpdate } from "./prepare.ts";
+import { portableElements } from "./operations.ts";
+import { describeScene, prepareElement } from "./prepare.ts";
 import { renderingWarnings } from "./render.ts";
 import { sceneFile } from "./scene-file.ts";
 import { type BoardElement, type DiagramBlock, isBlockId } from "./store.ts";
@@ -110,24 +111,6 @@ function parseJson(raw: string, what: string): unknown {
 
 // --- element commands ------------------------------------------------------------------------------------
 
-async function applyUpdates(
-  c: BoardClient,
-  entries: Record<string, unknown>[],
-  known: Map<string, BoardElement>,
-): Promise<BoardElement[]> {
-  const updated: BoardElement[] = [];
-  for (const u of entries) {
-    const { id, set, ...rest } = u as { id?: unknown; set?: unknown } & Record<string, unknown>;
-    if (typeof id !== "string" || !id) throw new UsageError('Every update entry needs an "id"');
-    if (set !== undefined && (Object.keys(rest).length || !set || typeof set !== "object"))
-      throw new UsageError('Use either direct update fields or "set" (an object), not both');
-    const existing = known.get(id);
-    if (!existing) throw new Error(`Element ${id} not found`);
-    updated.push(await c.update(id, prepareUpdate((set ?? rest) as Record<string, unknown>, existing.type, existing)));
-  }
-  return updated;
-}
-
 async function applyPatch({ c, pos, input }: Ctx): Promise<void> {
   const raw = await input(pos[0], "patch");
   const patch = (Array.isArray(raw) ? { create: raw } : raw) as {
@@ -137,10 +120,7 @@ async function applyPatch({ c, pos, input }: Ctx): Promise<void> {
   };
   if (!patch.create?.length && !patch.update?.length && !patch.delete?.length)
     throw new UsageError("Patch has no create/update/delete operations");
-  const created = patch.create?.length ? await c.batch(patch.create.map(prepareElement)).catch(asUsage) : [];
-  const known = new Map((await c.elements()).map((e) => [e.id, e]));
-  const updated = await applyUpdates(c, patch.update ?? [], known);
-  for (const id of patch.delete ?? []) await c.remove(id);
+  const { created, updated } = await c.patch(patch).catch(asUsage);
   const deleted = patch.delete?.length ?? 0;
   await finish(c, { success: true, created: created.length, updated: updated.length, deleted, elements: created }, [
     ...created,
@@ -152,7 +132,7 @@ async function add({ c, pos, flags, input }: Ctx): Promise<void> {
   const one = str(flags.one);
   const raw = one !== undefined ? [parseJson(one, "in --one")] : await input(pos[0], "elements");
   const els = (Array.isArray(raw) ? raw : [raw]) as Record<string, unknown>[];
-  const created = await c.batch(els.map(prepareElement)).catch(asUsage);
+  const { created } = await c.patch({ create: els }).catch(asUsage);
   await finish(c, { success: true, count: created.length, elements: created }, created);
 }
 
@@ -164,8 +144,8 @@ async function update({ c, pos, flags, input }: Ctx): Promise<void> {
     string,
     unknown
   >;
-  const existing = await c.get(id);
-  const element = await c.update(id, prepareUpdate(fields, existing.type, existing));
+  const { updated } = await c.patch({ update: [{ id, set: fields }] });
+  const element = updated[0]!;
   await finish(c, { success: true, element }, [element]);
 }
 
@@ -259,11 +239,13 @@ async function importScene({ c, pos, flags, text }: Ctx): Promise<void> {
   if (!raw.trim()) throw new UsageError("No scene provided (pass a .excalidraw file or pipe JSON to stdin)");
   const data = parseJson(raw, "scene") as { elements?: unknown; herdrDraw?: { blocks?: unknown } } | unknown[] | null;
   const els = Array.isArray(data) ? data : data?.elements;
-  const blocks = Array.isArray(data) ? undefined : data?.herdrDraw?.blocks;
+  const blocks = Array.isArray(data)
+    ? undefined
+    : (data?.herdrDraw?.blocks ?? (data as { blocks?: unknown } | null)?.blocks);
   if (!Array.isArray(els) || (!els.length && !Array.isArray(blocks)))
     throw new Error("No elements found in the import data");
   const mode = flags.replace ? "replace" : "merge";
-  const attached = attachFiles(els, Array.isArray(data) ? undefined : (data as { files?: unknown })?.files, true);
+  const attached = portableElements(els, Array.isArray(data) ? undefined : (data as { files?: unknown })?.files);
   await c.batch(attached, mode === "replace", blocks);
   print({ success: true, imported: els.length, files: Object.keys(collectFiles(attached)).length, mode });
 }
@@ -461,7 +443,7 @@ export const COMMANDS: Record<string, Command> = {
     summary: "Delete elements by id",
     run: async ({ c, pos }) => {
       if (!pos.length) throw new UsageError("Usage: delete <id> [<id> ...]");
-      for (const id of pos) await c.remove(id);
+      await c.patch({ delete: pos });
       print({ success: true, deleted: pos, count: pos.length });
     },
   },

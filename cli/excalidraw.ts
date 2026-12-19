@@ -198,7 +198,7 @@ export async function legacy(input: string[]) {
     }
     return 0;
   }
-  if (cmd === "import") {
+  if (cmd === "import" && input[0] !== "canvas") {
     // Only an explicit --board narrows the import (not EXCALIDRAW_BOARD or a Herdr terminal id).
     const flagged = input.some((a) => a === "--board" || a.startsWith("--board="));
     const { formatReport, parseImportArgs, runImport } = await import("../src/legacy-import.ts");

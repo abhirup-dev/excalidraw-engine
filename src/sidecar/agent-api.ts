@@ -1,11 +1,11 @@
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { handle, restAuthor } from "../board/http.ts";
-import { prepareElement, prepareUpdate } from "../board/prepare.ts";
+import { applyPatch, portableElements } from "../board/operations.ts";
 import { readView } from "../board/shorthand.ts";
 import { type Board, BoardError } from "../board/store.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
-import { sniffMime } from "../core/blobs.ts";
-import { attachFiles, attachment, decodeDataURL, withoutAgentFile } from "../core/media.ts";
+
+import { withoutAgentFile } from "../core/media.ts";
 import { opsProblem } from "../protocol/ops.ts";
 import { type ClientMessage, clientMessageProblems, MAX_MESSAGE_BYTES } from "../protocol/v2.ts";
 import { BUILD } from "../version.ts";
@@ -32,23 +32,22 @@ async function edit(draft: Board, action: string, b: Body, images: object[]) {
   switch (action) {
     case "add":
     case "image":
-      draft.create(prepareElement(object(b.element)));
+      applyPatch(draft, { create: [object(b.element)] });
       break;
-    case "update": {
-      const existing = draft.get(name(b.target));
-      draft.update(existing.id, prepareUpdate(object(b.fields), existing.type, existing));
+    case "update":
+      applyPatch(draft, { update: [{ id: name(b.target), set: object(b.fields) }] });
       break;
-    }
     case "delete":
-      draft.remove(name(b.target));
+      applyPatch(draft, { delete: [name(b.target)] });
       break;
     case "arrange": {
       if (!Array.isArray(b.moves) || !b.moves.length) throw new BoardError("Expected moves");
-      for (const move of b.moves) {
+      const update = b.moves.map((move) => {
         const { id, x, y } = object(move);
         if (!Number.isFinite(x) || !Number.isFinite(y)) throw new BoardError("Expected finite coordinates");
-        draft.update(name(id), { x, y });
-      }
+        return { id: name(id), x, y };
+      });
+      applyPatch(draft, { update });
       break;
     }
     case "clear":
@@ -56,28 +55,13 @@ async function edit(draft: Board, action: string, b: Body, images: object[]) {
       break;
     case "replace":
     case "import": {
-      if (!Array.isArray(b.elements)) throw new BoardError("Expected elements");
-      const elements = b.elements.map(object);
-      for (const el of elements)
-        if (el.type === "image" && (typeof el.fileId !== "string" || !el.fileId))
-          throw new BoardError("Image requires fileId");
-      try {
-        const attached = attachFiles(elements, b.files, true);
-        for (const el of attached) {
-          if (el.type !== "image") continue;
-          const file = attachment(el);
-          if (!file || sniffMime(decodeDataURL(file.dataURL).bytes) !== file.mimeType)
-            throw new BoardError("Invalid raster image: " + String(el.fileId));
-          images.push(el);
-        }
-        draft.batch(
-          attached.map(withoutAgentFile),
-          true,
-          b.blocks ?? (b.herdrDraw === undefined ? undefined : object(b.herdrDraw).blocks),
-        );
-      } catch (e) {
-        throw new BoardError(e instanceof Error ? e.message : String(e));
-      }
+      const attached = portableElements(b.elements, b.files);
+      images.push(...attached.filter((el) => el.type === "image"));
+      draft.batch(
+        attached.map(withoutAgentFile),
+        true,
+        b.blocks ?? (b.herdrDraw === undefined ? undefined : object(b.herdrDraw).blocks),
+      );
       break;
     }
     case "snapshot":
