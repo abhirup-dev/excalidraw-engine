@@ -17,6 +17,11 @@ function packageVersion(): string {
 function gitSha(env = process.env): string {
   if (env.AGENT_BOARDS_GIT) return env.AGENT_BOARDS_GIT;
   try {
+    return readFileSync(join(root, "REVISION"), "utf8").trim();
+  } catch {
+    // A source checkout gets its identity from git.
+  }
+  try {
     const r = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"], { cwd: root, stderr: "ignore" });
     const sha = r.exitCode === 0 ? r.stdout.toString().trim() : "";
     if (!sha) return "unknown";

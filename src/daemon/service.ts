@@ -99,7 +99,11 @@ export function currentSpec(env = process.env): UnitSpec {
     "AGENT_BOARDS_PUBLIC_ORIGIN",
   ])
     if (env[k]) extra[k] = env[k] as string;
-  return { bun: resolve(process.execPath), root: resolve(import.meta.dir, "../.."), env: extra };
+  return {
+    bun: resolve(process.execPath),
+    root: env.AGENT_BOARDS_SERVICE_ROOT ?? resolve(import.meta.dir, "../.."),
+    env: extra,
+  };
 }
 
 type Run = (cmd: string, args: string[]) => { status: number | null; stdout: string; stderr: string };
