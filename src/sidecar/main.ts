@@ -5,7 +5,8 @@
 // paths run here with the Excalidraw SDK (in the mod's slow JS runtime one rectangle takes seconds).
 //   bun src/sidecar/main.ts        port, listen addresses, state dir: src/config.ts (config.toml + env)
 import type { ServerWebSocket } from "bun";
-import { prepareEditorScene } from "../board/editor-scene.ts";
+import { prepareElements } from "../board/editor-scene.ts";
+import type { CanvasElement } from "../canvas/types.ts";
 import { SIDECAR_SERVICE } from "../board/http.ts";
 import { loadConfig } from "../config.ts";
 import { BUILD } from "../version.ts";
@@ -40,13 +41,14 @@ export function startEngine(host: Host = {}) {
   process.on("uncaughtException", (e) => log(`uncaught: ${e.stack ?? String(e)}`));
   process.on("unhandledRejection", (e) => log(`unhandled rejection: ${String(e)}`));
 
-  const convert = async (raw: readonly RawElement[]) => {
-    const scene = await prepareEditorScene(withSeeds(raw));
-    return scene.map((el) => (el.type === "image" && host.cacheImage ? { ...el, cacheKey: host.cacheImage(el) } : el));
-  };
+  const convert = (raw: readonly RawElement[]) => prepareElements(withSeeds(raw));
+  const cacheImage = host.cacheImage;
+  const decorate = cacheImage
+    ? (el: CanvasElement) => (el.type === "image" ? ({ ...el, cacheKey: cacheImage(el) } as CanvasElement) : el)
+    : undefined;
 
   const saver = new BoardSaver(config.boardsDir, log);
-  const boards = new Registry(convert, log, host.relay, saver);
+  const boards = new Registry(convert, log, host.relay, saver, decorate);
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
       saver.flush();

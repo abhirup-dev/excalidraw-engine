@@ -52,16 +52,23 @@ function editorFields(raw: RawElement, prepared: Element, active: ReadonlySet<st
   };
 }
 
-/** Keep editor-authored fields where possible while expanding shorthand and rendering Herdr's paths. */
-export async function prepareEditorScene(raw: readonly RawElement[]) {
+/**
+ * Raw elements (shorthand or complete) to complete elements, keeping editor-authored fields where possible. Works on
+ * any subset of a board: no paints, no filtering, every type kept. Ingest (src/core/ingest.ts) is the caller.
+ */
+export async function prepareElements(raw: readonly RawElement[]): Promise<Element[]> {
   const ordered = layerOrder(raw);
   const originals = new Map(ordered.map((element) => [element.id, element]));
   const converted = (await prepare(ordered)) as Element[];
   const active = new Set(converted.filter((element) => element.isDeleted !== true).map(({ id }) => id));
-  const merged = converted.map((element) => {
+  return converted.map((element) => {
     const source = originals.get(element.id);
     return source ? editorFields(source, element, active) : { ...element, index: null };
   });
-  const prepared: { type: string; isDeleted?: boolean }[] = layerOrder(merged);
+}
+
+/** Keep editor-authored fields where possible while expanding shorthand and rendering Herdr's paths. */
+export async function prepareEditorScene(raw: readonly RawElement[]) {
+  const prepared: { type: string; isDeleted?: boolean }[] = layerOrder(await prepareElements(raw));
   return withPaints(prepared.filter(isCanvasElement));
 }
