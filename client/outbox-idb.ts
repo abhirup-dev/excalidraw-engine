@@ -124,7 +124,7 @@ export class IndexedDbStorage implements OutboxStorage {
     });
   }
 
-  async claim(base: string, opts: LeaseOptions = {}): Promise<Outbox> {
+  async claim(base: string, opts: LeaseOptions = {}, pendingOnly = false): Promise<Outbox> {
     if (this.owner) throw new Error("Use one storage connection per tab");
     const owner = (this.owner = randomId());
     this.now = opts.now ?? Date.now;
@@ -135,6 +135,7 @@ export class IndexedDbStorage implements OutboxStorage {
       prioritize: async (keys) => {
         const index = (await this.store("tx", "readonly")).index("key");
         const counts = await Promise.all(keys.map(key => done(index.count(key))));
+        if(pendingOnly) return keys.filter((_,i)=>counts[i]);
         return keys.filter((_, i) => counts[i]).concat(keys.filter((_, i) => !counts[i]));
       },
       tryHold: async (key) => {

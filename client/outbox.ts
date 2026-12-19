@@ -120,6 +120,8 @@ export interface OutboxCap {
 }
 export const DEFAULT_CAP: OutboxCap = { maxOps: 5000, maxBytes: 20 * 1024 * 1024 };
 
+export class OutboxSlotsBusy extends Error {}
+
 export class OutboxFullError extends Error {
   constructor(
     readonly ops: number,
@@ -212,7 +214,7 @@ export class Outbox {
         throw error;
       }
     }
-    throw new Error(`Every outbox slot for ${base} is held by another tab (${MAX_SLOTS} at most)`);
+    throw new OutboxSlotsBusy(`Every outbox slot for ${base} is held by another tab (${MAX_SLOTS} at most)`);
   }
 
   /** Gives up this outbox's slot (after the last write lands); it stays in storage for whoever claims the slot. */
