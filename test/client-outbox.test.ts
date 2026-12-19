@@ -461,3 +461,42 @@ test("an IndexedDB abort after recovery request success leaves the old rows inta
   expect(again.list().map((t) => t.id)).toEqual(["old"]);
   storage.close();
 });
+
+test("failed IndexedDB open cancels renewal and allows immediate reclaim before TTL", async () => {
+  const db = new IDBFactory();
+  const first = new IndexedDbStorage("bad-load", db);
+  let active = 0;
+  const options = {
+    now: () => 0,
+    setInterval: () => ++active,
+    clearInterval: () => {
+      active--;
+    },
+  };
+  first.load = async () => {
+    throw new Error("bad load");
+  };
+  await expect(first.claim("k", options)).rejects.toThrow("bad load");
+  expect(active).toBe(0);
+  const next = await new IndexedDbStorage("bad-load", db).claim("k", options);
+  expect(next.key).toBe("k");
+  await next.close();
+  expect(active).toBe(0);
+});
+
+test("cleanup failure cannot mask the original outbox load failure", async () => {
+  const storage = new MemoryStorage();
+  storage.load = async () => {
+    throw new Error("bad load");
+  };
+  let released = false;
+  await expect(
+    Outbox.claim(storage, "k", {
+      tryHold: async () => async () => {
+        released = true;
+        throw new Error("cleanup failed");
+      },
+    }),
+  ).rejects.toThrow("bad load");
+  expect(released).toBe(true);
+});

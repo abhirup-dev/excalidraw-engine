@@ -199,9 +199,18 @@ export class Outbox {
     for (const key of locks.prioritize ? await locks.prioritize(keys) : keys) {
       const release = await locks.tryHold(key);
       if (!release) continue;
-      const box = await Outbox.open(storage, key, cap);
-      box.release = release;
-      return box;
+      try {
+        const box = await Outbox.open(storage, key, cap);
+        box.release = release;
+        return box;
+      } catch (error) {
+        try {
+          await release();
+        } catch {
+          // Renewal has stopped. The lease can expire if storage also refused cleanup.
+        }
+        throw error;
+      }
     }
     throw new Error(`Every outbox slot for ${base} is held by another tab (${MAX_SLOTS} at most)`);
   }
