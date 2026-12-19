@@ -4,6 +4,7 @@ import { withPaints } from "../src/board/paints.ts";
 import { prepare, render } from "../src/board/render.ts";
 import { sceneFile } from "../src/board/scene-file.ts";
 import { isCanvasElement, type LinearElement } from "../src/canvas/types.ts";
+import { MAX_BLOCK_SOURCE } from "../src/protocol/blocks.ts";
 import { paintedScene } from "./support/scene.ts";
 
 async function prepareCanvas(elements: readonly object[]) {
@@ -122,6 +123,6 @@ describe("Mermaid charts", () => {
     await expect(compileMermaidBlock("sankey-beta\nA,B,3\nB,A,2", "bad")).rejects.toThrow("circular");
     await expect(compileMermaidBlock("sankey-beta\nA,B,-2", "bad")).rejects.toThrow("non-negative");
     await expect(compileMermaidBlock('pie\n"A" : 0', "pie")).rejects.toThrow("positive total");
-    await expect(compileMermaidBlock("A".repeat(25_001), "large")).rejects.toThrow("exceeds");
+    await expect(compileMermaidBlock("A".repeat(MAX_BLOCK_SOURCE + 1), "large")).rejects.toThrow("exceeds");
   });
 });

@@ -1,3 +1,4 @@
+import { MAX_BLOCK_SOURCE } from "../protocol/blocks.ts";
 // One board's elements and snapshots, in memory. Ported from mcp-excalidraw-server 2.1.2's server.ts (MIT,
 // see LICENSE): the same element rules (shorthand kept as stored, arrow start/end resolved to edge points,
 // bound arrows rerouted when a shape moves, text/originalText kept in sync), minus the HTTP and the globals.
@@ -51,7 +52,7 @@ export function readBlocks(value: unknown): DiagramBlock[] {
       ids.has(id) ||
       typeof source !== "string" ||
       !source.trim() ||
-      source.length > 50_000 ||
+      source.length > MAX_BLOCK_SOURCE ||
       typeof x !== "number" ||
       !Number.isFinite(x) ||
       typeof y !== "number" ||

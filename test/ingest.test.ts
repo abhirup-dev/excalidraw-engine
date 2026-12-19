@@ -246,3 +246,12 @@ test("a stored container brought to the front takes its label text with it", asy
   const label = ops.find((o) => o.op === "set" && o.id === "box-label") as { fields: { index?: string } };
   expect(label?.fields.index && label.fields.index > `${top}V`).toBe(true);
 });
+
+test("ingest repairs a one-letter index before generating neighboring keys", async () => {
+  const h = harness();
+  h.board.create({ id: "box", type: "rectangle", x: 0, y: 0, width: 160, height: 80, index: "a" });
+  h.board.create({ id: "top", type: "ellipse", x: 400, y: 0, width: 80, height: 80 });
+  await h.sync();
+  expect(h.get("box").index).toMatch(/^[A-Za-z][0-9A-Za-z]+$/);
+  expect(h.get("top").index).not.toBe(h.get("box").index);
+});

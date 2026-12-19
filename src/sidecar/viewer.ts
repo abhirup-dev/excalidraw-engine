@@ -4,10 +4,9 @@
 import { join } from "node:path";
 import { readReview } from "../../client/annotations/model";
 import { type ClientMessage, parseClientFrame } from "../canvas/protocol.ts";
+import { MAX_OPS, MAX_REVIEW } from "../protocol/ops.ts";
 
 const OPS = new Set(["create", "update", "remove", "label"]);
-const MAX_OPS = 2000;
-const MAX_REVIEW = 500_000;
 
 /** True when the request comes from a browser navigation rather than an API client. */
 export const wantsHtml = (req: Request): boolean =>

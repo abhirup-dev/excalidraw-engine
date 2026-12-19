@@ -4,6 +4,7 @@
 // clock the set was based on, the set still wins but its result lists that field under `overwrote`.
 import { applySet, type CanonicalElement, type Clock, clockOf, sameClock } from "../protocol/index.ts";
 import { editorClock, withClock } from "./clock.ts";
+import { same } from "./same.ts";
 import type { FieldClock, FieldClocks, StoredElement } from "./store.ts";
 
 export interface SetInput {
@@ -29,8 +30,6 @@ export interface SetOutcome {
 /** Whether the change recorded in `c` is part of the history the writer saw at `base`. */
 const seenAt = (c: FieldClock, base: Clock): boolean =>
   c[0] < base.version || (c[0] === base.version && c[1] === base.nonce);
-
-const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** Applies a set to a live stored element. Pure. */
 export function mergeSet(stored: StoredElement, input: SetInput): SetOutcome {

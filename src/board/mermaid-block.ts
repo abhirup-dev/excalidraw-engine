@@ -1,11 +1,11 @@
 import { detectType } from "pele/lazy";
 import type { Point } from "../canvas/types.ts";
+import { MAX_BLOCK_SOURCE } from "../protocol/blocks.ts";
 import { MAX_ELEMENTS, type MermaidOptions, type Skeleton } from "./mermaid-convert.ts";
 import { convertMermaid } from "./render.ts";
 import { RenderPoolError } from "./render-pool.ts";
 import { type BoardElement, BoardError } from "./store.ts";
 
-const MAX_SOURCE = 25_000;
 const hasStableNodeIds = new Set(["flowchart", "swimlane", "sequence", "class", "state", "sankey", "mindmap"]);
 
 /** Compile Mermaid geometry with a local origin. Only source-backed node ids survive regeneration. */
@@ -15,7 +15,7 @@ export async function compileMermaidBlock(
   { elbow, fontSize }: { elbow?: boolean; fontSize?: number } = {},
 ): Promise<BoardElement[]> {
   if (typeof source !== "string" || !source.trim()) throw new BoardError("Mermaid source is required");
-  if (source.length > MAX_SOURCE) throw new BoardError(`Mermaid source exceeds ${MAX_SOURCE} characters`);
+  if (source.length > MAX_BLOCK_SOURCE) throw new BoardError(`Mermaid source exceeds ${MAX_BLOCK_SOURCE} characters`);
   const type = detectType(source);
   if (!type) throw new BoardError("Unrecognized Mermaid diagram type");
   try {
