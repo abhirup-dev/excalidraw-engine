@@ -6,7 +6,6 @@ import { Contents } from "./Contents";
 import React from "react";
 import { Header, Launch } from "./Shell";
 import { connectBoard } from "./web-board";
-import { connectGateway } from "./gateway-board";
 import { frameShot, interpolateCamera } from "../src/canvas/camera";
 import { flowPoint } from "../src/canvas/motion";
 import { createRoot } from "react-dom/client";
@@ -19,7 +18,7 @@ import "./tokens.css";
 import "./app.css";
 import { PhoneDock } from "./PhoneDock";
 import "../client/annotations/comments";
-import { boardConnection, parseBoardPath, parseNativeLink, parseLink } from "../src/sharing/links";
+import { boardConnection, parseBoardPath } from "../client/board-address";
 const themeQuery = matchMedia("(prefers-color-scheme: dark)");
 function useBoardTheme() {
   return React.useSyncExternalStore(subscribeTheme, () =>
@@ -31,9 +30,7 @@ function subscribeTheme(change: () => void) {
   return () => themeQuery.removeEventListener("change", change);
 }
 const native = Capacitor.isNativePlatform();
-const readLink = native
-  ? parseNativeLink
-  : (raw: string) => parseLink(raw, location.origin) ?? parseBoardPath(raw, location.origin);
+const readLink = (raw:string)=>parseBoardPath(raw,native?undefined:location.origin);
 const root = createRoot(document.getElementById("app")!);
 const globals = window as any;
 globals.agentBoardCamera = { frameShot, interpolateCamera };
@@ -77,7 +74,7 @@ function launch(raw: string) {
   if (current) leave();
   current = link.url;
   reviewStatus(true);
-  const { board, token, url } = link;
+  const { board, url } = link;
   document.title = board + " · Agent Boards";
   let api: ExcalidrawImperativeAPI;
   let socket: WebSocket | undefined;
@@ -124,7 +121,7 @@ function launch(raw: string) {
       }
       if (socket?.readyState !== 1 || version < 0 || localStorage.getItem(pendingKey)) return false;
       const next=readReview(value);
-      const msg = token ? JSON.stringify({version,value}) : JSON.stringify({
+      const msg = JSON.stringify({
         version, requestId:randomId(),ops:commentDiff(readReview(localStorage.getItem(reviewKey)),next),labels:next.labels
       });
       localStorage.setItem(pendingKey, msg);
@@ -158,25 +155,7 @@ function launch(raw: string) {
       else localStorage.removeItem(reviewKey);
       window.dispatchEvent(new StorageEvent("storage", { key: reviewKey }));
     }
-    if (!token) {
-      globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, authenticate, onControl, reviewStatus);
-      return;
-    }
-    connectGateway(api, board, socketUrl, token, fit, authenticate, onControl, (s: any) => {
-      if (current !== url) return;
-      const el = document.getElementById("status")!;
-      const problem = s.recoveryError || s.conflict || s.warning || s.error;
-      el.dataset.live = String(s.phase === "synced" && !s.pending && !problem);
-      el.textContent = problem || (s.pending ? s.pending + " pending" : s.phase === "synced" ? "Live" : s.phase);
-      el.title = el.textContent!;
-      if (!s.connected) reviewStatus(true);
-      if (s.phase === "blocked") {
-        version = -1;
-        globals.agentComments?.stop();
-        notice(s.error);
-      }
-      document.getElementById("editor")!.inert = s.rev === null || s.phase === "blocked";
-    });
+    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, authenticate, onControl, reviewStatus);
   }
   function comment(id?: string) {
     if (!api || globals.agentBoardSync?.status.phase === "blocked") return;

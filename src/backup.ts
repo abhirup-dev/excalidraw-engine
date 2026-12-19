@@ -96,7 +96,26 @@ export function backup(file: string, paths: Paths): Manifest {
     }
     let linksDb: ManifestFile | null = null;
     if (existsSync(paths.linksDb)) {
-      copyDatabase(paths.linksDb, join(stage, "links.sqlite"));
+      // Preserve unmigrated discussions in the legacy archive slot without copying grants.
+      const old = new Database(paths.linksDb, { readonly: true });
+      const reviews = new Database(join(stage, "links.sqlite"));
+      try {
+        reviews.exec("CREATE TABLE reviews(board TEXT PRIMARY KEY,version INTEGER,value TEXT)");
+        if (old.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reviews'").get()) {
+          const insert = reviews.query("INSERT INTO reviews VALUES(?,?,?)");
+          reviews.transaction(() => {
+            for (const row of old.query("SELECT board,version,value FROM reviews").all() as {
+              board: string;
+              version: number;
+              value: string;
+            }[])
+              insert.run(row.board, row.version, row.value);
+          })();
+        }
+      } finally {
+        old.close();
+        reviews.close();
+      }
       linksDb = entry(stage, "links.sqlite");
     }
     let store: ManifestFile[] | null = null;

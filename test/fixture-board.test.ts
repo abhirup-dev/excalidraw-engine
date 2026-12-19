@@ -6,7 +6,7 @@ import { validateFractionalIndices } from "@excalidraw/element";
 import { readReview } from "../client/annotations/model.ts";
 import { attachment } from "../src/core/media.ts";
 import { Board, readBlocks } from "../src/board/store.ts";
-import { openStore } from "../src/sharing/store.ts";
+import { openStore } from "./support/legacy-reviews.ts";
 import { BoardSaver } from "../src/sidecar/save.ts";
 import {
   buildReview,

@@ -2,7 +2,7 @@
 // Browser smoke for the web viewer: headless system Chromium (playwright-core, no browser download) against a real
 // engine. Run it with `bun run e2e:smoke` (smoke.test.ts runs it once inside `bun test`). Exit 0 = pass, 1 = fail.
 //
-//   bun run e2e:smoke                                  self-contained: own engine + viewer gateway, fixture board
+//   bun run e2e:smoke                                  self-contained: own engine and direct viewer, fixture board
 //   bun run e2e:smoke -- --restart                     also stop + restart the engine; the page must recover
 //   bun run e2e:smoke -- --strict                      fail on any console error / failed request (or STRICT=1)
 //   bun run e2e:smoke -- --url <viewer> [--rest <board REST base>] [--restart-cmd "<shell>"]
@@ -20,8 +20,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, type BrowserContext, chromium, type Page } from "playwright-core";
-import { gateway } from "../../src/sharing/gateway.ts";
-import { openStore } from "../../src/sharing/store.ts";
 import { FIXTURE_BOARD, SCENE_PATH } from "../fixtures/base.ts";
 import { chromiumExecutable } from "../support/chromium.ts";
 import { type EngineProcess, spawnEngine } from "../support/engine-process.ts";
@@ -102,7 +100,7 @@ async function selfContained(): Promise<Stack> {
   let port = 0;
   let child: EngineProcess | undefined;
   const start = async () => {
-    child = await spawnEngine(scratch, { port, env: { HERDR_DRAW_BOARDS: boards } });
+    child = await spawnEngine(scratch, { port, env: { HERDR_DRAW_BOARDS: boards, AGENT_BOARDS_VIEWER_DIR: dist } });
     port = child.port;
   };
   const stopEngine = async () => {
@@ -110,10 +108,7 @@ async function selfContained(): Promise<Stack> {
   };
   await start();
   const engine = `http://127.0.0.1:${port}`;
-  const store = openStore(":memory:");
-  const server = gateway(store, 0, `ws://127.0.0.1:${port}/`, { root: dist });
-  // The gateway accepts Host 127.0.0.1:<port> only (not localhost), so the link must use it.
-  const viewerUrl = store.grant(FIXTURE_BOARD, `http://127.0.0.1:${server.port}`);
+  const viewerUrl = engine + "/b/" + FIXTURE_BOARD;
   return {
     viewerUrl,
     restBase: `${engine}/b/${FIXTURE_BOARD}`,
@@ -123,7 +118,6 @@ async function selfContained(): Promise<Stack> {
       await start();
     },
     stop: async () => {
-      server.stop(true);
       await stopEngine();
       if (process.env.KEEP !== "1") rmSync(scratch, { recursive: true, force: true });
     },

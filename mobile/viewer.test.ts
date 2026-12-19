@@ -4,8 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright";
-import { gateway } from "../src/sharing/gateway";
-import { openStore } from "../src/sharing/store";
+import { spawnEngine } from "../test/support/engine-process";
 import { chromiumExecutable } from "../test/support/chromium";
 
 const root = join(import.meta.dir, "..");
@@ -41,30 +40,12 @@ async function eventually<T>(label: string, read: () => Promise<T>, accept: (v: 
   throw new Error(`${label}: ${JSON.stringify(value)}`);
 }
 
-test("phone and tablet sync drawing, edits, comments and reload through isolated gateway", async () => {
+test("phone and tablet sync drawing, edits, comments and reload through the direct engine listener", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "mobile-viewer-test-"));
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = probe.port;
-  await probe.stop(true);
-  if (port === 3077) throw new Error("Refusing live sidecar port 3077");
-  const origin = `http://127.0.0.1:${port}`;
-  const board = `${origin}/b/mobile-test`;
-  const child = Bun.spawn([process.execPath, "src/sidecar/main.ts"], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PATH: "/usr/bin:/bin",
-      CANVAS_SIDECAR_PORT: String(port),
-      HERDR_DRAW_BOARDS: join(scratch, "boards"),
-      AGENT_BOARDS_STORE_DIR: join(scratch, "store"),
-      HERDR_DRAW_LOGS: join(scratch, "logs"),
-      HERDR_APP_HOME: join(scratch, "home"),
-    },
-    stdout: "ignore",
-    stderr: "inherit",
-  });
-  const store = openStore(":memory:");
-  const server = gateway(store, 0, `ws://127.0.0.1:${port}/`, { root: buildDir });
+  const engine = await spawnEngine(scratch,{env:{AGENT_BOARDS_VIEWER_DIR:buildDir!}});
+  const origin=engine.base;
+  const board=origin+"/b/mobile-test";
+  const child=engine.proc;
   const pages: Page[] = [];
   try {
     await eventually(
@@ -78,7 +59,7 @@ test("phone and tablet sync drawing, edits, comments and reload through isolated
       },
       (v) => v?.pid === child.pid && v.service === "herdr-draw-sidecar",
     );
-    const url = store.grant("mobile-test", `http://127.0.0.1:${server.port}`);
+    const url = board;
     const errors: string[] = [];
     for (const viewport of [
       { width: 390, height: 844 },
@@ -383,11 +364,8 @@ test("phone and tablet sync drawing, edits, comments and reload through isolated
     await phone.touchscreen.tap(p.x, p.y);
     await phone.getByRole("textbox", { name: "Add a comment…" }).fill("Review from phone");
     await phone.getByRole("button", { name: "Comment", exact: true }).click();
-    await eventually(
-      "comment persisted by gateway",
-      async () => store.read("mobile-test"),
-      (v) => v.value?.includes("Review from phone"),
-    );
+    await eventually("comment committed by the daemon",async()=> (await (await fetch(origin+"/v2/boards/mobile-test/log")).json() as any).entries,
+      entries=>entries.some((r:any)=>r.summary.comments?.includes("comment.put")));
     await tablet.getByRole("button", { name: "Comments" }).click();
     await tablet.getByText("Review from phone").waitFor();
     await capture(tablet, "tablet-comments");
@@ -493,7 +471,7 @@ test("phone and tablet sync drawing, edits, comments and reload through isolated
     await control("Resolve").waitFor();
     if (process.env.BOARDS_SCREENSHOTS) {
       await reviewThreads(phone);
-      await reviewExample(phone, store.grant("device-sync", `http://127.0.0.1:${server.port}`), origin);
+      await reviewExample(phone, origin+"/b/device-sync", origin);
     }
     if (!process.env.BOARDS_SCREENSHOTS) {
       await browserBack();
@@ -506,17 +484,14 @@ test("phone and tablet sync drawing, edits, comments and reload through isolated
     expect(errors).toEqual([]);
   } finally {
     await Promise.all(pages.map((p) => p.close()));
-    await server.stop(true);
-    store.db.close();
-    child.kill();
-    await child.exited;
+    await engine.stop();
     await rm(scratch, { recursive: true, force: true });
   }
 }, 60000);
 
 test("Capacitor cold start, warm board switch and invalid links use the same isolated editor", async () => {
-  const store = openStore(":memory:");
-  const server = gateway(store, 0, undefined, { root: buildDir });
+  const scratch=await mkdtemp(join(tmpdir(),"native-viewer-"));
+  const engine=await spawnEngine(scratch,{env:{AGENT_BOARDS_VIEWER_DIR:buildDir!}});
   const page = await browser.newPage({
     viewport: { width: 390, height: 844 },
     isMobile: true,
@@ -525,7 +500,7 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
   });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const links = [store.grant("first"), store.grant("second")];
+  const links = [engine.base+"/b/first",engine.base+"/b/second"];
   const opened: string[] = [];
   try {
     // Emulate the Capacitor plugin contract, never contact the real tailnet.
@@ -553,17 +528,11 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
         },
       };
     }, links[0]);
-    await page.routeWebSocket(/.*/, (ws) => {
-      const board = new URL(ws.url()).pathname.split("/").pop()!;
-      opened.push(board);
-      ws.onMessage((data) => {
-        if (typeof data === "string" && store.allowed(board, JSON.parse(data).token)) {
-          ws.send(JSON.stringify({ review: store.read(board) }));
-          ws.send(JSON.stringify({ kind: "board", board, msg: { type: "scene", rev: 1, elements: [] } }));
-        }
-      });
+    page.on("websocket",ws=>{
+      const board=/^\/b\/([^/]+)\/socket$/.exec(new URL(ws.url()).pathname)?.[1];
+      if(board) opened.push(board);
     });
-    await page.goto("http://127.0.0.1:" + server.port + "/");
+    await page.goto(links[0]);
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(await page.locator("header strong").innerText()).toBe("first");
     await page.evaluate(() =>
@@ -601,7 +570,7 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     expect(errors).toEqual([]);
   } finally {
     await page.close();
-    await server.stop(true);
-    store.close();
+    await engine.stop();
+    await rm(scratch,{recursive:true,force:true});
   }
 }, 25000);

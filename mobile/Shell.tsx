@@ -84,7 +84,7 @@ export function Launch({ onSubmit }: { onSubmit: (raw: string) => boolean }) {
       />
       {invalid && (
         <div id="link-error" role="alert">
-          Paste the complete board link, including its access code.
+          Paste a board address ending in /b/ followed by its board ID.
         </div>
       )}
       <button type="submit">Open board</button>

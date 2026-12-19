@@ -56,10 +56,11 @@ Image bytes are content-addressed files under `<store_dir>/blobs/`. One engine p
 | `snapshots` | Named copies of a board's canonical elements and blocks |
 | `blobs`, `files` | One row per image hash; a board's `fileId` mapped to a hash, with the revision it last changed |
 | `meta` | The store's instance id |
-| `threads`, `messages`, `clients`, `grants` | **Reserved, unused.** Comments move in with eng-2xt.4.5; clients and grants are for the Phase 3 roles work. Nothing reads or writes them yet. |
+| `threads`, `messages` | Authored discussions with targets, resolution, ordering and deletion revisions |
+| `clients`, `grants` | Reserved for deferred roles work |
 
-The legacy boards folder (`<boards_dir>/*.excalidraw`) is only read. `links.sqlite` (comments and share links) is
-not imported: the owner decided against carrying tokens over. Comments come into the store with eng-2xt.4.5.
+The daemon reads legacy scenes and any old review rows on first board load. No grants migrate.
+The board list and editor share the API listener. Old `/boards/<id>` paths point to `/b/<id>`.
 
 ## Writes
 
@@ -83,7 +84,7 @@ sequenceDiagram
   I-->>Q: ops (complete canonical elements)
   Q->>S: atomic: detach images to blobs, applyChunked
   S-->>Q: acks (rev, elements)
-  Q->>O: v1 patch to mods and legacy gateway viewers, v2 delta to v2 sessions, export mirror
+  Q->>O: v1 patch to mods, v2 delta to v2 sessions, export mirror
   Q->>M: project the touched elements back from the store
   Q-->>A: answer (after the commit)
 ```
@@ -123,7 +124,7 @@ sequenceDiagram
   of everything changed after it. That includes tombstones and files that now point at new bytes. Otherwise it gets
   a snapshot in parts of up to 500 elements. Image bytes are never sent inline; the client fetches them from
   `GET /b/<board>/files/<id>?v=<hash>`, which can be cached immutably.
-- **v1 socket (mods, legacy gateway):** on subscribe, a `scene` of the canonical elements with images inline (plus Herdr
+- **v1 socket (mods):** on subscribe, a `scene` of the canonical elements with images inline (plus Herdr
   paints when wanted), then a `patch` per commit.
 - **v1 REST:** reads the raw model, the projection above. Arrows get `start`/`end` from their bindings (`readView`).
   A board that only the legacy folder has is imported first (`Boards.open`).
@@ -134,16 +135,13 @@ sequenceDiagram
 
 The engine page at `/b/<board>` uses `mobile/web-board.ts` to attach the Excalidraw binding to a v2 session on
 `/v2`. Each tab claims an IndexedDB outbox slot. Image bytes travel over the file routes. The discussion socket
-uses `?reviews` and carries no scene subscription or drawing operations. Existing token links still connect through
-`mobile/gateway-board.ts` to the legacy gateway.
+uses `?reviews` and carries no scene subscription or drawing operations.
 
 ### Compatibility paths and retirement
 
 | Remaining path | Current consumers | Removal issue |
 | --- | --- | --- |
-| v1 socket and shared `client/sync.js` instead of v2 Session | ExcalidrawZ, token gateway, experimental embeds | eng-2xt.18.1 |
+| v1 socket and shared `client/sync.js` instead of v2 Session | ExcalidrawZ, experimental embeds | eng-2xt.18.1 |
 | v1 Writer history alongside per-session v2 undo | Legacy mod clients | eng-2xt.18.1 |
 | Shorthand REST projection and inline image frames alongside canonical elements and blobs | CLI and v1 subscribers, using the shared helpers in `src/core/media.ts` | eng-2xt.18.1 |
-| Token gateway alongside direct daemon pages | Legacy links | eng-2xt.4.3 |
-| Discussion socket alongside drawing sessions | Web comments | eng-2xt.4.5 |
 | Legacy board files alongside SQLite | First-open import and offline repair | eng-2xt.18.2 |

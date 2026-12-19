@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseBoardPath } from "../src/sharing/links.ts";
+import { parseBoardPath } from "../client/board-address.ts";
 import { sidecarFetch } from "../src/sidecar/http.ts";
 import { boardOrigin, probeTailnet, probeTailnetSync, TailscaleMissing, tailnet } from "../src/sidecar/tailnet.ts";
 import { parseViewerMessage, stripPaints } from "../src/sidecar/viewer.ts";
@@ -76,9 +76,7 @@ test("board paths are stateless same-origin addresses with no token", () => {
   const o = "http://box.tailnet.ts.net:3077";
   expect(parseBoardPath(`${o}/b/my-board`, o)).toEqual({
     board: "my-board",
-    token: "",
     url: `${o}/b/my-board`,
-    direct: true,
   });
   expect(parseBoardPath(`${o}/b/my-board/`, o)?.board).toBe("my-board");
   expect(parseBoardPath(`${o}/b/my-board`, "http://other:3077")).toBeNull();
@@ -129,6 +127,10 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
   const { proc, base, port } = await engine(state);
   try {
     const html = { accept: "text/html,application/xhtml+xml" };
+    const retired = await fetch(`${base}/boards/${FIXTURE_BOARD}#old`, { headers: html });
+    expect(retired.status).toBe(200);
+    expect(retired.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(await retired.text()).toContain(`href="/b/${FIXTURE_BOARD}"`);
     const list = await fetch(`${base}/`, { headers: html });
     expect(list.headers.get("content-type")).toContain("text/html");
     expect(await list.text()).toContain(`href="/b/${FIXTURE_BOARD}"`);

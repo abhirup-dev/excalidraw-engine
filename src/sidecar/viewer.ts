@@ -52,6 +52,14 @@ export async function boardPage(root: string, host: string): Promise<Response> {
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
+export function retiredLink(board: string, host: string): Response {
+  const path = "/b/" + encodeURIComponent(board);
+  return new Response(
+    `<!doctype html><meta charset="utf-8"><title>Board link changed</title><h1>Board link changed</h1><p>Use the plain tailnet address for this board.</p><a href="${path}">http://${esc(host)}${path}</a>`,
+    { headers: headers(host, "text/html; charset=utf-8") },
+  );
+}
+
 /** The board list page at /. */
 export function boardList(
   boards: readonly { id: string; elements: number; viewers: number }[],
