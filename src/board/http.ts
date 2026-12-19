@@ -26,6 +26,7 @@ export interface Boards {
   camera?(id: string, body: Record<string, unknown>): Promise<unknown>;
   info(id: string): BoardInfo;
   list(): BoardInfo[];
+  importFailures?(): { board: string; reason: string }[];
   /** Runs a change of the board model and commits it as `who`; resolves after the commit, rejects with its error. */
   write?<T>(id: string, job: (b: Board) => T | Promise<T>, who: Author): Promise<T>;
   change?(id: string, job: () => Promise<BoardChange | undefined>, who: Author): Promise<void>;
@@ -61,7 +62,14 @@ async function body(req: Request): Promise<Record<string, unknown>> {
 export async function handle(boards: Boards, req: Request): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === "/health")
-    return json({ status: "healthy", service: SIDECAR_SERVICE, ...BUILD, pid: process.pid, boards: boards.list() });
+    return json({
+      status: "healthy",
+      service: SIDECAR_SERVICE,
+      ...BUILD,
+      pid: process.pid,
+      boards: boards.list(),
+      importFailures: boards.importFailures?.() ?? [],
+    });
   if (url.pathname === "/boards") return json({ success: true, boards: boards.list() });
   const m = url.pathname.match(/^\/b\/([^/]+)(\/.*)$/);
   const id = m?.[1] ? decodeURIComponent(m[1]) : "";
@@ -76,7 +84,8 @@ export async function handle(boards: Boards, req: Request): Promise<Response> {
 }
 
 async function route(boards: Boards, id: string, req: Request, path: string, q: URLSearchParams): Promise<Response> {
-  await boards.open?.(id);
+  if ((await boards.open?.(id)) === false && req.method !== "GET")
+    return fail("Legacy board is read-only. Run excalidraw import --repair " + id, 409);
   const b = boards.board(id);
   const key = `${req.method} ${path}`;
   const who = restAuthor(req);

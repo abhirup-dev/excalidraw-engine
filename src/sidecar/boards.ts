@@ -37,6 +37,7 @@ import { attachMedia, detachMedia, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyChunked, applyTx, type Op } from "../core/tx.ts";
+import { type Rejection, writeRejected } from "./save.ts";
 import { importSavedBoard } from "../legacy/convert.ts";
 import { logger } from "../log/log.mjs";
 import {
@@ -101,6 +102,7 @@ type Log = (msg: string) => void;
 
 /** Where boards persist: the canonical store, optionally its blob store (images) and the export mirror. */
 export interface Core {
+  readonly storeDir?: string;
   readonly store: Store;
   readonly blobs?: BlobStore | undefined;
   readonly mirror?: { changed(board: string): void } | undefined;
@@ -118,6 +120,7 @@ const byIndex = (a: CanonicalElement, b: CanonicalElement) =>
   Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? ""));
 
 class Live {
+  importError: string | undefined;
   readonly store: Board;
   readonly viewers = new Set<Viewer>();
   readonly writer: Writer;
@@ -323,17 +326,23 @@ class Live {
 
   /**
    * A board only the legacy folder has: imported whole (elements, blocks, snapshots) by importSavedBoard, atomically,
-   * then loaded from the store like any stored board. A failed import commits nothing and is tried again on the
-   * next open or write.
+   * then loaded from the store like any stored board. A failed import commits nothing. Keep the raw model read-only
+   * until the daemon restarts after repair.
    */
   private async importLegacy(): Promise<void> {
     const legacy = this.legacy;
-    if (this.hasScene || !legacy) return;
+    if (this.hasScene || !legacy || this.importError) return;
     try {
-      const out = await importSavedBoard({ store: this.canon, blobs: this.blobs }, this.id, legacy, this.convert);
+      const out = await importSavedBoard({ store: this.canon, blobs: this.blobs }, this.id, legacy, this.convert, {
+        report: (items) => {
+          if (this.core.storeDir) writeRejected(this.core.storeDir, this.id, items);
+        },
+      });
       const dropped = out.dropped.length ? `; images without data: ${out.dropped.join(", ")}` : "";
       this.log(`${this.id} imported from the legacy boards folder: ${out.elements} elements, rev ${out.rev}${dropped}`);
     } catch (e) {
+      this.importError = String(e);
+      this.store.load(legacy);
       this.log(`${this.id} legacy import failed, nothing committed: ${String(e)}`);
       return;
     }
@@ -740,13 +749,31 @@ export class Registry implements Boards {
     this.core = core ?? { store: new SqliteStore(openDatabase(":memory:")) };
   }
 
+  private readonly loadErrors = new Map<string, string>();
+  importFailures() {
+    return [...this.loadErrors]
+      .map(([board, reason]) => ({ board, reason }))
+      .concat([...this.live].flatMap(([board, b]) => (b.importError ? [{ board, reason: b.importError }] : [])));
+  }
   get(id: string): Live {
     let b = this.live.get(id);
     if (!b) {
       if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
       const stored = this.core.store.board(id) !== null;
-      const legacy = stored ? undefined : this.saver?.load(id);
+      const rejected: Rejection[] = [];
+      let legacy: SavedBoard | undefined;
+      try {
+        legacy = stored ? undefined : this.saver?.load(id, rejected);
+        this.loadErrors.delete(id);
+      } catch (error) {
+        this.loadErrors.set(id, String(error));
+        throw error;
+      }
       b = new Live(id, this.convert, this.log, this.core, legacy, this.decorate);
+      if (legacy && rejected.length) {
+        b.importError = rejected.map((r) => r.reason).join("; ");
+        b.store.load(legacy);
+      }
       this.live.set(id, b);
       this.log(`board ${id} ${stored ? "restored" : legacy ? "found in the legacy boards folder" : "created"}`);
     }

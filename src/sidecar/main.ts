@@ -63,7 +63,12 @@ export function startEngine(host: Host = {}) {
   const blobs = new BlobStore(db, join(config.storeDir, "blobs"));
   const mirror = config.exportDir ? new ExportMirror({ store, blobs, dir: config.exportDir, log }) : undefined;
   const saver = new BoardSaver(config.boardsDir, log);
-  const boards = new Registry(convert, log, host.relay, saver, decorate, { store, blobs, mirror });
+  const boards = new Registry(convert, log, host.relay, saver, decorate, {
+    store,
+    blobs,
+    mirror,
+    storeDir: config.storeDir,
+  });
   // Hourly (and a minute after start): tombstones past each board's horizon and tx rows past the dedupe window.
   const gc = () => {
     try {

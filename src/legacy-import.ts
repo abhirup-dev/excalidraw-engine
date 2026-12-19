@@ -12,14 +12,17 @@ import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
 import { isBoardId } from "./protocol/index.ts";
 import { liveLockOwner, lockPath } from "./sidecar/lock.ts";
-import { BoardSaver } from "./sidecar/save.ts";
+import { elementProblems } from "./protocol/elements.ts";
+import { convertRawElements } from "./legacy/convert.ts";
+import { BoardSaver, type Rejection, writeRejected } from "./sidecar/save.ts";
 import { withSeeds } from "./sidecar/seeds.ts";
 
 export const IMPORT_USAGE =
-  "Usage: excalidraw import --from <dir> [--board <id>] [--replace] [--dry-run] [--store <dir>] [--json]";
+  "Usage: excalidraw import --from <dir> [--board <id>] [--replace] [--dry-run] [--store <dir>] [--json] or excalidraw import --repair <board>";
 
 export interface ImportArgs {
   readonly from: string;
+  readonly repair?: boolean;
   readonly board?: string;
   readonly replace: boolean;
   readonly dryRun: boolean;
@@ -29,9 +32,11 @@ export interface ImportArgs {
 }
 
 /** Parses the flags after `import` (`--board` is taken out earlier by the CLI's target()). */
-export function parseImportArgs(args: readonly string[], board?: string): ImportArgs {
+export function parseImportArgs(args: readonly string[], selected?: string): ImportArgs {
+  let board = selected;
   let from: string | undefined;
   let store: string | undefined;
+  let repair = false;
   let replace = false;
   let dryRun = false;
   let json = false;
@@ -42,7 +47,11 @@ export function parseImportArgs(args: readonly string[], board?: string): Import
       if (!v || v.startsWith("-")) throw Error(`${a} needs a value. ${IMPORT_USAGE}`);
       return v;
     };
-    if (a === "--from") from = value();
+    if (a === "--repair") {
+      if (board) throw Error(IMPORT_USAGE);
+      board = value();
+      repair = true;
+    } else if (a === "--from") from = value();
     else if (a.startsWith("--from=")) from = a.slice(7);
     else if (a === "--store") store = value();
     else if (a.startsWith("--store=")) store = a.slice(8);
@@ -51,13 +60,15 @@ export function parseImportArgs(args: readonly string[], board?: string): Import
     else if (a === "--json") json = true;
     else throw Error(`Unexpected argument ${JSON.stringify(a)}. ${IMPORT_USAGE}`);
   }
-  if (!from) throw Error(IMPORT_USAGE);
+  if (repair && replace) throw Error("Repair cannot replace a stored board");
+  if (!from && !repair) throw Error(IMPORT_USAGE);
   if (board !== undefined && !isBoardId(board)) throw Error(`Invalid board id ${JSON.stringify(board)}`);
-  return { from, replace, dryRun, json, ...(board ? { board } : {}), ...(store ? { store } : {}) };
+  return { from: from ?? "", repair, replace, dryRun, json, ...(board ? { board } : {}), ...(store ? { store } : {}) };
 }
 
 export interface BoardReport extends Partial<LegacyImport> {
   readonly board: string;
+  readonly rejected?: number;
   readonly expected?: number;
   readonly ok: boolean;
   /** Load failure, import failure or verification problems. */
@@ -95,7 +106,7 @@ export async function runImport(
   config: Pick<Config, "storeDir" | "boardsDir">,
   prepare: PrepareFn = enginePrepare,
 ): Promise<ImportReport> {
-  const from = resolve(args.from);
+  const from = resolve(args.from || config.boardsDir);
   const storeDir = resolve(args.store ?? config.storeDir);
   if (!args.dryRun) {
     const owner = liveLockOwner(lockPath(storeDir));
@@ -116,18 +127,39 @@ export async function runImport(
     const saver = new BoardSaver(from);
     const boards: BoardReport[] = [];
     for (const board of ids) {
+      const rejected: Rejection[] = [];
       let saved: ReturnType<BoardSaver["load"]>;
       try {
-        saved = saver.load(board);
+        saved = saver.load(board, args.repair ? rejected : undefined);
         if (!saved) throw Error(`No ${board}${SUFFIX} in ${from}`);
       } catch (e) {
         boards.push({ board, ok: false, errors: [(e as Error).message] });
         continue;
       }
       try {
-        const result = await importSavedBoard({ store, blobs }, board, saved, prepare, { replace: args.replace });
+        if (args.repair) {
+          if (store.board(board)) throw Error("Repair requires an unimported board");
+          const valid = [];
+          for (const element of saved.elements) {
+            const converted = await convertRawElements([element], prepare);
+            const problems = converted.flatMap((e) => elementProblems(e));
+            if (problems.length) rejected.push({ element, reason: problems.join("; ") });
+            else valid.push(element);
+          }
+          saved = { ...saved, elements: valid };
+        }
+        const result = await importSavedBoard({ store, blobs }, board, saved, prepare, {
+          replace: args.replace,
+          report: (files) => writeRejected(dir, board, [...rejected, ...files]),
+        });
         const check: CountCheck = await verifyImport(store, board, saved, prepare, blobs);
-        boards.push({ ...result, expected: check.expected, ok: check.ok, errors: check.problems });
+        boards.push({
+          ...result,
+          ...(rejected.length ? { rejected: rejected.length } : {}),
+          expected: check.expected,
+          ok: check.ok,
+          errors: check.problems,
+        });
       } catch (e) {
         boards.push({ board, raw: saved.elements.length, ok: false, errors: [(e as Error).message] });
       }
@@ -165,6 +197,17 @@ export function formatReport(report: ImportReport, linksDb: string): string {
       .join("  ")
       .trimEnd();
   const out = [line(head), ...rows.map(line)];
+  for (const b of report.boards)
+    if (b.rejected || b.dropped?.length)
+      out.push(
+        b.board +
+          ": " +
+          (b.rejected ?? 0) +
+          " rejected elements, " +
+          (b.dropped?.length ?? 0) +
+          " dropped images" +
+          (report.dryRun ? "" : "; see " + join(report.store, "rejected", b.board + ".json")),
+      );
   for (const b of report.boards) for (const e of b.errors.slice(0, 10)) out.push(`${b.board}: ${e}`);
   const count = (s: string) => report.boards.filter((b) => b.ok && b.status === s).length;
   const failed = report.boards.filter((b) => !b.ok).length;

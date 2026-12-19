@@ -26,6 +26,7 @@ interface SceneExtras {
   readonly files?: object;
 }
 
+export type Rejection = { reason: string; element?: unknown; fileId?: string; file?: unknown };
 export interface SavedBoard extends BoardState {
   readonly extras: SceneExtras;
 }
@@ -83,7 +84,7 @@ export class BoardSaver {
     return info;
   }
 
-  load(board: string): SavedBoard | undefined {
+  load(board: string, rejected?: Rejection[]): SavedBoard | undefined {
     const file = this.#file(board);
     try {
       if (!this.#existing(file)) return;
@@ -99,17 +100,27 @@ export class BoardSaver {
         throw new Error("Expected an Excalidraw scene (version 2)");
       const state = data.herdrDraw;
       if (state !== undefined && !isRecord(state)) throw new Error("Invalid herdrDraw scene metadata");
+      let raw = state?.rawElements === undefined ? data.elements : state.rawElements;
+      if (rejected && Array.isArray(raw)) {
+        const seen = new Set<string>();
+        raw = raw.filter((element) => {
+          try {
+            readBoardState([element], [], []);
+            if (seen.has(element.id)) throw Error("Duplicate saved element ID");
+            seen.add(element.id);
+            return true;
+          } catch (error) {
+            rejected.push({
+              element,
+              reason: String(error),
+              file: data.files && isRecord(data.files) ? data.files[element?.fileId] : undefined,
+            });
+            return false;
+          }
+        });
+      }
       return {
-        ...readBoardState(
-          Array.isArray(state?.rawElements ?? data.elements)
-            ? attachFiles(
-                state?.rawElements === undefined ? data.elements : (state.rawElements as object[]),
-                data.files,
-              )
-            : state?.rawElements,
-          state?.blocks,
-          state?.snapshots,
-        ),
+        ...readBoardState(Array.isArray(raw) ? attachFiles(raw, data.files) : raw, state?.blocks, state?.snapshots),
         extras: {
           ...(isRecord(data.appState) ? { appState: data.appState } : {}),
           ...(isRecord(data.files) ? { files: data.files } : {}),
@@ -198,4 +209,15 @@ export class BoardSaver {
       }
     }
   }
+}
+
+export function writeRejected(dir: string, board: string, items: Rejection[]) {
+  if (!items.length) return;
+  if (!isLocalBoardId(board)) throw Error("Invalid board id");
+  const folder = path.join(dir, "rejected");
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const file = path.join(folder, board + ".json");
+  const temp = file + "." + crypto.randomUUID();
+  fs.writeFileSync(temp, JSON.stringify({ board, rejected: items }, null, 2), { mode: 0o600, flag: "wx" });
+  fs.renameSync(temp, file);
 }

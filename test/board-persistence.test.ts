@@ -298,8 +298,12 @@ test("legacy scenes restore lazily while a malformed saved board stays protected
     ws.send(frame("damaged", { type: "subscribe" }));
     const failed = await until(() => messages.find(({ board }) => board === "damaged"), "restore failure");
     expect(failed.msg).toMatchObject({ type: "status", upstream: "disconnected" });
-    expect((await request(service.url, "/b/damaged/api/elements/clear", "DELETE")).status).toBe(500);
-    expect((await request(service.url, "/b/damaged/api/elements", "POST", front)).status).toBe(500);
+    expect(await json(service.url, "/health")).toMatchObject({
+      importFailures: [{ board: "damaged", reason: expect.stringContaining("Duplicate") }],
+    });
+    expect(await json(service.url, "/b/damaged/api/scene")).toMatchObject({ elements: [{ id: front.id }] });
+    expect((await request(service.url, "/b/damaged/api/elements/clear", "DELETE")).status).toBe(409);
+    expect((await request(service.url, "/b/damaged/api/elements", "POST", front)).status).toBe(409);
     ws.send(frame("damaged", { type: "ops", ops: [{ op: "create", element: front }] }));
     await service.stop();
     expect(fs.readFileSync(damagedFile, "utf8")).toBe(damaged);

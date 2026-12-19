@@ -401,3 +401,18 @@ test("CLI: excalidraw import --from <dir> end to end, re-runnable, refuses while
   rmSync(join(src, "broken.excalidraw"));
   expect(hashes(src)).toEqual(before);
 }, 120_000);
+
+test("ordinary import saves rejected image bytes and reason", async () => {
+  const from = tempDir(),
+    storeDir = tempDir();
+  const dataURL = "data:image/png;base64,!!!";
+  writeFileSync(
+    join(from, "photo.excalidraw"),
+    JSON.stringify({ type: "excalidraw", version: 2, elements: [image("pic", "file", dataURL)] }),
+  );
+  const result = await runImport({ from, replace: false, dryRun: false, json: false }, { boardsDir: from, storeDir });
+  expect(result.boards[0]?.dropped).toEqual(["file"]);
+  expect(await Bun.file(join(storeDir, "rejected", "photo.json")).json()).toMatchObject({
+    rejected: [{ fileId: "file", file: { dataURL }, reason: expect.stringContaining("base64") }],
+  });
+});
