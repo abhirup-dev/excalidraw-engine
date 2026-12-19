@@ -733,7 +733,7 @@ class Live {
         `inline image data (customData.agentFile) on ${inline.join(", ")}: upload the file to /b/${this.id}/files and send only fileId`,
       );
     const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
-    const commit = () =>
+    const commit = (stagedFiles?: number) =>
       applyTx(
         this.canon,
         this.id,
@@ -744,7 +744,7 @@ class Live {
           ops: m.ops,
           ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
         },
-        { create: true },
+        { create: true, ...(stagedFiles === undefined ? {} : { stagedFiles }) },
       );
     // Publish only after the scene and its file mappings commit together.
     const importScene = () => {
@@ -759,12 +759,13 @@ class Live {
           } catch (e) {
             throw new BoardError(e instanceof Error ? e.message : String(e));
           }
-          outcome = commit();
-          if (!outcome.ok || outcome.duplicate || outcome.noop) throw rejected;
+          const row = this.canon.board(this.id)!;
+          outcome = commit(blobs.files(this.id, row.rev).length);
+          if (!outcome.ok || outcome.duplicate) throw rejected;
           return outcome;
         });
       } catch (e) {
-        if (e === rejected && outcome) return outcome.ok && outcome.noop ? commit() : outcome;
+        if (e === rejected && outcome) return outcome;
         throw e;
       }
     };
