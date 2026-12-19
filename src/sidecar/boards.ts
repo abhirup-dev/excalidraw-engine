@@ -1,25 +1,41 @@
-// Every board this sidecar owns: its raw elements (the v1 board model agents and mods edit), the canonical elements
-// derived from them (what the mods see), its undo history, and the mod sockets subscribed to it. REST or a WebSocket
-// can load a board on first use. The SDK step is injected, so this is unit-tested without it.
+// The v1 adapter: every board this sidecar owns, served over the v1 WebSocket and REST surface from the canonical
+// store (src/core). Each live board keeps a raw model (the v1 board model agents and mods edit, src/board/store.ts),
+// the canonical elements derived from it (what the mods see), its undo history, and the mod sockets subscribed to it.
+// REST or a WebSocket loads a board on first use. The SDK step is injected, so this is unit-tested without it.
 //
 // Derivation is incremental: after a raw change only the changed elements and their dependents go through ingest
-// (src/core/ingest.ts), and the resulting ops commit as one transaction on the canonical store. There is no
-// whole-scene conversion and no scene diff; a patch is exactly what the transaction changed.
+// (src/core/ingest.ts), and the resulting ops commit as one transaction on the canonical store. A patch is exactly
+// what the transaction changed.
+//
+// Persistence is the store: a board it holds loads from its canonical elements, blocks and snapshots (the raw model
+// starts as those complete elements; shorthand is gone once ingested), with its revision. A board only the legacy
+// boards folder has (src/sidecar/save.ts) loads from that file, which is never written; its first derivation commits
+// it to the store. Images live in the blob store: commits detach them, the v1 wire gets them inline again.
 
 import type { BoardInfo, Boards } from "../board/http.ts";
 import { PaintCache } from "../board/paint-cache.ts";
 import { cameraShot } from "../board/shot.ts";
-import { Board, type BoardChange, BoardError as CameraError } from "../board/store.ts";
+import {
+  Board,
+  type BoardChange,
+  type BoardElement,
+  type BoardState,
+  BoardError as CameraError,
+  type Snapshot,
+} from "../board/store.ts";
 import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoard } from "../canvas/protocol.ts";
 import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
+import type { BlobStore } from "../core/blobs.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
+import { convertRawElements } from "../core/legacy.ts";
+import { attachMedia, detachMedia } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
-import { SqliteStore } from "../core/store.ts";
+import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { applyTx, type Op } from "../core/tx.ts";
 import { logger } from "../log/log.mjs";
 import type { CanonicalElement } from "../protocol/index.ts";
-import type { RawElement } from "./seeds.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
+import type { RawElement } from "./seeds.ts";
 import { Writer } from "./writer.ts";
 
 const debug = logger("sidecar").debug;
@@ -46,6 +62,21 @@ export type Decorate = (el: CanvasElement) => CanvasElement;
 
 type Log = (msg: string) => void;
 
+/** Where boards persist: the canonical store, optionally its blob store (images) and the export mirror. */
+export interface Core {
+  readonly store: Store;
+  readonly blobs?: BlobStore | undefined;
+  readonly mirror?: { changed(board: string): void } | undefined;
+}
+
+/** A stored snapshot as the raw model keeps it. */
+const rawSnapshot = (s: SnapshotRow, inline: (e: CanonicalElement) => BoardElement): Snapshot => ({
+  name: s.name,
+  createdAt: new Date(s.createdAt).toISOString(),
+  elements: s.elements.map(inline),
+  ...(s.blocks.length ? { blocks: s.blocks } : {}),
+});
+
 const byIndex = (a: CanonicalElement, b: CanonicalElement) =>
   Number((a.index ?? "") > (b.index ?? "")) - Number((a.index ?? "") < (b.index ?? ""));
 
@@ -53,8 +84,6 @@ class Live {
   readonly store: Board;
   readonly viewers = new Set<Viewer>();
   readonly writer: Writer;
-  /** The canonical elements (in memory until the persistent store is wired in). */
-  readonly canon = new SqliteStore(openDatabase(":memory:"));
   /** Live canonical elements by id: what the mods see. */
   readonly prepared = new Map<string, CanonicalElement>();
   rev = 0;
@@ -62,40 +91,45 @@ class Live {
   private readonly seen = new Map<string, unknown>();
   private readonly seenBlocks = new Map<string, unknown>();
   private readonly seenSnapshots = new Map<string, unknown>();
+  /** Snapshots from a legacy file, converted to canonical elements by the first derivation. */
+  private legacySnapshots: Snapshot[] = [];
   private converting: Promise<void> | null = null;
   private dirty = false;
   private hasScene: boolean;
+  /** The canonical store this board commits to. */
+  readonly canon: Store;
+  private readonly blobs: BlobStore | undefined;
 
   constructor(
     readonly id: string,
     private readonly convert: Convert,
     private readonly log: Log,
-    storage?: { saver: BoardSaver; state: SavedBoard | undefined },
+    private readonly core: Core,
+    legacy: SavedBoard | undefined,
     private readonly decorate: Decorate = (el) => el,
   ) {
-    const saver = storage?.saver;
-    const extras = storage?.state?.extras ?? {};
-    const persist = () =>
-      saver?.schedule(id, () => ({
-        elements: this.store.list(),
-        blocks: [...this.store.blocks.values()],
-        snapshots: [...this.store.snapshots.values()],
-        extras,
-      }));
-    this.store = new Board(
-      () => {
-        persist();
-        void this.reconvert();
-      },
-      () => {
-        persist();
-        void this.reconvert();
-      },
-      storage?.state,
-    );
-    this.hasScene = this.store.elements.size === 0;
-    // Snapshots restored from the saved board keep their own content; only new ones are taken from the store.
+    this.canon = core.store;
+    this.blobs = core.blobs;
+    const row = this.canon.board(id);
+    let state: BoardState | undefined = legacy;
+    if (row) {
+      const canonical = this.canon.elements(id).map((s) => s.element);
+      for (const e of canonical) this.prepared.set(e.id, e);
+      state = {
+        elements: canonical.map((e) => this.inline(e)),
+        blocks: this.canon.blocks(id),
+        snapshots: this.canon.snapshots(id).map((s) => rawSnapshot(s, (e) => this.inline(e))),
+      };
+      this.rev = row.rev;
+    }
+    const changed = () => void this.reconvert();
+    this.store = new Board(changed, changed, state);
+    // What the store already holds needs no derivation.
+    if (row) for (const [key, el] of this.store.elements) this.seen.set(key, el);
+    if (row) for (const [key, block] of this.store.blocks) this.seenBlocks.set(key, block);
+    else this.legacySnapshots = [...this.store.snapshots.values()];
     for (const [name, snap] of this.store.snapshots) this.seenSnapshots.set(name, snap);
+    this.hasScene = !!row || this.store.elements.size === 0;
     const s = this.store;
     this.writer = new Writer(
       {
@@ -109,6 +143,16 @@ class Live {
       },
       (canUndo, canRedo) => this.broadcast({ type: "history", canUndo, canRedo }),
     );
+  }
+
+  /** A canonical element as the v1 wire and the raw model carry it: images inline. */
+  private inline(e: CanonicalElement): BoardElement {
+    return { ...(this.blobs ? attachMedia(e, this.blobs, this.id) : e) } as unknown as BoardElement;
+  }
+
+  /** Resolves when no derivation is running or queued. */
+  async settled(): Promise<void> {
+    while (this.converting) await this.converting;
   }
 
   /** A restored board must finish its first derivation before a subscriber sees a scene. */
@@ -136,13 +180,15 @@ class Live {
   /** Canonical elements as a mod draws them: drawable types only; with paints (arrow strokes cut at labels) if asked. */
   private forMods(elements: readonly CanonicalElement[], paint: boolean): CanvasElement[] {
     const drawn = elements.filter(isCanvasElement) as unknown as CanvasElement[];
+    const wire = (e: CanvasElement) => this.decorate(this.blobs ? attachMedia(e, this.blobs, this.id) : e);
     return drawn.map((e) => {
-      if (!paint) return this.decorate(e);
+      if (!paint) return wire(e);
       const labelId =
         (e.type === "arrow" || e.type === "line") &&
-        (e as { boundElements?: { id: string; type: string }[] | null }).boundElements?.find((b) => b.type === "text")?.id;
+        (e as { boundElements?: { id: string; type: string }[] | null }).boundElements?.find((b) => b.type === "text")
+          ?.id;
       const label = labelId ? (this.prepared.get(labelId) as unknown as CanvasElement | undefined) : undefined;
-      return this.decorate(this.paints.paint(e, label));
+      return wire(this.paints.paint(e, label));
     });
   }
 
@@ -181,11 +227,44 @@ class Live {
     return this.converting;
   }
 
-  private commit(ops: Op[]): CanonicalElement[] {
+  /** Image data leaves the elements for the blob store. A bad image is logged and kept inline. */
+  private detach(op: Op): Op {
+    const blobs = this.blobs;
+    if (!blobs) return op;
+    try {
+      if (op.op === "create") return { ...op, element: detachMedia(op.element, blobs, this.id) };
+      if (op.op === "set" && op.fields.customData !== undefined) {
+        const merged = { ...this.prepared.get(op.id), ...op.fields };
+        const { customData } = detachMedia(merged, blobs, this.id) as { customData?: unknown };
+        const { customData: _inline, ...fields } = op.fields;
+        return { ...op, fields: customData === undefined ? fields : { ...fields, customData } };
+      }
+    } catch (e) {
+      this.log(`${this.id} image kept inline: ${String(e)}`);
+    }
+    return op;
+  }
+
+  private commit(input: Op[]): CanonicalElement[] {
+    // Blob references need the board row, so it exists before images are detached (all in one SQLite transaction).
+    const changed = this.canon.atomic(() => {
+      if (this.blobs && !this.canon.board(this.id)) this.canon.createBoard(this.id, { now: Date.now() });
+      return this.apply(input.map((op) => this.detach(op)));
+    });
+    this.core.mirror?.changed(this.id);
+    return changed;
+  }
+
+  private apply(ops: Op[]): CanonicalElement[] {
     const tx = (list: Op[]) =>
-      applyTx(this.canon, this.id, { id: crypto.randomUUID(), client: "v1", actor: { kind: "engine" }, ops: list }, {
-        create: true,
-      });
+      applyTx(
+        this.canon,
+        this.id,
+        { id: crypto.randomUUID(), client: "v1", actor: { kind: "engine" }, ops: list },
+        {
+          create: true,
+        },
+      );
     const all = tx(ops);
     if (all.ok) {
       this.rev = all.rev;
@@ -217,9 +296,12 @@ class Live {
       const putBlocks = [...blocks.values()].filter((b) => this.seenBlocks.get(b.id) !== b);
       const dropBlocks = [...this.seenBlocks.keys()].filter((id) => !blocks.has(id));
       const snapshots = new Map(this.store.snapshots);
-      const saveSnapshots = [...snapshots].flatMap(([name, snap]) => (this.seenSnapshots.get(name) === snap ? [] : [name]));
+      const saveSnapshots = [...snapshots].flatMap(([name, snap]) =>
+        this.seenSnapshots.get(name) === snap ? [] : [name],
+      );
       if (!changed.length && !removed.length && !putBlocks.length && !dropBlocks.length && !saveSnapshots.length) {
         this.hasScene = true;
+        await this.importSnapshots();
         continue;
       }
       try {
@@ -247,12 +329,18 @@ class Live {
           if (e.isDeleted) this.prepared.delete(e.id);
           else this.prepared.set(e.id, e);
         }
+        await this.importSnapshots();
         if (!elements.length) continue;
         const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
         const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
         for (const id of remove) this.paints.forget(id);
         live.sort(byIndex);
-        this.broadcastElements((paint) => ({ type: "patch", rev: this.rev, upsert: this.forMods(live, paint), remove }));
+        this.broadcastElements((paint) => ({
+          type: "patch",
+          rev: this.rev,
+          upsert: this.forMods(live, paint),
+          remove,
+        }));
         const ms = (performance.now() - t0).toFixed(1);
         this.log(
           `${this.id} rev ${this.rev}: ${live.length} up, ${remove.length} removed, ${prepared} prepared (${ms} ms)`,
@@ -262,30 +350,71 @@ class Live {
       }
     }
   }
+
+  /** A legacy file's snapshots, once its scene is committed: their raw elements become canonical ones. */
+  private async importSnapshots(): Promise<void> {
+    const pending = this.legacySnapshots;
+    if (!pending.length) return;
+    this.legacySnapshots = [];
+    const now = Date.now();
+    for (const snap of pending) {
+      try {
+        if (!this.canon.board(this.id)) this.canon.createBoard(this.id, { now });
+        const elements = await convertRawElements(snap.elements, this.convert, {
+          ...(this.blobs ? { blobs: this.blobs, board: this.id } : {}),
+          now,
+        });
+        const createdAt = Date.parse(snap.createdAt);
+        this.canon.putSnapshot(this.id, {
+          name: snap.name,
+          rev: this.rev,
+          createdAt: Number.isFinite(createdAt) ? createdAt : now,
+          elements,
+          blocks: [...(snap.blocks ?? [])],
+        });
+      } catch (e) {
+        this.log(`${this.id} snapshot "${snap.name}" not imported: ${String(e)}`);
+      }
+    }
+  }
 }
 
 export class Registry implements Boards {
   private readonly live = new Map<string, Live>();
   private readonly subscribed = new Map<Viewer, Set<Live>>();
+  private readonly core: Core;
 
+  /**
+   * `saver` reads boards from the legacy boards folder that the store does not have yet (never writes them).
+   * Without `core` the boards live in an in-memory store.
+   */
   constructor(
     private readonly convert: Convert,
     private readonly log: Log = () => {},
     private readonly relay?: Remote,
     private readonly saver?: BoardSaver,
     private readonly decorate?: Decorate,
-  ) {}
+    core?: Core,
+  ) {
+    this.core = core ?? { store: new SqliteStore(openDatabase(":memory:")) };
+  }
 
   get(id: string): Live {
     let b = this.live.get(id);
     if (!b) {
       if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
-      const state = this.saver?.load(id);
-      b = new Live(id, this.convert, this.log, this.saver ? { saver: this.saver, state } : undefined, this.decorate);
+      const stored = this.core.store.board(id) !== null;
+      const legacy = stored ? undefined : this.saver?.load(id);
+      b = new Live(id, this.convert, this.log, this.core, legacy, this.decorate);
       this.live.set(id, b);
-      this.log(`board ${id} ${state ? "restored" : "created"}`);
+      this.log(`board ${id} ${stored ? "restored" : legacy ? "imported from the legacy boards folder" : "created"}`);
     }
     return b;
+  }
+
+  /** Resolves when every live board has committed its pending derivation (call before exiting). */
+  async settled(): Promise<void> {
+    await Promise.all([...this.live.values()].map((b) => b.settled()));
   }
 
   camera(id: string, body: Record<string, unknown>) {
@@ -312,7 +441,12 @@ export class Registry implements Boards {
   list(): BoardInfo[] {
     const live = new Set(this.live.keys());
     const active = [...live].map((id) => this.info(id));
-    return active.concat(this.saver?.list(live) ?? []);
+    const stored = this.core.store
+      .boardList()
+      .filter((b) => !live.has(b.id))
+      .map((b) => ({ ...b, viewers: 0 }));
+    const known = new Set([...live, ...stored.map((b) => b.id)]);
+    return active.concat(stored, this.saver?.list(known) ?? []);
   }
 
   /** Sends a socket the board's full state, then its changes. A socket may follow several boards (a relay does). */

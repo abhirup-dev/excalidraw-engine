@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { join } from "node:path";
 // The herdr-draw sidecar: one process per machine owning every board. Agents draw over each board's REST API
 // (http://127.0.0.1:<port>/b/<board>/api/..., the excalidraw skill's API, see src/board); the native Herdr canvas
 // mod subscribes to one board over the WebSocket on the same port and edits it with undo. Conversion and rough
@@ -6,22 +7,27 @@
 //   bun src/sidecar/main.ts        port, listen addresses, state dir: src/config.ts (config.toml + env)
 import type { ServerWebSocket } from "bun";
 import { prepareElements } from "../board/editor-scene.ts";
-import type { CanvasElement } from "../canvas/types.ts";
 import { SIDECAR_SERVICE } from "../board/http.ts";
-import { loadConfig } from "../config.ts";
-import { BUILD } from "../version.ts";
 import { frame, parseClientFrame, type ServerMessage } from "../canvas/protocol.ts";
 import { elementPaints } from "../canvas/shape.ts";
+import type { CanvasElement } from "../canvas/types.ts";
+import { loadConfig } from "../config.ts";
+import { blobRoutes } from "../core/blob-routes.ts";
+import { BlobStore } from "../core/blobs.ts";
+import { ExportMirror } from "../core/mirror.ts";
+import { openDatabase } from "../core/schema.ts";
+import { SqliteStore } from "../core/store.ts";
 import { brief, logger } from "../log/log.mjs";
+import { openStore } from "../sharing/store.ts";
+import { BUILD } from "../version.ts";
 import type { Remote } from "./boards.ts";
 import { Registry } from "./boards.ts";
-import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
 import { type SocketData, sidecarFetch } from "./http.ts";
-import { openStore } from "../sharing/store.ts";
-import { type Tailnet, tailnet } from "./tailnet.ts";
-import { parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
 import { acquireLock, LockHeld, lockPath } from "./lock.ts";
 import { BoardSaver } from "./save.ts";
+import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
+import { type Tailnet, tailnet } from "./tailnet.ts";
+import { parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
 
 type Socket = ServerWebSocket<SocketData>;
 export interface Host {
@@ -47,12 +53,28 @@ export function startEngine(host: Host = {}) {
     ? (el: CanvasElement) => (el.type === "image" ? ({ ...el, cacheKey: cacheImage(el) } as CanvasElement) : el)
     : undefined;
 
+  // The canonical store (boards.db, blobs/) is where boards persist. The legacy boards folder is only read, for
+  // boards the store does not have yet; the export mirror, when configured, writes .excalidraw copies one way.
+  const db = openDatabase(join(config.storeDir, "boards.db"));
+  const store = new SqliteStore(db);
+  const blobs = new BlobStore(db, join(config.storeDir, "blobs"));
+  const mirror = config.exportDir ? new ExportMirror({ store, blobs, dir: config.exportDir, log }) : undefined;
   const saver = new BoardSaver(config.boardsDir, log);
-  const boards = new Registry(convert, log, host.relay, saver, decorate);
+  const boards = new Registry(convert, log, host.relay, saver, decorate, { store, blobs, mirror });
+  let exiting = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
-      saver.flush();
-      process.exit(signal === "SIGINT" ? 130 : 143);
+      if (exiting) return;
+      exiting = true;
+      // Commit what agents and mods already sent, then write pending mirror files. Bounded, so a hung SDK call
+      // cannot keep the process alive.
+      const done = Promise.race([boards.settled(), Bun.sleep(5000)])
+        .then(() => mirror?.close())
+        .catch((e: unknown) => log(`shutdown: ${String(e)}`));
+      void done.finally(() => {
+        db.close();
+        process.exit(signal === "SIGINT" ? 130 : 143);
+      });
     });
   }
   const socketIds = new WeakMap<Socket, number>();
@@ -157,6 +179,7 @@ export function startEngine(host: Host = {}) {
   const fetch = sidecarFetch(boards, process.env.HERDR_DRAW_ALLOWED_ORIGINS ?? "", log.debug, {
     hosts: extraHosts,
     viewerDir: config.viewerDir,
+    blobs: blobRoutes(blobs),
   });
   let boundPort = port;
   try {

@@ -115,6 +115,7 @@ async function selfContained(): Promise<Stack> {
         ...process.env,
         CANVAS_SIDECAR_PORT: String(port),
         HERDR_DRAW_BOARDS: boards,
+        AGENT_BOARDS_STORE_DIR: join(scratch, "store"),
         HERDR_DRAW_LOGS: join(scratch, "logs"),
         HERDR_APP_HOME: join(scratch, "home"),
       },

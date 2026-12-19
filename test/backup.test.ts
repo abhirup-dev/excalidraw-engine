@@ -102,3 +102,48 @@ test("a corrupt or foreign archive is rejected before anything is touched", () =
   expect(() => restore(bad, target)).toThrow(/hash mismatch/);
   expect(existsSync(target.boardsDir)).toBe(false);
 });
+
+test("the store (boards.db and image blobs) is backed up consistently and restored, previous store kept", async () => {
+  const { openDatabase } = await import("../src/core/schema.ts");
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const { BlobStore } = await import("../src/core/blobs.ts");
+  const { applyTx } = await import("../src/core/tx.ts");
+  const { complete } = await import("../src/core/ingest.ts");
+  const root = join(scratch, "store-src");
+  const paths = { ...seed(root), storeDir: join(root, "store") };
+  // A live writer keeps the database open (WAL) while the backup runs.
+  const db = openDatabase(join(paths.storeDir, "boards.db"));
+  const store = new SqliteStore(db);
+  const blobs = new BlobStore(db, join(paths.storeDir, "blobs"));
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const box = complete({ id: "box", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1);
+  const ack = applyTx(store, "b", { id: "t1", ops: [{ op: "create", element: box }] }, { create: true });
+  expect(ack.ok).toBe(true);
+  blobs.attach("b", "file-1", blobs.put(new Uint8Array(png), "image/png").hash, 1);
+
+  const file = join(scratch, "out", "store.tar.gz");
+  const manifest = backup(file, paths);
+  db.close();
+  expect(manifest.version).toBe(2);
+  expect(manifest.store?.map((f) => f.path)[0]).toBe("boards.db");
+  expect(manifest.store?.length).toBe(2);
+
+  const target = { ...seed(join(scratch, "store-dst")), storeDir: join(scratch, "store-dst", "store") };
+  mkdirSync(target.storeDir, { recursive: true });
+  writeFileSync(join(target.storeDir, "marker"), "old");
+  const r = restore(file, target, new Date("2026-12-19T11:00:00Z"));
+  expect(readFileSync(join(r.previous.storeDir as string, "marker"), "utf8")).toBe("old");
+  const back = openDatabase(join(target.storeDir, "boards.db"));
+  try {
+    const restored = new SqliteStore(back);
+    expect(restored.board("b")?.rev).toBe(1);
+    expect(restored.element("b", "box")?.element.type).toBe("rectangle");
+    const file1 = new BlobStore(back, join(target.storeDir, "blobs")).file("b", "file-1");
+    expect(file1 && new BlobStore(back, join(target.storeDir, "blobs")).get(file1.hash)?.length).toBe(png.length);
+  } finally {
+    back.close();
+  }
+});

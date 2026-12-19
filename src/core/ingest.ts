@@ -221,6 +221,14 @@ export async function ingest(input: IngestInput, prepare: PrepareFn): Promise<In
     next.set(id, { ...e, index });
     scene.set(id, next.get(id) as CanonicalElement);
   }
+  // A generated label is drawn above its container: if the container moved up past it, it goes right after it.
+  for (const [id, e] of next) {
+    const container = containerOf(e);
+    const above = container && validIndex(scene.get(container)?.index);
+    if (raw.has(id) || !above || !e.index || e.index > above) continue;
+    next.set(id, { ...e, index: null });
+    scene.set(id, next.get(id) as CanonicalElement);
+  }
   const keys = () => [...scene.values()].flatMap((e) => (validIndex(e.index) ? [e.index as string] : [])).sort();
   for (const [id, e] of next) {
     if (e.index) continue;

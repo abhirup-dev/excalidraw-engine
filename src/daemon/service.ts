@@ -93,6 +93,8 @@ export function currentSpec(env = process.env): UnitSpec {
     "AGENT_BOARDS_LISTEN",
     "AGENT_BOARDS_STATE_DIR",
     "HERDR_DRAW_BOARDS",
+    "AGENT_BOARDS_STORE_DIR",
+    "AGENT_BOARDS_EXPORT_DIR",
     "HERDR_DRAW_LOGS",
     "AGENT_BOARDS_PUBLIC_ORIGIN",
   ])

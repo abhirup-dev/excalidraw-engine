@@ -1,5 +1,6 @@
-// Backup and restore of one host's board state: every file in the boards dir (scenes with their snapshots, blocks
-// and inline images) plus the links/comments database, as one .tar.gz with a manifest of sizes and hashes.
+// Backup and restore of one host's board state: the canonical store (boards.db and its image blobs, where boards
+// persist), every file in the legacy boards dir (scenes with their snapshots, blocks and inline images) and the
+// links/comments database, as one .tar.gz with a manifest of sizes and hashes.
 // Restore verifies the archive, refuses while an engine holds the state, and moves the current state aside
 // (<dir>.pre-restore-<time>) instead of deleting it.
 import { Database } from "bun:sqlite";
@@ -23,7 +24,8 @@ import { lockPath } from "./sidecar/lock.ts";
 import { BUILD } from "./version.ts";
 
 export const BACKUP_FORMAT = "agent-boards-backup";
-export const BACKUP_VERSION = 1;
+/** 2 adds the store (`store/boards.db`, `store/blobs/...`); version 1 archives still restore. */
+export const BACKUP_VERSION = 2;
 
 export interface ManifestFile {
   readonly path: string;
@@ -37,9 +39,22 @@ export interface Manifest {
   readonly engine: { readonly version: string; readonly git: string };
   readonly boards: readonly ManifestFile[];
   readonly linksDb: ManifestFile | null;
+  /** The store's files, relative to `store/` in the archive (absent before version 2, null when there was none). */
+  readonly store?: readonly ManifestFile[] | null;
 }
 
-type Paths = Pick<Config, "boardsDir" | "linksDb">;
+type Paths = Pick<Config, "boardsDir" | "linksDb"> & Partial<Pick<Config, "storeDir">>;
+
+/** A consistent copy of a SQLite database, even while another process writes it. */
+function copyDatabase(from: string, to: string): void {
+  mkdirSync(dirname(to), { recursive: true });
+  const db = new Database(from, { readonly: true });
+  try {
+    db.exec(`VACUUM INTO '${to.replace(/'/g, "''")}'`);
+  } finally {
+    db.close();
+  }
+}
 
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const entry = (root: string, path: string): ManifestFile => ({
@@ -75,14 +90,21 @@ export function backup(file: string, paths: Paths): Manifest {
     }
     let linksDb: ManifestFile | null = null;
     if (existsSync(paths.linksDb)) {
-      // A consistent copy even while the gateway writes.
-      const db = new Database(paths.linksDb, { readonly: true });
-      try {
-        db.exec(`VACUUM INTO '${join(stage, "links.sqlite").replace(/'/g, "''")}'`);
-      } finally {
-        db.close();
-      }
+      copyDatabase(paths.linksDb, join(stage, "links.sqlite"));
       linksDb = entry(stage, "links.sqlite");
+    }
+    let store: ManifestFile[] | null = null;
+    const storeDb = paths.storeDir && join(paths.storeDir, "boards.db");
+    if (paths.storeDir && storeDb && existsSync(storeDb)) {
+      // The database first: blobs are written before the rows that reference them, so every referenced blob is
+      // already on disk when they are copied next (blob files are immutable, named by their hash).
+      copyDatabase(storeDb, join(stage, "store", "boards.db"));
+      const blobs = listFiles(join(paths.storeDir, "blobs"), "blobs");
+      for (const rel of blobs) {
+        mkdirSync(dirname(join(stage, "store", rel)), { recursive: true });
+        cpSync(join(paths.storeDir, rel), join(stage, "store", rel));
+      }
+      store = ["boards.db", ...blobs].map((rel) => entry(join(stage, "store"), rel));
     }
     const manifest: Manifest = {
       format: BACKUP_FORMAT,
@@ -91,6 +113,7 @@ export function backup(file: string, paths: Paths): Manifest {
       engine: { version: BUILD.version, git: BUILD.git },
       boards: boards.map((rel) => entry(join(stage, "boards"), rel)),
       linksDb,
+      store,
     };
     writeFileSync(join(stage, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
     mkdirSync(dirname(resolve(file)), { recursive: true });
@@ -116,6 +139,7 @@ export function readBackup(file: string): { dir: string; manifest: Manifest } {
     };
     for (const f of manifest.boards) check(join(dir, "boards"), f);
     if (manifest.linksDb) check(dir, manifest.linksDb);
+    for (const f of manifest.store ?? []) check(join(dir, "store"), f);
     return { dir, manifest };
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
@@ -136,7 +160,7 @@ function engineHolds(boardsDir: string): number | null {
 export interface RestoreResult {
   readonly manifest: Manifest;
   /** Where the previous state was moved, if there was any. */
-  readonly previous: { readonly boardsDir?: string; readonly linksDb?: string };
+  readonly previous: { readonly boardsDir?: string; readonly linksDb?: string; readonly storeDir?: string };
 }
 
 /** Replaces the state at `paths` with the archive's. The engine must be stopped. */
@@ -146,7 +170,7 @@ export function restore(file: string, paths: Paths, now = new Date()): RestoreRe
     throw new Error(`The board engine (pid ${pid}) is using ${paths.boardsDir}. Stop it first: excalidraw daemon stop`);
   const { dir, manifest } = readBackup(file);
   const stamp = now.toISOString().replace(/[:.]/g, "-");
-  const previous: { boardsDir?: string; linksDb?: string } = {};
+  const previous: { boardsDir?: string; linksDb?: string; storeDir?: string } = {};
   try {
     if (existsSync(paths.boardsDir)) {
       previous.boardsDir = `${paths.boardsDir}.pre-restore-${stamp}`;
@@ -161,6 +185,14 @@ export function restore(file: string, paths: Paths, now = new Date()): RestoreRe
       }
       mkdirSync(dirname(paths.linksDb), { recursive: true, mode: 0o700 });
       cpSync(join(dir, "links.sqlite"), paths.linksDb);
+    }
+    if (manifest.store && paths.storeDir) {
+      if (existsSync(paths.storeDir)) {
+        previous.storeDir = `${paths.storeDir}.pre-restore-${stamp}`;
+        renameSync(paths.storeDir, previous.storeDir);
+      }
+      mkdirSync(dirname(paths.storeDir), { recursive: true });
+      cpSync(join(dir, "store"), paths.storeDir, { recursive: true });
     }
     return { manifest, previous };
   } finally {

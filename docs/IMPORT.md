@@ -55,7 +55,10 @@ excalidraw daemon stop
 mkdir -p ~/agent-boards-rollback && mv ~/.local/state/agent-boards/boards.db* ~/.local/state/agent-boards/blobs ~/agent-boards-rollback/
 ```
 
-Then run the previous engine version (it reads `<boards_dir>/*.excalidraw` as before) and start it. Paths above are
+Then run the previous engine version (it reads `<boards_dir>/*.excalidraw` as before) and start it. Since the
+store-backed engine (eng-2xt.2.11) never writes `<boards_dir>`, edits made after the move exist only in the store:
+before putting the store aside, write them back with `excalidraw export <board> <boards_dir>/<board>.excalidraw`
+for each board you want to keep (or keep `export_dir` pointed at a folder and copy from there). Paths above are
 the defaults; use your `store_dir` if configured. To import again later, put the store aside the same way (or use
 `--replace`) and rerun `excalidraw import --from <boards_dir>`.
 

@@ -75,6 +75,7 @@ async function engine(state: string) {
       CANVAS_SIDECAR_PORT: String(port),
       AGENT_BOARDS_LISTEN: "127.0.0.1",
       AGENT_BOARDS_STATE_DIR: state,
+      AGENT_BOARDS_STORE_DIR: join(state, "store"),
       AGENT_BOARDS_VIEWER_DIR: viewerDir,
       AGENT_BOARDS_LINKS_DB: join(state, "links.sqlite"),
       HERDR_APP_HOME: join(state, "home"),
