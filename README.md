@@ -1,8 +1,10 @@
 # excalidraw-engine (Agent Boards)
 
-Live Excalidraw boards that agents (through the `excalidraw` CLI) and people (Herdr, the Agent Boards Mac
-app, the web viewer, Android) edit together. This repo holds the board engine, the sync sidecar, the agent
-CLI, the shared browser client, the mobile shell and the agent skill.
+Agents use the `board` CLI and people use the web viewer to edit the same Excalidraw board.
+Select the engine with `--target http://host:3077` or BOARD_URL and the board with `--board ID` or BOARD.
+The engine works headlessly. Run `board` for a read-only list, `board --help` for commands and
+`board add --help` for examples. Output defaults to TOON. Use `--json` for scripts and
+`board describe --full` for details. Existing `excalidraw canvas` scripts remain supported.
 
 Status: working prototype, being stabilized. The plan is in [docs/PLATFORM-PROPOSAL.md](docs/PLATFORM-PROPOSAL.md);
 work is tracked in Beads (`bd ready`, prefix `eng`). To get the issue database on a new machine run
@@ -25,7 +27,7 @@ How the pieces fit, with the v1 and v2 data flow: [docs/ARCHITECTURE.md](docs/AR
 | `src/daemon` | systemd/launchd units and `excalidraw doctor` |
 | `src/config.ts` | Config file + env (see Configuration) |
 | `client/` | v2 reference client (`Session`, `Outbox`, `ExcalidrawBinding`) and the older browser sync client and comments |
-| `cli/excalidraw.ts` | CLI: board commands, `daemon`, `doctor`, `link`, `backup`, `restore`, `import` |
+| `cli/board.ts`, `cli/excalidraw.ts` | Public v2 CLI and compatibility commands including board commands, `daemon`, `doctor`, `link`, `backup`, `restore`, `import` |
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
 | `mobile/` | Web viewer (served by the engine at `/b/<board>`) and the Android (Capacitor) shell |
 | `experiments/` | Archived prototypes, excluded from tests |
@@ -33,7 +35,7 @@ How the pieces fit, with the v1 and v2 data flow: [docs/ARCHITECTURE.md](docs/AR
 
 ## Quick start (Linux, verified on omarchy)
 
-Needs git, Bun 1.4+ (the pinned version is in `.bun-version`; on omarchy it comes from mise), and a Chromium for
+Needs git, Bun 1.5.0 (the pinned version is in `.bun-version`; on omarchy it comes from mise), and a Chromium for
 the viewer tests (`$CHROMIUM_EXECUTABLE`, else `/usr/bin/chromium` / `google-chrome`, else Playwright's cache).
 Tailscale is optional: without it the engine serves only `localhost`.
 
@@ -43,10 +45,13 @@ git switch abhirup/base-platform      # the integration branch during the base-p
 bun install                           # also installs mobile/ (postinstall)
 bun run check                         # tsc + all tests (the viewer and e2e tests build their own bundle)
 (cd mobile && bun run build)          # the web viewer the engine serves at /b/<board>
+mkdir -p ~/.local/bin
+ln -sfn "$PWD/cli/board.ts" ~/.local/bin/board
 ln -sfn "$PWD/cli/excalidraw.ts" ~/.local/bin/excalidraw
 excalidraw daemon install             # ~/.config/systemd/user/agent-boards.service, absolute paths
 excalidraw daemon start               # systemctl --user enable --now agent-boards
 excalidraw doctor                     # service, one engine, versions, port owner
+board create --board my-board
 excalidraw link my-board              # http://<machine>.<tailnet>.ts.net:3077/b/my-board
 ```
 
@@ -62,10 +67,11 @@ For a throwaway engine (tests, experiments) run it in the foreground on another 
 touches the service's state:
 
 ```sh
-AGENT_BOARDS_PORT=4077 AGENT_BOARDS_STATE_DIR=/tmp/boards-try excalidraw daemon run
+root=$(mktemp -d)
+AGENT_BOARDS_PORT=4077 AGENT_BOARDS_LISTEN=127.0.0.1 AGENT_BOARDS_CONFIG="$root/config.toml" AGENT_BOARDS_STATE_DIR="$root/state" AGENT_BOARDS_STORE_DIR="$root/store" AGENT_BOARDS_LINKS_DB="$root/links.sqlite" excalidraw daemon run
 ```
 
-One engine runs per state dir: a second start exits with code 3 and names the running pid and version; a lock
+One engine runs per store directory: a second start exits with code 3 and names the running pid and version; a lock
 left by a dead engine is taken over.
 
 ## macOS (untested in the base-platform run)
@@ -83,15 +89,16 @@ excalidraw doctor            # exit 1 if the service, process count, versions or
 
 The unit runs the Bun that ran `install` (absolute path) on this checkout, with `Restart=on-failure`; after a kill
 it is back within about 2 s. Re-run `daemon install` after moving the checkout or changing Bun, and
-`daemon restart` after pulling new engine code (`doctor` flags a version mismatch). The CLI never spawns the
-engine itself: board commands ask the service to start, or print the install command.
+`daemon restart` after pulling new engine code (`doctor` flags a version mismatch). The v2 CLI contacts the selected engine directly. Legacy canvas commands may request service startup.
 
 Agent smoke test:
 
 ```sh
-export EXCALIDRAW_BOARD=smoke
-excalidraw canvas add --one '{"id":"hello","type":"rectangle","x":0,"y":0,"width":240,"height":100,"label":{"text":"hi"}}'
-excalidraw canvas screenshot --out /tmp/smoke.png
+export BOARD=smoke
+board create
+board add '{"id":"hello","type":"rectangle","x":0,"y":0,"width":240,"height":100,"label":{"text":"hi"}}'
+board describe
+board screenshot --out /tmp/smoke.png
 excalidraw link smoke
 ```
 
@@ -132,7 +139,7 @@ excalidraw import --from ~/.local/state/herdr-draw/boards [--board B] [--replace
 ```
 
 Converts the v1 `.excalidraw` board files (shorthand, blocks, snapshots, inline images) into `<store_dir>/boards.db`
-and verifies each board's element count. The source folder is only read, `links.sqlite` is not imported, and re-runs
+and compares live counts, IDs, types and geometry. It also checks canonical fields and image references in live elements and snapshots. The source folder is only read, `links.sqlite` is not imported, and re-runs
 skip boards already imported. Usage, verification, rollback and the Mac-snapshot proof: [docs/IMPORT.md](docs/IMPORT.md).
 
 ## Exporting a board from the store
@@ -149,6 +156,8 @@ the engine upgrades the store, on start). `excalidraw --board B export [--out F]
 copy of the board.
 
 ## Configuration
+
+Engine settings use the `AGENT_BOARDS_` prefix. The new names take precedence over compatibility aliases. `AGENT_BOARDS_PORT`, `AGENT_BOARDS_BOARDS_DIR`, `AGENT_BOARDS_LOGS_DIR`, `AGENT_BOARDS_ALLOWED_ORIGINS` and `AGENT_BOARDS_DEBUG` also accept `CANVAS_SIDECAR_PORT`, `HERDR_DRAW_BOARDS`, `HERDR_DRAW_LOGS`, `HERDR_DRAW_ALLOWED_ORIGINS` and `HERDR_DRAW_DEBUG`, respectively. Restart the daemon after changing configuration. For the CLI, use BOARD and BOARD_URL or explicit `--board` and `--target`.
 
 `~/.config/agent-boards/config.toml` (or `$AGENT_BOARDS_CONFIG`), every key optional. Environment beats the file,
 the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, `::`) are rejected.
@@ -195,13 +204,13 @@ strict restart mode (`test/e2e/smoke.test.ts`).
 
 - Herdr consumes this package as a vendored tarball; the Mac app bundles `client/` at build time. Keep them in
   step until releases are pinned.
-- CI: the GitHub workflow waits in `ci/` for a token with the `workflow` scope (see `ci/README.md`); run
-  `bun run ci` locally meanwhile.
+
+## Continuous integration
+
+The active workflows in `.github/workflows/` are `ci.yml` (lint, engine and viewer types, tests), `phase2.yml` (chaos and browser conformance) and `release.yml` (dry runs and tag publication). See [release and rollback](ci/README.md).
 
 Run `bun run test:chaos` for 1,000 seeded two-client scenarios, or `bun run test:chaos 20` for the push CI sample.
 Each scenario uses a separate board. One client queues edits offline while the other writes. The test checks both
 copies, kills the disposable daemon with SIGKILL every 20 boards and verifies every acknowledged create from a
 fresh connection. A final backup and restore exercises epoch recovery. The full CI job runs nightly once this
 workflow is on the default branch.
-
-Engine settings use the `AGENT_BOARDS_` prefix. The new names take precedence over compatibility aliases. `AGENT_BOARDS_PORT`, `AGENT_BOARDS_BOARDS_DIR`, `AGENT_BOARDS_LOGS_DIR`, `AGENT_BOARDS_ALLOWED_ORIGINS` and `AGENT_BOARDS_DEBUG` also accept `CANVAS_SIDECAR_PORT`, `HERDR_DRAW_BOARDS`, `HERDR_DRAW_LOGS`, `HERDR_DRAW_ALLOWED_ORIGINS` and `HERDR_DRAW_DEBUG`, respectively. Restart the daemon after changing configuration. For the CLI, use BOARD and BOARD_URL or explicit `--board` and `--target`.
