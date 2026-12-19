@@ -173,6 +173,7 @@ export class V2Server {
       case "sub":
         try {
           await this.boards.v2Subscribe(s, m.board, m.since, m.create);
+          if (s.caps.includes("server-undo")) s.message(this.boards.v2History(s, m.board));
         } catch (e) {
           if (e instanceof Error && "status" in e && e.status === 404)
             return this.end(ws, s, "not_found", e.message, { board: m.board });
