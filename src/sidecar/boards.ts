@@ -126,6 +126,11 @@ const rawSnapshot = (s: SnapshotRow, inline: (e: CanonicalElement) => BoardEleme
 });
 
 class Live {
+  lastUsed = Date.now();
+  private jobs = 0;
+  get busy() {
+    return !!(this.jobs || this.viewers.size || this.reviewers.size || this.v2.size || this.importError);
+  }
   importError: string | undefined;
   readonly store: Board;
   readonly reviewers = new Set<{ close(code: number, reason: string): void; send(data: string): unknown }>();
@@ -302,12 +307,21 @@ class Live {
   /** Runs `job` after every change queued before it (one at a time per board). */
   private started = 0;
   run<T>(job: () => T | Promise<T>): Promise<T> {
+    this.jobs++;
     const next = this.queue.then(() => {
       this.started = performance.now();
       if (this.canon.board(this.id)?.archived) throw new BoardError("Board archived", 404);
       return job();
     });
-    this.queue = next.catch(() => {});
+    this.queue = next
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => {
+        this.jobs--;
+        this.lastUsed = Date.now();
+      });
     return next;
   }
 
@@ -1115,7 +1129,20 @@ export class Registry implements Boards {
       this.live.set(id, b);
       this.log(`board ${id} ${stored ? "restored" : legacy ? "found in the legacy boards folder" : "created"}`);
     }
+    b.lastUsed = Date.now();
     return b;
+  }
+
+  unloadIdle(now = Date.now(), timeout = 15 * 60_000) {
+    const unloaded: string[] = [];
+    for (const [id, b] of this.live) {
+      if (b.busy) b.lastUsed = now;
+      else if (now - b.lastUsed >= timeout) {
+        this.live.delete(id);
+        unloaded.push(id);
+      }
+    }
+    return unloaded;
   }
 
   /** Resolves when every live board has committed its pending derivation (call before exiting). */
@@ -1150,7 +1177,7 @@ export class Registry implements Boards {
   }
 
   info(id: string): BoardInfo {
-    const b = this.get(id);
+    const b = this.live.get(id) ?? this.get(id);
     return { id, elements: b.store.elements.size, viewers: b.viewers.size + b.v2.size };
   }
 

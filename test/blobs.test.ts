@@ -353,3 +353,46 @@ test("file publication waits behind board writes and rolls back the mapping on f
   expect(blobs.file("alpha", "logo")?.hash).toBe(old.hash);
   expect(store.board("alpha")?.rev).toBe(rev);
 });
+
+test("idle eviction respects sessions and queued writes, then reloads committed state", async () => {
+  const store = new SqliteStore(db);
+  const boards = new Registry(
+    async () => [],
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    { store, blobs },
+  );
+  const live = boards.get("alpha");
+  const future = Date.now() + 3600000;
+  const peer = { send() {}, close() {} };
+  live.reviewers.add(peer);
+  expect(boards.unloadIdle(future)).toEqual([]);
+  live.reviewers.delete(peer);
+  live.viewers.add(peer);
+  expect(boards.unloadIdle(future + 3600000)).toEqual([]);
+  live.viewers.delete(peer);
+  const sub = { actor: { kind: "human" as const }, client: { id: "web", kind: "web" as const }, send() {} };
+  live.v2.add(sub);
+  expect(boards.unloadIdle(future + 7200000)).toEqual([]);
+  live.v2.delete(sub);
+  let release!: () => void;
+  const first = live.run(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const upload = live.publishFile("icon", PNG, "image/png", { client: "cli", actor: { kind: "agent" } });
+  await Promise.resolve();
+  expect(boards.unloadIdle(future + 10800000)).toEqual([]);
+  release();
+  await Promise.all([first, upload]);
+  await boards.settled();
+  boards.list();
+  expect(boards.unloadIdle(future)).toEqual(["alpha"]);
+  expect(boards.get("alpha")).not.toBe(live);
+  expect(boards.revision("alpha")?.rev).toBe(1);
+  expect(blobs.file("alpha", "icon")?.mime).toBe("image/png");
+});
