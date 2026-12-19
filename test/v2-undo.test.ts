@@ -44,8 +44,7 @@ async function session(id: string, caps: string[] = ["server-undo"]) {
   await until(() => ws.readyState === WebSocket.OPEN, "open");
   const send = (m: unknown) => ws.send(JSON.stringify(m));
   /** The first message matching `pred` after index `from`. */
-  const next = (pred: (m: Msg) => boolean, what: string, from = 0) =>
-    until(() => inbox.slice(from).find(pred), what);
+  const next = (pred: (m: Msg) => boolean, what: string, from = 0) => until(() => inbox.slice(from).find(pred), what);
   send({ type: "hello", protocol: 2, client: { id, kind: "herdr", name: id }, caps });
   const welcome = await next((m) => m.type === "welcome", "welcome");
   const c = { id, ws, inbox, send, next, welcome };
@@ -140,13 +139,18 @@ test("undo reverts only that client's own edits; other clients' fields and eleme
   expect(stored("two", "ra2")).toMatchObject({ y: 0 });
   expect(stored("two", "rb")).toMatchObject({ isDeleted: true, y: 40 });
 
-  // A's create of ra, ra2 and ra3: B has changed ra and ra2 since, so A's undo leaves them (and B's edits) in
-  // place; ra3 is only A's, so it is deleted.
+  // A's create of ra, ra2 and ra3: undoing a create deletes the element even though B has changed ra and ra2
+  // since (later arrival wins, decision eng-2xt.19.16); those two are reported as the conflict.
   r = await step(a, "two", "undo");
   expect(r.history).toMatchObject({ canUndo: false });
-  expect(stored("two", "ra")).toMatchObject({ isDeleted: false, width: 70 });
-  expect(stored("two", "ra2")).toMatchObject({ isDeleted: false, x: 99 });
+  expect([...(r.history.conflict as string[])].sort()).toEqual(["ra", "ra2"]);
+  expect(stored("two", "ra")).toMatchObject({ isDeleted: true, width: 70 });
+  expect(stored("two", "ra2")).toMatchObject({ isDeleted: true, x: 99 });
   expect(stored("two", "ra3")?.isDeleted).toBe(true);
+  // Redo brings all three back; a step with no conflict reports none.
+  r = await step(a, "two", "redo");
+  expect(r.history).not.toHaveProperty("conflict");
+  expect(stored("two", "ra")).toMatchObject({ isDeleted: false, width: 70 });
   // B's own history is untouched by A's undos.
   r = await step(b, "two", "undo");
   expect(r.history).toMatchObject({ canUndo: true, canRedo: true });
@@ -220,8 +224,15 @@ test("undoGroup makes one step; a new tx clears redo; blocks undo too", async ()
   const block = (source: string) => ({ id: "blk", source, x: 0, y: 0, members: ["blk:g"] });
   await tx(a, "grp", [{ op: "block.put", block: block("graph TD; A-->B") }]);
   await tx(a, "grp", [{ op: "block.put", block: block("graph TD; A-->C") }]);
-  await tx(a, "grp", [{ op: "block.delete", id: "blk" }, { op: "snapshot.save", name: "s1" }]);
-  const blk = () => boards.get("grp").canon.blocks("grp").find((b) => b.id === "blk");
+  await tx(a, "grp", [
+    { op: "block.delete", id: "blk" },
+    { op: "snapshot.save", name: "s1" },
+  ]);
+  const blk = () =>
+    boards
+      .get("grp")
+      .canon.blocks("grp")
+      .find((b) => b.id === "blk");
   expect(blk()).toBeUndefined();
   await step(a, "grp", "undo");
   expect(blk()?.source).toBe("graph TD; A-->C");
@@ -338,9 +349,22 @@ test("undo of a field removal puts the field back; redo removes it again", async
     send: () => {},
   };
   await reg.v2Subscribe(sub, "unset-undo");
-  const el = { ...(complete({ id: "u", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1) as object), customData: { k: 1 } };
-  await reg.v2Transact(sub, { type: "tx", board: "unset-undo", id: "c", ops: [{ op: "create", element: el as never }] });
-  await reg.v2Transact(sub, { type: "tx", board: "unset-undo", id: "s", ops: [{ op: "set", id: "u", fields: {}, unset: ["customData"] }] });
+  const el = {
+    ...(complete({ id: "u", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1) as object),
+    customData: { k: 1 },
+  };
+  await reg.v2Transact(sub, {
+    type: "tx",
+    board: "unset-undo",
+    id: "c",
+    ops: [{ op: "create", element: el as never }],
+  });
+  await reg.v2Transact(sub, {
+    type: "tx",
+    board: "unset-undo",
+    id: "s",
+    ops: [{ op: "set", id: "u", fields: {}, unset: ["customData"] }],
+  });
   const stored = () => reg.get("unset-undo").canon.element("unset-undo", "u")?.element;
   expect(stored()).not.toHaveProperty("customData");
   await reg.v2Undo(sub, "unset-undo", "undo");

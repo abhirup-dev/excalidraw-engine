@@ -570,8 +570,13 @@ class Live {
   readonly undo: BoardUndo;
 
   /** The session's undo and redo buttons. */
-  v2History(sub: V2Sub): ServerMessageV2 {
-    return { type: "history", board: this.id, ...this.undo.history(sub.client.id) };
+  v2History(sub: V2Sub, conflict: readonly string[] = []): ServerMessageV2 {
+    return {
+      type: "history",
+      board: this.id,
+      ...this.undo.history(sub.client.id),
+      ...(conflict.length ? { conflict } : {}),
+    };
   }
 
   /**
@@ -584,8 +589,10 @@ class Live {
 
   private v2UndoNow(sub: V2Sub, from: "undo" | "redo"): ServerMessageV2 {
     const client = sub.client.id;
-    const ops = this.undo.take(client, from);
-    if (ops?.length) {
+    const taken = this.undo.take(client, from);
+    const ops = taken?.ops ?? [];
+    let conflict: string[] = [];
+    if (ops.length) {
       const inverse = this.undo.prepare(ops);
       const out = applyTx(
         this.canon,
@@ -597,9 +604,14 @@ class Live {
         this.afterCommit(() => this.adopt(out, ops));
         this.afterCommit(() => this.committed(out));
         this.undo.done(client, from === "undo" ? "redo" : "undo", inverse);
+        conflict = taken?.conflict ?? [];
+        if (conflict.length)
+          this.log(
+            `${this.id} ${from} for ${client} deleted elements another client had changed: ${conflict.join(", ")}`,
+          );
       } else this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
     }
-    return this.v2History(sub);
+    return this.v2History(sub, conflict);
   }
 
   /** A v2 transaction's result enters the raw model as complete elements, so v1 REST, undo and derivation agree. */

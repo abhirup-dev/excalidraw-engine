@@ -8,8 +8,9 @@
 //
 // Undo only reverts that client's own edits. Before a step applies, its ops are filtered against the current state:
 // - a set keeps only the fields this client was the last to set (field clocks name the writer);
-// - an element another client has since deleted is skipped; so is a delete (the undo of a create or restore) of an
-//   element another client has changed since the step;
+// - an element another client has since deleted is skipped;
+// - a delete (the undo of a create or restore) always applies, later arrival wins: an element another client has
+//   changed since the step is deleted too, with its id reported as a conflict (decision eng-2xt.19.16);
 // - a restore (the undo of a delete) only revives a tombstone this client made;
 // - a block op applies only while the block is still as the step left it.
 // What survives the filter still applies; a step with nothing left is consumed and changes nothing.
@@ -196,8 +197,11 @@ export class BoardUndo {
     s.open = group;
   }
 
-  /** Pops the client's top undo (or redo) step and returns the ops of it that are still the client's own to revert. */
-  take(client: string, from: Direction): Op[] | null {
+  /**
+   * Pops the client's top undo (or redo) step and returns the ops of it that are still the client's own to revert,
+   * with the ids it deletes although another client has changed them since (`conflict`).
+   */
+  take(client: string, from: Direction): { ops: Op[]; conflict: string[] } | null {
     const s = this.stacks.get(client);
     const step = s?.[from].pop();
     if (!s || !step) return null;
@@ -211,7 +215,7 @@ export class BoardUndo {
     this.push(this.of(client)[onto], this.step(inv));
   }
 
-  private guarded(client: string, step: Step): Op[] {
+  private guarded(client: string, step: Step): { ops: Op[]; conflict: string[] } {
     const stored = (id: string) => this.store.element(this.board, id);
     // Liveness as the ops before this one leave it; ids this walk changed itself.
     const live = new Map<string, boolean>();
@@ -236,6 +240,7 @@ export class BoardUndo {
       return ok;
     };
     const out: Op[] = [];
+    const conflict: string[] = [];
     for (const op of step.ops) {
       switch (op.op) {
         case "set": {
@@ -249,8 +254,9 @@ export class BoardUndo {
           break;
         }
         case "delete": {
-          const ids = op.ids.filter((id) => alive(id) && (ours.has(id) || !foreign(id)));
+          const ids = op.ids.filter(alive);
           for (const id of ids) {
+            if (!ours.has(id) && foreign(id)) conflict.push(id);
             live.set(id, false);
             ours.add(id);
           }
@@ -279,6 +285,6 @@ export class BoardUndo {
           break; // never in a step
       }
     }
-    return out;
+    return { ops: out, conflict };
   }
 }
