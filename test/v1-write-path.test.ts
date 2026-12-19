@@ -2,7 +2,13 @@
 // hears back, nothing (a v2 transaction included) commits in between, a rejected commit changes nothing and
 // reports the error, and every transaction names its real client and actor.
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { prepareElements } from "../src/board/editor-scene.ts";
+import { BlobStore } from "../src/core/blobs.ts";
+import { openDatabase } from "../src/core/schema.ts";
+import { SqliteStore } from "../src/core/store.ts";
 import { MAX_OPS } from "../src/protocol/index.ts";
 import { Registry, type V2Sub } from "../src/sidecar/boards.ts";
 
@@ -134,4 +140,71 @@ test("one invalid op rejects the whole batch: nothing commits and the caller get
 test("v1 model edits outside a write are refused", () => {
   const boards = new Registry((raw) => prepareElements(raw));
   expect(() => boards.board("ro").create({ id: "z", ...rect })).toThrow(/outside a write/);
+});
+
+// eng-2xt.3.31: once the store has a commit, a failing step after it (publishing, showing it in the raw model) must
+// not put the old raw model back: the next derivation would see the old values as edits and revert the commit.
+const convert = async (raw: Parameters<typeof prepareElements>[0]) => prepareElements(raw);
+
+test("a failure after a v1 commit keeps it: the caller hears success, the next write and a restart see it", async () => {
+  const store = new SqliteStore(openDatabase(":memory:"));
+  let fail = false;
+  const mirror = {
+    changed() {
+      if (!fail) return;
+      fail = false;
+      throw new Error("export disk full");
+    },
+  };
+  const logs: string[] = [];
+  const boards = new Registry(convert, (m) => logs.push(m), undefined, undefined, undefined, { store, mirror });
+  await boards.write("after", (b) => b.create({ id: "x", ...rect }), me);
+
+  fail = true;
+  await boards.write("after", (b) => b.update("x", { x: 5 }), me);
+  expect(logs.some((l) => l.includes("warning") && l.includes("export disk full"))).toBe(true);
+  expect(boards.get("after").store.get("x")).toMatchObject({ x: 5 });
+
+  await boards.write("after", (b) => b.update("x", { y: 7 }), me);
+  expect(store.element("after", "x")?.element).toMatchObject({ x: 5, y: 7 });
+  const restarted = new Registry(convert, () => {}, undefined, undefined, undefined, { store });
+  expect(restarted.get("after").store.get("x")).toMatchObject({ x: 5, y: 7 });
+});
+
+test("a failure adopting a v2 commit still acks it and the raw model shows the store", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "after-commit-"));
+  try {
+    const db = openDatabase(":memory:");
+    let fail = false;
+    const blobs = new (class extends BlobStore {
+      override file(board: string, fileId: string) {
+        if (fail) throw new Error("blob index unreadable");
+        return super.file(board, fileId);
+      }
+    })(db, dir);
+    const store = new SqliteStore(db);
+    const logs: string[] = [];
+    const boards = new Registry(convert, (m) => logs.push(m), undefined, undefined, undefined, { store, blobs });
+    await boards.write("img", (b) => b.create({ ...rect, id: "pic", type: "image", fileId: "f1" }), me);
+    await boards.write("img", (b) => b.create({ id: "box", ...rect }), me);
+
+    fail = true;
+    const s = sub();
+    await boards.v2Subscribe(s, "img");
+    const ack = await boards.v2Transact(s, {
+      type: "tx",
+      board: "img",
+      id: "t-pic",
+      ops: [{ op: "set", id: "pic", fields: { x: 40 } }],
+    });
+    fail = false;
+    expect(ack).toMatchObject({ type: "ack" });
+    expect(logs.some((l) => l.includes("warning") && l.includes("blob index unreadable"))).toBe(true);
+    expect(boards.get("img").store.get("pic")).toMatchObject({ x: 40 });
+
+    await boards.write("img", (b) => b.update("box", { x: 3 }), me);
+    expect(store.element("img", "pic")?.element).toMatchObject({ x: 40 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
