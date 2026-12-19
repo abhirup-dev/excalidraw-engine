@@ -256,13 +256,18 @@ export class BlobStore {
   /** Run after tombstone collection. Retained tombstones still need bytes for undo.
    * Allow unattached uploads a grace period before removing their mappings. */
   collect(now = Date.now()) {
-    this.db
-      .query(`DELETE FROM files AS f WHERE f.created_at < ?
+    const release = guardBlobs(this.dir);
+    try {
+      this.db
+        .query(`DELETE FROM files AS f WHERE f.created_at < ?
       AND EXISTS (SELECT 1 FROM boards b WHERE b.id=f.board AND b.archived=0 AND f.rev<=b.rev)
       AND NOT EXISTS (SELECT 1 FROM tx t WHERE t.board=f.board AND t.rev=f.rev AND t.at>=?)
       AND NOT EXISTS (SELECT 1 FROM elements e WHERE e.board=f.board AND json_extract(e.json,'$.fileId')=f.file_id)`)
-      .run(now - 86400000, now - 86400000);
-    return this.gc([], now);
+        .run(now - 86400000, now - 86400000);
+      return this.sweep([], now);
+    } finally {
+      release();
+    }
   }
 
   /** How many files rows refer to the blob. */

@@ -744,7 +744,15 @@ class Live {
           ops: m.ops,
           ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
         },
-        { create: true, ...(stagedFiles === undefined ? {} : { stagedFiles }) },
+        {
+          create: true,
+          hasFile: (id) => {
+            if (!this.blobs) return true;
+            const ref = this.blobs.file(this.id, id);
+            return !!ref && Bun.file(this.blobs.path(ref.hash)).size === ref.size;
+          },
+          ...(stagedFiles === undefined ? {} : { stagedFiles }),
+        },
       );
     // Publish only after the scene and its file mappings commit together.
     const importScene = () => {
