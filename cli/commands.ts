@@ -246,12 +246,12 @@ async function operate(cmd: string, arg: string | undefined) {
 export async function runBoard(args: string[], compatibility?: (args: string[]) => Promise<number>) {
   if (compatibility && args[0] === "board") return runBoard(args.slice(1));
   if (
-    args[0] === "canvas" ||
+    (compatibility && args[0] === "canvas") ||
     (compatibility &&
       !args.some((a) => ["--target", "--if-rev", "--tx-id"].includes(a)) &&
       !["create", "archive", "unarchive", "changes", "wait", "apply", "arrange", "log"].includes(args[0] ?? ""))
   ) {
-    return compatibility ? compatibility(args) : (await import("./excalidraw.ts")).legacy(args);
+    return compatibility(args);
   }
   const print = (data: unknown) => console.log(args.includes("--json") ? JSON.stringify(data) : encode(data));
   let hint = "board --help";
