@@ -120,3 +120,45 @@ test("version stays on the startup path and the CLI bundle excludes jsdom at sta
   const entry = build.outputs.find((o) => o.kind === "entry-point")!;
   expect(await entry.text()).not.toContain("jsdom");
 });
+
+test("default describe is a bounded graph with connections, labels and comment context", async () => {
+  const element = {
+    type: "arrow",
+    id: "call",
+    x: 10,
+    y: 30,
+    width: 60,
+    height: 0,
+    label: { text: "calls" },
+    start: { id: "a" },
+    end: { id: "b" },
+    frameId: "system",
+    fillStyle: "solid",
+    versionNonce: 123,
+  };
+  const graph = {
+    board: "test",
+    rev: 42,
+    elements: Array.from({ length: 120 }, (_, i) => ({ ...element, id: "call-" + i })),
+    comments: [{ id: "discussion", ids: ["a"], messages: [{ text: "Check the API" }] }],
+    blocks: [],
+  };
+  const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(graph) });
+  try {
+    const args = ["describe", "--board", "test"];
+    const { text } = await run(args, "", "board", api.url.origin);
+    expect(text.length).toBeLessThan(5000);
+    expect(text).not.toContain("fillStyle");
+    expect(text).toContain("--full");
+    expect(text).toContain(api.url.origin);
+    const data = decode(text) as { rev: number; total: number; elements: unknown[]; comments: unknown[] };
+    expect(data.rev).toBe(42);
+    expect(data.total).toBe(120);
+    expect(data.elements[0]).toMatchObject({ label: "calls", start: "a", end: "b", frame: "system", x: 10, y: 30 });
+    expect(data.comments[0]).toMatchObject({ latest: "Check the API" });
+    expect(JSON.parse((await run([...args, "--json"], "", "board", api.url.origin)).text)).toEqual(graph);
+    expect(decode((await run([...args, "--full"], "", "board", api.url.origin)).text)).toEqual(graph);
+  } finally {
+    api.stop(true);
+  }
+});
