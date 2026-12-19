@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-bun run build
+bun run build --native
 ./node_modules/.bin/cap sync android
 cd android
 ./gradlew :app:assembleDebug

@@ -2,6 +2,7 @@ import type { DiscussionChange } from "../core/comments.ts";
 // The web viewer, served by the engine itself: GET / lists boards, GET /b/<board> opens the live viewer for that
 // board (browsers only; API clients keep the REST routes under /b/<board>/...), and /b/<board>/socket is the
 // viewer's WebSocket. No tokens: the tailnet is the access control (owner direction 2026-12-19).
+import { acceptsGzip } from "./encoding.ts";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { readReview } from "../../client/annotations/model";
@@ -30,22 +31,41 @@ function headers(host: string, type?: string): Record<string, string> {
   };
 }
 
+async function assetStat(path: string) {
+  try {
+    return await stat(path, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 /** A viewer asset (/viewer.js, /viewer.css, fonts), or null when the path isn't one. */
 export async function viewerAsset(
   root: string,
   pathname: string,
   host: string,
-  validator?: string | null,
+  request: Headers,
 ): Promise<Response | null> {
   const name = pathname.slice(1);
   if (!ASSET.test(name) || name.includes("..")) return null;
-  const file = Bun.file(join(root, name));
-  if (!(await file.exists())) return new Response(null, { status: 404 });
-  const meta = await stat(join(root, name), { bigint: true });
+  const path = join(root, name);
+  const file = Bun.file(path);
+  const source = await assetStat(path);
+  if (!source?.isFile()) return new Response(null, { status: 404 });
+  const bundle = name === "viewer.js" || name === "viewer.css";
+  const compressed = bundle && acceptsGzip(request) ? await assetStat(path + ".gz") : undefined;
+  const gzip = compressed?.isFile() && compressed.mtimeNs >= source.mtimeNs;
+  const meta = gzip && compressed ? compressed : source;
   const etag = 'W/"' + [meta.ino, meta.size, meta.mtimeNs, meta.ctimeNs].join("-") + '"';
-  const h = { ...headers(host), "Cache-Control": "private, no-cache", ETag: etag };
-  if (validator === etag) return new Response(null, { status: 304, headers: h });
-  return new Response(file, { headers: h });
+  const h = new Headers(headers(host, file.type));
+  h.set("Cache-Control", "private, no-cache");
+  h.set("ETag", etag);
+  if (bundle) h.set("Vary", "Accept-Encoding");
+  if (gzip) h.set("Content-Encoding", "gzip");
+  if (request.get("if-none-match")?.split(",").some((tag) => tag.trim() === etag || tag.trim() === "*"))
+    return new Response(null, { status: 304, headers: h });
+  return new Response(gzip ? Bun.file(path + ".gz") : file, { headers: h });
 }
 
 /** The viewer page for one board. */
