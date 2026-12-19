@@ -1,0 +1,330 @@
+// Per-client server undo over protocol v2 (src/sidecar/undo.ts, docs/PROTOCOL-v2.md "Server undo"): undo reverts
+// only the requesting client's own edits, undoGroup steps, redo and its clearing, the depth cap, the cap gate, the
+// deltas and history messages it sends, and the revision order with undos mixed into concurrent writes.
+import { afterAll, expect, test } from "bun:test";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { complete } from "../src/core/ingest.ts";
+import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
+import { Registry } from "../src/sidecar/boards.ts";
+import { type SocketData, sidecarFetch } from "../src/sidecar/http.ts";
+import { UNDO_DEPTH } from "../src/sidecar/undo.ts";
+import { V2Server } from "../src/sidecar/v2.ts";
+
+const boards = new Registry((raw) => prepareElements(raw));
+const v2 = new V2Server(boards, { version: "test", instance: "undo-1" });
+const server = Bun.serve<SocketData>({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: sidecarFetch(boards, "", () => {}),
+  websocket: {
+    open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
+    message: (ws, d) => (ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined),
+    close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
+  },
+});
+afterAll(() => server.stop(true));
+const url = `ws://127.0.0.1:${server.port}/v2`;
+
+async function until<T>(read: () => T | undefined | false, what: string, ms = 8000): Promise<T> {
+  const deadline = performance.now() + ms;
+  for (;;) {
+    const v = read();
+    if (v) return v;
+    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
+    await Bun.sleep(5);
+  }
+}
+
+type Msg = ServerMessage & Record<string, unknown>;
+
+async function session(id: string, caps: string[] = ["server-undo"]) {
+  const ws = new WebSocket(url);
+  const inbox: Msg[] = [];
+  ws.onmessage = (e) => inbox.push(JSON.parse(String(e.data)));
+  await until(() => ws.readyState === WebSocket.OPEN, "open");
+  const send = (m: unknown) => ws.send(JSON.stringify(m));
+  /** The first message matching `pred` after index `from`. */
+  const next = (pred: (m: Msg) => boolean, what: string, from = 0) =>
+    until(() => inbox.slice(from).find(pred), what);
+  send({ type: "hello", protocol: 2, client: { id, kind: "herdr", name: id }, caps });
+  const welcome = await next((m) => m.type === "welcome", "welcome");
+  const c = { id, ws, inbox, send, next, welcome };
+  return c;
+}
+type Client = Awaited<ReturnType<typeof session>>;
+
+async function subscribe(c: Client, board: string) {
+  c.send({ type: "sub", board });
+  const first = await c.next((m) => m.type === "snapshot" && m.board === board, "snapshot");
+  await until(() => c.inbox.filter((m) => m.type === "snapshot" && m.board === board).length === first.parts, "parts");
+  return first as Extract<ServerMessage, { type: "snapshot" }>;
+}
+
+let seq = 0;
+/** Sends a tx and waits for its ack (and, for server-undo clients, the history after it). */
+async function tx(c: Client, board: string, ops: unknown[], extra: Record<string, unknown> = {}) {
+  const id = `${c.id}-${++seq}`;
+  const mark = c.inbox.length;
+  c.send({ type: "tx", board, id, ops, ...extra });
+  const ack = await c.next((m) => (m.type === "ack" || m.type === "nack") && m.id === id, `ack ${id}`, mark);
+  expect(ack.type).toBe("ack");
+  if ((c.welcome.caps as string[]).length) await c.next((m) => m.type === "history", `history after ${id}`, mark);
+  return ack;
+}
+
+/** Sends undo or redo and waits for the history that answers it. */
+async function step(c: Client, board: string, type: "undo" | "redo") {
+  const mark = c.inbox.length;
+  c.send({ type, board });
+  const history = await c.next((m) => m.type === "history" && m.board === board, `${type} history`, mark);
+  return { history, after: c.inbox.slice(mark) };
+}
+
+const rect = (id: string, x = 0) =>
+  complete({ id, type: "rectangle", x, y: 0, width: 20, height: 20 }, 1) as unknown as CanonicalElement;
+const create = (id: string, x = 0) => ({ op: "create", element: rect(id, x) });
+const set = (id: string, fields: Record<string, unknown>) => ({ op: "set", id, fields });
+const stored = (board: string, id: string) => boards.get(board).canon.element(board, id)?.element;
+
+test("hello grants server-undo only to clients that ask; others' undo and redo are ignored", async () => {
+  const a = await session("cap-a");
+  expect(a.welcome.caps).toEqual(["server-undo"]);
+  const n = await session("cap-none", ["paints"]);
+  expect(n.welcome.caps).toEqual([]);
+  await subscribe(a, "cap");
+  await subscribe(n, "cap");
+  const ack = await tx(n, "cap", [create("n1")]);
+  const mark = n.inbox.length;
+  n.send({ type: "undo", board: "cap" });
+  n.send({ type: "redo", board: "cap" });
+  n.send({ type: "ping", t: 1 });
+  await n.next((m) => m.type === "pong", "pong", mark);
+  // No history, no delta, nothing undone: the tx stays.
+  expect(n.inbox.some((m) => m.type === "history")).toBe(false);
+  expect(n.inbox.slice(mark).filter((m) => m.type !== "pong")).toEqual([]);
+  expect(stored("cap", "n1")?.isDeleted).toBe(false);
+  expect(boards.get("cap").rev).toBe(ack.rev as number);
+  // A server-undo client cannot undo another client's edit either: it has nothing on its own stack.
+  const { history, after } = await step(a, "cap", "undo");
+  expect(history).toMatchObject({ canUndo: false, canRedo: false });
+  expect(after.filter((m) => m.type === "delta")).toEqual([]);
+  expect(stored("cap", "n1")?.isDeleted).toBe(false);
+});
+
+test("undo reverts only that client's own edits; other clients' fields and elements survive", async () => {
+  const a = await session("two-a");
+  const b = await session("two-b");
+  await subscribe(a, "two");
+  await subscribe(b, "two");
+  await tx(a, "two", [create("ra"), create("ra2"), create("ra3")]);
+  await tx(b, "two", [create("rb")]);
+  // Same element, different fields: A moves it, B resizes it.
+  await tx(a, "two", [set("ra", { x: 50 })]);
+  await tx(b, "two", [set("ra", { width: 70 }), set("rb", { x: 5 })]);
+
+  let r = await step(a, "two", "undo");
+  expect(r.history).toMatchObject({ canUndo: true, canRedo: true });
+  expect(stored("two", "ra")).toMatchObject({ x: 0, width: 70, isDeleted: false });
+  expect(stored("two", "rb")).toMatchObject({ x: 5, isDeleted: false });
+
+  // B now sets the field A set before: A's undo of that field leaves B's value alone.
+  await tx(a, "two", [set("ra2", { x: 11, y: 12 })]);
+  await tx(b, "two", [set("ra2", { x: 99 })]);
+  r = await step(a, "two", "undo");
+  expect(stored("two", "ra2")).toMatchObject({ x: 99, y: 0 });
+
+  // A step on two elements, one of which B has since deleted: that op is dropped, the rest applies.
+  await tx(a, "two", [set("ra2", { y: 30 }), set("rb", { y: 40 })]);
+  await tx(b, "two", [{ op: "delete", ids: ["rb"] }]);
+  r = await step(a, "two", "undo");
+  expect(stored("two", "ra2")).toMatchObject({ y: 0 });
+  expect(stored("two", "rb")).toMatchObject({ isDeleted: true, y: 40 });
+
+  // A's create of ra, ra2 and ra3: B has changed ra and ra2 since, so A's undo leaves them (and B's edits) in
+  // place; ra3 is only A's, so it is deleted.
+  r = await step(a, "two", "undo");
+  expect(r.history).toMatchObject({ canUndo: false });
+  expect(stored("two", "ra")).toMatchObject({ isDeleted: false, width: 70 });
+  expect(stored("two", "ra2")).toMatchObject({ isDeleted: false, x: 99 });
+  expect(stored("two", "ra3")?.isDeleted).toBe(true);
+  // B's own history is untouched by A's undos.
+  r = await step(b, "two", "undo");
+  expect(r.history).toMatchObject({ canUndo: true, canRedo: true });
+  expect(stored("two", "rb")?.isDeleted).toBe(false);
+});
+
+test("undo of a create, a set and a delete, then redo of each", async () => {
+  const a = await session("csd");
+  await subscribe(a, "csd");
+  await tx(a, "csd", [create("e", 3)]);
+  await tx(a, "csd", [set("e", { x: 40, strokeColor: "#ff0000" })]);
+  await tx(a, "csd", [{ op: "delete", ids: ["e"] }]);
+  expect(stored("csd", "e")?.isDeleted).toBe(true);
+
+  await step(a, "csd", "undo");
+  expect(stored("csd", "e")).toMatchObject({ isDeleted: false, x: 40, strokeColor: "#ff0000" });
+  await step(a, "csd", "undo");
+  expect(stored("csd", "e")).toMatchObject({ isDeleted: false, x: 3, strokeColor: rect("e").strokeColor });
+  const r = await step(a, "csd", "undo");
+  expect(r.history).toMatchObject({ canUndo: false, canRedo: true });
+  expect(stored("csd", "e")?.isDeleted).toBe(true);
+  // The v1 raw model follows (REST reads it).
+  expect(boards.get("csd").store.elements.has("e")).toBe(false);
+
+  await step(a, "csd", "redo");
+  expect(stored("csd", "e")).toMatchObject({ isDeleted: false, x: 3 });
+  expect(boards.get("csd").store.elements.has("e")).toBe(true);
+  await step(a, "csd", "redo");
+  expect(stored("csd", "e")).toMatchObject({ x: 40, strokeColor: "#ff0000" });
+  const last = await step(a, "csd", "redo");
+  expect(last.history).toMatchObject({ canUndo: true, canRedo: false });
+  expect(stored("csd", "e")?.isDeleted).toBe(true);
+  // Nothing left to redo: history only, no transaction.
+  const rev = boards.get("csd").rev;
+  const none = await step(a, "csd", "redo");
+  expect(none.after.filter((m) => m.type === "delta")).toEqual([]);
+  expect(boards.get("csd").rev).toBe(rev);
+});
+
+test("undoGroup makes one step; a new tx clears redo; blocks undo too", async () => {
+  const a = await session("grp");
+  await subscribe(a, "grp");
+  await tx(a, "grp", [create("g")], { undoGroup: "drag" });
+  await tx(a, "grp", [set("g", { x: 5 })], { undoGroup: "drag" });
+  await tx(a, "grp", [set("g", { x: 9 })], { undoGroup: "drag" });
+  await tx(a, "grp", [set("g", { width: 99 })]);
+  await tx(a, "grp", [set("g", { height: 77 })], { undoGroup: "drag" }); // not consecutive: its own step
+
+  await step(a, "grp", "undo");
+  expect(stored("grp", "g")).toMatchObject({ height: 20, width: 99 });
+  await step(a, "grp", "undo");
+  expect(stored("grp", "g")).toMatchObject({ width: 20, x: 9 });
+  let r = await step(a, "grp", "undo");
+  expect(r.history).toMatchObject({ canUndo: false, canRedo: true });
+  expect(stored("grp", "g")?.isDeleted).toBe(true);
+  // One delta for the whole group.
+  expect(r.after.filter((m) => m.type === "delta")).toHaveLength(1);
+
+  r = await step(a, "grp", "redo");
+  expect(stored("grp", "g")).toMatchObject({ isDeleted: false, x: 9, width: 20 });
+  expect(r.history).toMatchObject({ canUndo: true, canRedo: true });
+
+  // A new transaction clears the redo stack.
+  await tx(a, "grp", [set("g", { y: 1 })]);
+  expect(a.inbox.at(-1)).toMatchObject({ type: "history", canUndo: true, canRedo: false });
+  r = await step(a, "grp", "redo");
+  expect(r.after.filter((m) => m.type === "delta")).toEqual([]);
+  expect(stored("grp", "g")).toMatchObject({ width: 20, y: 1 });
+
+  // Blocks: put, replace, delete, each undone to the previous one.
+  const block = (source: string) => ({ id: "blk", source, x: 0, y: 0, members: ["blk:g"] });
+  await tx(a, "grp", [{ op: "block.put", block: block("graph TD; A-->B") }]);
+  await tx(a, "grp", [{ op: "block.put", block: block("graph TD; A-->C") }]);
+  await tx(a, "grp", [{ op: "block.delete", id: "blk" }, { op: "snapshot.save", name: "s1" }]);
+  const blk = () => boards.get("grp").canon.blocks("grp").find((b) => b.id === "blk");
+  expect(blk()).toBeUndefined();
+  await step(a, "grp", "undo");
+  expect(blk()?.source).toBe("graph TD; A-->C");
+  await step(a, "grp", "undo");
+  expect(blk()?.source).toBe("graph TD; A-->B");
+  await step(a, "grp", "undo");
+  expect(blk()).toBeUndefined();
+});
+
+test(`the undo stack keeps the last ${UNDO_DEPTH} steps`, async () => {
+  const a = await session("deep");
+  await subscribe(a, "deep");
+  await tx(a, "deep", [create("d")]);
+  const extra = 5;
+  for (let i = 1; i < UNDO_DEPTH + extra; i++) await tx(a, "deep", [set("d", { x: i })]);
+  const mark = a.inbox.length;
+  for (let i = 0; i < UNDO_DEPTH + 3; i++) a.send({ type: "undo", board: "deep" });
+  await until(() => a.inbox.slice(mark).filter((m) => m.type === "history").length === UNDO_DEPTH + 3, "histories");
+  const histories = a.inbox.slice(mark).filter((m) => m.type === "history");
+  expect(histories[UNDO_DEPTH - 2]).toMatchObject({ canUndo: true });
+  expect(histories[UNDO_DEPTH - 1]).toMatchObject({ canUndo: false, canRedo: true });
+  expect(a.inbox.slice(mark).filter((m) => m.type === "delta")).toHaveLength(UNDO_DEPTH);
+  // The oldest steps (the create and the first sets) were dropped.
+  expect(stored("deep", "d")).toMatchObject({ isDeleted: false, x: extra - 1 });
+});
+
+test("undo publishes a delta to everyone, the requester included, then history to the requester", async () => {
+  const a = await session("pub-a");
+  const b = await session("pub-b");
+  const v = await session("pub-v", []);
+  for (const c of [a, b, v]) await subscribe(c, "pub");
+  const ack = await tx(a, "pub", [create("p")]);
+  // After its own tx a server-undo client gets ack, then history; the others get a delta and no history.
+  const afterTx = a.inbox.slice(a.inbox.findIndex((m) => m.type === "ack" && m.id === ack.id));
+  expect(afterTx.map((m) => m.type)).toEqual(["ack", "history"]);
+  expect(afterTx[1]).toMatchObject({ board: "pub", canUndo: true, canRedo: false });
+  await b.next((m) => m.type === "delta" && m.rev === ack.rev, "b delta");
+  expect(b.inbox.some((m) => m.type === "history")).toBe(false);
+
+  const marks = [a, b, v].map((c) => c.inbox.length);
+  const r = await step(a, "pub", "undo");
+  expect(r.after.map((m) => m.type)).toEqual(["delta", "history"]);
+  const delta = r.after[0] as Msg;
+  expect(delta).toMatchObject({
+    board: "pub",
+    rev: (ack.rev as number) + 1,
+    from: ack.rev,
+    tx: { client: "pub-a", actor: { kind: "human", name: "pub-a" } },
+  });
+  expect((delta.tx as { id: string }).id).not.toBe(ack.id);
+  expect((delta.elements as CanonicalElement[])[0]).toMatchObject({ id: "p", isDeleted: true });
+  expect(r.history).toMatchObject({ board: "pub", canUndo: false, canRedo: true });
+  for (const [i, c] of [b, v].entries()) {
+    const got = await c.next((m) => m.type === "delta" && m.rev === delta.rev, "undo delta", marks[i + 1]);
+    expect(got.tx).toEqual(delta.tx);
+    expect(c.inbox.slice(marks[i + 1]).some((m) => m.type === "history")).toBe(false);
+  }
+  // Undo for a board the session is not subscribed to closes it, like a tx.
+  a.send({ type: "undo", board: "elsewhere" });
+  expect(await a.next((m) => m.type === "error", "not subscribed")).toMatchObject({ code: "not_subscribed" });
+});
+
+test("a reconnecting client keeps its stack (per board and client id)", async () => {
+  const a = await session("again");
+  await subscribe(a, "again");
+  await tx(a, "again", [create("k")]);
+  a.ws.close();
+  const a2 = await session("again");
+  await subscribe(a2, "again");
+  const r = await step(a2, "again", "undo");
+  expect(r.history).toMatchObject({ canUndo: false, canRedo: true });
+  expect(stored("again", "k")?.isDeleted).toBe(true);
+});
+
+test("revision order holds with undos mixed into concurrent writes", async () => {
+  const a = await session("ord-a");
+  const b = await session("ord-b");
+  const snapA = await subscribe(a, "ord");
+  const snapB = await subscribe(b, "ord");
+  const n = 20;
+  for (let i = 0; i < n; i++) {
+    a.send({ type: "tx", board: "ord", id: `oa${i}`, ops: [create(`oa${i}`, i)] });
+    b.send({ type: "tx", board: "ord", id: `ob${i}`, ops: [create(`ob${i}`, i)] });
+    if (i % 2) a.send({ type: "undo", board: "ord" });
+    if (i % 3) b.send({ type: "undo", board: "ord" });
+    if (i % 4 === 0) a.send({ type: "redo", board: "ord" });
+  }
+  const final = () => boards.get("ord").rev;
+  const live = (c: Client) => c.inbox.filter((m) => m.board === "ord" && (m.type === "ack" || m.type === "delta"));
+  for (const c of [a, b]) await until(() => live(c).at(-1)?.rev === final() && live(c).length > 2 * n, "caught up");
+  await Bun.sleep(50);
+  for (const [c, snap] of [
+    [a, snapA],
+    [b, snapB],
+  ] as const) {
+    let rev = snap.rev;
+    for (const m of live(c)) {
+      const from = m.type === "delta" ? (m.from as number) : (m.rev as number) - 1;
+      expect(from).toBe(rev);
+      rev = m.rev as number;
+    }
+    expect(rev).toBe(final());
+    // Every revision exactly once: all 2n transactions plus every undo or redo that changed something.
+    expect(live(c)).toHaveLength(final() - snap.rev);
+  }
+});

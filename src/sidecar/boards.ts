@@ -50,6 +50,7 @@ import {
 } from "../protocol/index.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
 import type { RawElement } from "./seeds.ts";
+import { BoardUndo } from "./undo.ts";
 import { Writer } from "./writer.ts";
 
 const debug = logger("sidecar").debug;
@@ -72,8 +73,12 @@ export interface Viewer {
 export interface V2Sub {
   readonly client: ClientInfo;
   readonly actor: { readonly kind: string; readonly name?: string };
+  /** Caps granted in `welcome`; `server-undo` makes its transactions undoable (src/sidecar/undo.ts). */
+  readonly caps?: readonly string[];
   send(data: string): void;
 }
+
+const serverUndo = (sub: V2Sub) => sub.caps?.includes("server-undo") ?? false;
 
 /** The SDK step for a subset of raw elements: complete elements (generated labels included), any order. */
 export type Convert = PrepareFn;
@@ -131,6 +136,7 @@ class Live {
   ) {
     this.canon = core.store;
     this.blobs = core.blobs;
+    this.undo = new BoardUndo(this.canon, id);
     const row = this.canon.board(id);
     let state: BoardState | undefined = legacy;
     if (row) {
@@ -310,6 +316,7 @@ class Live {
    */
   private committed(ack: Ack, origin?: V2Sub): void {
     this.rev = ack.rev;
+    this.undo.observe(ack);
     const elements = ack.elements;
     for (const e of elements) {
       if (e.isDeleted) this.prepared.delete(e.id);
@@ -420,6 +427,7 @@ class Live {
       ...(rev === undefined ? {} : { rev }),
     });
     if (tooManyOps(m.ops)) return nack("too_large", `at most ${MAX_OPS} ops per transaction`);
+    const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
     const out = applyTx(
       this.canon,
       this.id,
@@ -436,6 +444,7 @@ class Live {
     if (!out.duplicate) {
       this.adopt(out, m.ops);
       this.committed(out, sub);
+      if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
     return {
       type: "ack",
@@ -447,6 +456,38 @@ class Live {
       blocks: out.blocks ?? [],
       ...(out.duplicate ? { duplicate: true } : {}),
     };
+  }
+
+  /** Per-client undo and redo stacks for v2 sessions with the `server-undo` cap. */
+  readonly undo: BoardUndo;
+
+  /** The session's undo and redo buttons. */
+  v2History(sub: V2Sub): ServerMessageV2 {
+    return { type: "history", board: this.id, ...this.undo.history(sub.client.id) };
+  }
+
+  /**
+   * Undoes (or redoes) the session's client's last step as a new transaction from that client, published like any
+   * commit (a delta to every v2 subscriber, the requester included: it has no client tx id to ack). Answers history.
+   */
+  v2Undo(sub: V2Sub, from: "undo" | "redo"): ServerMessageV2 {
+    const client = sub.client.id;
+    const ops = this.undo.take(client, from);
+    if (ops?.length) {
+      const inverse = this.undo.prepare(ops);
+      const out = applyTx(
+        this.canon,
+        this.id,
+        { id: crypto.randomUUID(), client, actor: sub.actor, ops },
+        { create: true },
+      );
+      if (out.ok) {
+        this.adopt(out, ops);
+        this.committed(out);
+        this.undo.done(client, from === "undo" ? "redo" : "undo", inverse);
+      } else this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
+    }
+    return this.v2History(sub);
   }
 
   /** A v2 transaction's result enters the raw model as complete elements, so v1 REST, undo and derivation agree. */
@@ -690,6 +731,16 @@ export class Registry implements Boards {
   /** A v2 transaction on a board the session is subscribed to. */
   v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): ServerMessageV2 {
     return this.get(m.board).v2Transact(sub, m);
+  }
+
+  /** Server undo or redo for a session with the `server-undo` cap; answers its history. */
+  v2Undo(sub: V2Sub, id: string, from: "undo" | "redo"): ServerMessageV2 {
+    return this.get(id).v2Undo(sub, from);
+  }
+
+  /** The session's undo and redo buttons on a board. */
+  v2History(sub: V2Sub, id: string): ServerMessageV2 {
+    return this.get(id).v2History(sub);
   }
 
   /** Stops one board's frames to the socket, or all of them (the socket closed). */

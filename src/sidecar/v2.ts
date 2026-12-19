@@ -147,8 +147,8 @@ export class V2Server {
         s.hello = true;
         s.client = m.client;
         s.actor = { kind: actorKind(m.client.kind), ...(m.client.name ? { name: m.client.name } : {}) };
-        // Only caps this engine implements are granted (none yet over v2: paints, server-undo and presence follow).
-        const implemented: readonly string[] = [];
+        // Only caps this engine implements are granted (paints and presence follow).
+        const implemented: readonly string[] = ["server-undo"];
         s.caps = (m.caps ?? []).filter((c) => (CAPS as readonly string[]).includes(c) && implemented.includes(c));
         s.message({
           type: "welcome",
@@ -174,15 +174,22 @@ export class V2Server {
         if (!this.boards.v2Subscribed(s, m.board))
           return this.end(ws, s, "not_subscribed", `Subscribe to ${m.board} first`, { board: m.board });
         s.message(this.boards.v2Transact(s, m));
+        if (s.caps.includes("server-undo")) s.message(this.boards.v2History(s, m.board));
+        return;
+      case "undo":
+      case "redo":
+        // Server undo is for sessions that were granted the cap; for anyone else it is ignored.
+        if (!s.caps.includes("server-undo")) return;
+        if (!this.boards.v2Subscribed(s, m.board))
+          return this.end(ws, s, "not_subscribed", `Subscribe to ${m.board} first`, { board: m.board });
+        s.message(this.boards.v2Undo(s, m.board, m.type));
         return;
       case "ping":
         s.message({ type: "pong", ...(m.t === undefined ? {} : { t: m.t }) });
         return;
       case "pong":
       case "presence":
-      case "undo":
-      case "redo":
-        // Presence and server undo arrive with their own items; until then they are accepted and ignored.
+        // Presence arrives with its own item; until then it is accepted and ignored.
         return;
     }
   }
