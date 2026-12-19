@@ -7,7 +7,7 @@ import { chromiumExecutable } from "../support/chromium.ts";
 import { spawnEngine } from "../support/engine-process.ts";
 import { rect } from "../support/v2-engine.ts";
 
-type Viewer = { reviewEditor?: { getSceneElements(): { id: string }[] } };
+type Viewer = { reviewEditor?: { getSceneElements(): { id: string; x: number }[] } };
 const host = process.env.CONFORMANCE_HOST || "127.0.0.1";
 const root = mkdtempSync(join(tmpdir(), "board-bench-"));
 mkdirSync(join(root, "boards"));
@@ -41,6 +41,20 @@ try {
         wireBytes += Buffer.byteLength(f.payload);
       }),
     );
+    // Timestamp the first live animation frame in the browser. Keep the
+    // original Playwright round-trip duration alongside it for comparison.
+    await page.addInitScript(`(() => {
+      function frame(){
+        if(document.querySelector('#status[data-live="true"]') &&
+           window.reviewEditor?.getSceneElements().length >= 2400 &&
+           (!window.expectEditedBoard || window.reviewEditor.getSceneElements().some(e => e.id==="while-away" && e.x===137))) {
+          performance.mark("board-live-frame");
+          return;
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    })()`);
     async function open() {
       wireBytes = status = 0;
       resumed = false;
@@ -57,7 +71,11 @@ try {
           )?.encodedBodySize,
       );
       assert.ok(resumed);
-      return { httpBytes, status, ms: Math.round(performance.now() - start), socketBytes: wireBytes };
+      const harnessMs = Math.round(performance.now() - start);
+      const mark = await page.waitForFunction(() => performance.getEntriesByName("board-live-frame")[0]?.startTime);
+      const ms = Math.round((await mark.jsonValue()) ?? 0);
+      assert.ok(ms > 0);
+      return { httpBytes, status, ms, harnessMs, socketBytes: wireBytes };
     }
     const cold = await open(),
       warm = await open();
@@ -76,6 +94,23 @@ try {
       assert.ok(r.ok, data.slice(0, 200));
       return Buffer.byteLength(data);
     }
+    // Disconnect before editing so the next navigation must catch up.
+    await page.goto("about:blank");
+    await write("/v2/boards/large/tx", "POST", {
+      id: "while-away",
+      ops: [{ op: "create", element: { ...rect("while-away", 137), index: "bZZ" } }],
+    });
+    await page.addInitScript("window.expectEditedBoard = true");
+    const editedWarm = await open();
+    assert.ok(
+      await page.evaluate(() =>
+        (globalThis as unknown as Viewer).reviewEditor
+          ?.getSceneElements()
+          .some((e) => e.id === "while-away" && e.x === 137),
+      ),
+    );
+    assert.equal(editedWarm.status, 200);
+    assert.ok(editedWarm.httpBytes);
     // Place a solid marker in an independent viewport cell for each edit.
     await page.waitForLoadState("networkidle");
     const view = (await page.evaluate(`(() => {
@@ -141,8 +176,27 @@ try {
     );
     assert.ok(rssKiB > 0);
     const peerP95Ms = samples.map((s) => s.peerMs).sort((a, b) => a - b)[18];
-    const result = { queuedP95Ms, peerP95Ms, host, cold, warm, samples, queued, rssKiB };
+    const result = {
+      queuedP95Ms,
+      peerP95Ms,
+      host,
+      cold,
+      warm,
+      editedWarm,
+      counts: { ordinary: samples.length, contended: queued.length },
+      samples,
+      queued,
+      rssKiB,
+    };
     console.log(JSON.stringify(result, null, 2));
+    if (process.argv.includes("--check")) {
+      const measurements = { cold: cold.ms, warm: warm.ms, editedWarm: editedWarm.ms, peerP95Ms, queuedP95Ms };
+      const limits = { cold: 4000, warm: 1000, editedWarm: 1000, peerP95Ms: 150, queuedP95Ms: 150 };
+      const failures = Object.entries(limits).filter(
+        ([key, limit]) => (measurements[key as keyof typeof limits] ?? Infinity) > limit,
+      );
+      assert.equal(failures.length, 0, JSON.stringify({ measurements, limits }));
+    }
     if (process.argv.includes("--record"))
       await Bun.write("docs/benchmark.json", JSON.stringify(result, null, 2) + "\n");
   } finally {

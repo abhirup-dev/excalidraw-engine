@@ -1,89 +1,107 @@
 {
-  "queuedP95Ms": 142,
-  "peerP95Ms": 71,
+  "queuedP95Ms": 146,
+  "peerP95Ms": 75,
   "host": "omarchy.tail5d69e.ts.net",
   "cold": {
-    "httpBytes": 68558,
+    "httpBytes": 68559,
     "status": 200,
-    "ms": 2016,
+    "ms": 1929,
+    "harnessMs": 1999,
     "socketBytes": 392
   },
   "warm": {
     "httpBytes": 0,
     "status": 304,
-    "ms": 963,
+    "ms": 890,
+    "harnessMs": 995,
     "socketBytes": 392
+  },
+  "editedWarm": {
+    "httpBytes": 68626,
+    "status": 200,
+    "ms": 930,
+    "harnessMs": 970,
+    "socketBytes": 392
+  },
+  "counts": {
+    "ordinary": 20,
+    "contended": 20
   },
   "samples": [
     {
+      "ackBytes": 680,
+      "ackMs": 8,
+      "peerMs": 49
+    },
+    {
+      "ackBytes": 681,
+      "ackMs": 8,
+      "peerMs": 58
+    },
+    {
+      "ackBytes": 680,
+      "ackMs": 10,
+      "peerMs": 80
+    },
+    {
+      "ackBytes": 678,
+      "ackMs": 9,
+      "peerMs": 66
+    },
+    {
+      "ackBytes": 681,
+      "ackMs": 6,
+      "peerMs": 48
+    },
+    {
       "ackBytes": 682,
-      "ackMs": 14,
-      "peerMs": 57
+      "ackMs": 7,
+      "peerMs": 68
     },
     {
       "ackBytes": 683,
-      "ackMs": 8,
-      "peerMs": 71
+      "ackMs": 6,
+      "peerMs": 46
     },
     {
       "ackBytes": 681,
       "ackMs": 7,
-      "peerMs": 67
+      "peerMs": 44
     },
     {
-      "ackBytes": 680,
-      "ackMs": 5,
-      "peerMs": 49
-    },
-    {
-      "ackBytes": 683,
+      "ackBytes": 681,
       "ackMs": 6,
-      "peerMs": 51
-    },
-    {
-      "ackBytes": 684,
-      "ackMs": 8,
-      "peerMs": 65
-    },
-    {
-      "ackBytes": 684,
-      "ackMs": 11,
-      "peerMs": 57
-    },
-    {
-      "ackBytes": 684,
-      "ackMs": 9,
-      "peerMs": 42
-    },
-    {
-      "ackBytes": 683,
-      "ackMs": 8,
       "peerMs": 45
     },
     {
+      "ackBytes": 683,
+      "ackMs": 7,
+      "peerMs": 51
+    },
+    {
+      "ackBytes": 687,
+      "ackMs": 5,
+      "peerMs": 43
+    },
+    {
+      "ackBytes": 684,
+      "ackMs": 5,
+      "peerMs": 44
+    },
+    {
       "ackBytes": 685,
-      "ackMs": 8,
-      "peerMs": 42
-    },
-    {
-      "ackBytes": 689,
       "ackMs": 6,
-      "peerMs": 42
+      "peerMs": 43
     },
     {
       "ackBytes": 686,
-      "ackMs": 8,
-      "peerMs": 42
+      "ackMs": 6,
+      "peerMs": 43
     },
     {
-      "ackBytes": 686,
+      "ackBytes": 685,
       "ackMs": 9,
-      "peerMs": 62
-    },
-    {
-      "ackBytes": 688,
-      "ackMs": 6,
-      "peerMs": 47
+      "peerMs": 71
     },
     {
       "ackBytes": 687,
@@ -91,132 +109,127 @@
       "peerMs": 44
     },
     {
-      "ackBytes": 689,
-      "ackMs": 7,
-      "peerMs": 52
-    },
-    {
-      "ackBytes": 687,
+      "ackBytes": 685,
       "ackMs": 5,
-      "peerMs": 42
+      "peerMs": 44
     },
     {
-      "ackBytes": 688,
+      "ackBytes": 685,
       "ackMs": 5,
       "peerMs": 43
     },
     {
-      "ackBytes": 689,
+      "ackBytes": 687,
       "ackMs": 5,
-      "peerMs": 47
+      "peerMs": 43
     },
     {
-      "ackBytes": 688,
-      "ackMs": 8,
+      "ackBytes": 686,
+      "ackMs": 6,
       "peerMs": 75
     }
   ],
   "queued": [
     {
-      "ackBytes": 688,
-      "ackMs": 98,
-      "peerMs": 191
+      "ackBytes": 686,
+      "ackMs": 93,
+      "peerMs": 178
     },
     {
-      "ackBytes": 688,
-      "ackMs": 28,
-      "peerMs": 138
-    },
-    {
-      "ackBytes": 687,
-      "ackMs": 28,
-      "peerMs": 142
-    },
-    {
-      "ackBytes": 687,
-      "ackMs": 29,
-      "peerMs": 109
-    },
-    {
-      "ackBytes": 687,
-      "ackMs": 26,
-      "peerMs": 135
-    },
-    {
-      "ackBytes": 688,
+      "ackBytes": 686,
       "ackMs": 36,
-      "peerMs": 125
+      "peerMs": 122
     },
     {
-      "ackBytes": 689,
-      "ackMs": 23,
-      "peerMs": 96
+      "ackBytes": 686,
+      "ackMs": 34,
+      "peerMs": 112
     },
     {
-      "ackBytes": 687,
-      "ackMs": 27,
-      "peerMs": 110
+      "ackBytes": 685,
+      "ackMs": 32,
+      "peerMs": 112
     },
     {
-      "ackBytes": 688,
-      "ackMs": 31,
+      "ackBytes": 685,
+      "ackMs": 44,
+      "peerMs": 146
+    },
+    {
+      "ackBytes": 686,
+      "ackMs": 32,
       "peerMs": 106
     },
     {
-      "ackBytes": 689,
-      "ackMs": 23,
-      "peerMs": 97
+      "ackBytes": 687,
+      "ackMs": 32,
+      "peerMs": 107
     },
     {
-      "ackBytes": 691,
-      "ackMs": 25,
-      "peerMs": 98
-    },
-    {
-      "ackBytes": 690,
-      "ackMs": 35,
-      "peerMs": 101
-    },
-    {
-      "ackBytes": 688,
-      "ackMs": 23,
-      "peerMs": 97
-    },
-    {
-      "ackBytes": 690,
-      "ackMs": 22,
-      "peerMs": 91
-    },
-    {
-      "ackBytes": 692,
-      "ackMs": 21,
-      "peerMs": 89
-    },
-    {
-      "ackBytes": 690,
+      "ackBytes": 684,
       "ackMs": 26,
-      "peerMs": 96
+      "peerMs": 99
     },
     {
-      "ackBytes": 691,
-      "ackMs": 21,
-      "peerMs": 92
+      "ackBytes": 686,
+      "ackMs": 23,
+      "peerMs": 93
     },
     {
-      "ackBytes": 691,
+      "ackBytes": 687,
       "ackMs": 21,
       "peerMs": 94
     },
     {
-      "ackBytes": 691,
-      "ackMs": 26,
-      "peerMs": 105
+      "ackBytes": 689,
+      "ackMs": 27,
+      "peerMs": 103
     },
     {
-      "ackBytes": 692,
+      "ackBytes": 688,
+      "ackMs": 22,
+      "peerMs": 107
+    },
+    {
+      "ackBytes": 687,
       "ackMs": 19,
-      "peerMs": 93
+      "peerMs": 102
+    },
+    {
+      "ackBytes": 688,
+      "ackMs": 18,
+      "peerMs": 102
+    },
+    {
+      "ackBytes": 690,
+      "ackMs": 28,
+      "peerMs": 113
+    },
+    {
+      "ackBytes": 688,
+      "ackMs": 31,
+      "peerMs": 97
+    },
+    {
+      "ackBytes": 689,
+      "ackMs": 31,
+      "peerMs": 99
+    },
+    {
+      "ackBytes": 688,
+      "ackMs": 20,
+      "peerMs": 89
+    },
+    {
+      "ackBytes": 689,
+      "ackMs": 27,
+      "peerMs": 75
+    },
+    {
+      "ackBytes": 690,
+      "ackMs": 19,
+      "peerMs": 94
     }
   ],
-  "rssKiB": 233540
+  "rssKiB": 227780
 }

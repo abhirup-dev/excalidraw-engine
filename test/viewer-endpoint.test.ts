@@ -149,7 +149,12 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
     expect(page.status).toBe(200);
     expect(page.headers.get("content-security-policy")).toContain(`ws://127.0.0.1:${port}`);
     expect(await page.text()).toContain("<title>viewer</title>");
-    expect((await fetch(`${base}/viewer.js`)).status).toBe(200);
+    const script = await fetch(`${base}/viewer.js`);
+    expect(script.status).toBe(200);
+    const headers = { "if-none-match": script.headers.get("etag")! };
+    expect((await fetch(`${base}/viewer.js`, { headers })).status).toBe(304);
+    writeFileSync(join(state, "viewer", "viewer.js"), "console.log(2)");
+    expect(await (await fetch(`${base}/viewer.js`, { headers })).text()).toBe("console.log(2)");
     expect((await fetch(`${base}/b/${FIXTURE_BOARD}/health`)).status).toBe(200);
     const rest = (await (await fetch(`${base}/b/${FIXTURE_BOARD}/api/elements`)).json()) as { elements: unknown[] };
     expect(rest.elements.length).toBeGreaterThan(10);

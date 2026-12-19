@@ -136,7 +136,7 @@ export function sidecarFetch(
         if (boards.exists && !boards.exists(decodeURIComponent(page))) return reject("Board not found", 404);
         return boardPage(opts.viewerDir, host);
       }
-      const asset = await viewerAsset(opts.viewerDir, pathname, host);
+      const asset = await viewerAsset(opts.viewerDir, pathname, host, req.headers.get("if-none-match"));
       if (asset) return asset;
     }
     if (pathname === "/" && req.method === "GET") return Response.json({ success: true, boards: boards.list() });

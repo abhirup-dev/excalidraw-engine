@@ -17,6 +17,14 @@ function identity(storage: Storage, key: string) {
   return id;
 }
 
+// Start validation while React mounts the editor. The session still
+// subscribes from the validated revision and catches up before going live.
+export function loadSnapshot(board: string, socketUrl: string) {
+  const endpoint = new URL("/v2/boards/" + encodeURIComponent(board) + "/snapshot", socketUrl);
+  endpoint.protocol = endpoint.protocol === "wss:" ? "https:" : "http:";
+  return snapshot(endpoint).catch(() => undefined);
+}
+
 export function connectBoard(
   api: ExcalidrawImperativeAPI,
   board: string,
@@ -26,6 +34,7 @@ export function connectBoard(
   authenticate: (ws: WebSocket) => void,
   onControl: (data: unknown) => void,
   reviewStatus: (connecting: boolean) => void,
+  loading: ReturnType<typeof loadSnapshot>,
 ) {
   const url = new URL("/v2", socketUrl).href;
   const storage = new IndexedDbStorage();
@@ -113,9 +122,7 @@ export function connectBoard(
   const off = api.onChange(publish);
   async function start() {
     const id = identity(localStorage, "agentboards:install");
-    const endpoint=new URL("/v2/boards/"+encodeURIComponent(board)+"/snapshot",url);
-    endpoint.protocol=endpoint.protocol==="wss:"?"https:":"http:";
-    const [claimed,initial]=await Promise.all([storage.claim(outboxKey(url,board)),snapshot(endpoint).catch(()=>undefined)]);
+    const [claimed, initial] = await Promise.all([storage.claim(outboxKey(url, board)), loading]);
     box=claimed;
     if (stopped) {
       await box.close();
@@ -133,9 +140,7 @@ export function connectBoard(
         binding.handlers.onSnapshot?.(state, info);
         if (!fitted) {
           fitted = true;
-          requestAnimationFrame(() => {
-            if (!stopped) fit();
-          });
+          if (!stopped) fit();
         }
       },
       onMessage(msg) {
