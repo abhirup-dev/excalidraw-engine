@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
-import { homedir } from "node:os";
 import { mkdirSync, chmodSync } from "node:fs";
+import { dirname } from "node:path";
+import { loadConfig } from "../config";
 import { isLocalBoardId } from "../canvas/protocol";
 import { publicOrigin } from "./public-origin";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -9,9 +10,8 @@ const WEEK = 7 * 86400000;
 export function openStore(file?: string) {
   let path = file;
   if (!path) {
-    const dir = homedir() + "/.local/state/agent-boards-mobile";
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    path = dir + "/links.sqlite";
+    path = loadConfig().linksDb;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   }
   const db = new Database(path);
   if (path !== ":memory:") chmodSync(path, 0o600);
