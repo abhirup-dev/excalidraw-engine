@@ -224,3 +224,23 @@ isolation. On disposable tailnet engines strict Chromium smoke had zero
 console or request errors and two independent browsers plus CLI converged
 through reorder, undo, offline edit, concurrent write and reconnect.
 Local CI passed all 469 tests. No new owner decisions or Phase 3 blockers.
+
+## 2026-12-19 · Step 4 independent audit (eng-2xt.4.14)
+
+Both Sol reviewers examined f86f20c. The functional gate passed, but this build is not release-ready.
+The comparisons against 03d9369 and a440d29 support the shared commit queue and the fixes for duplicate
+acks, generated labels, subscriber isolation and maintenance locks. The engine's public CLI works headlessly.
+Legacy aliases still dispatch through separate mutation handlers.
+
+- 4.38–40 cover accidental board creation, incompatible bare apply/arrange commands and duplicate command logic.
+- 4.41–44 cover rollback, service registration and restore. Correction to the release evidence above:
+  the CI smoke checked a symlink switch to the same package with service control disabled. A previous engine
+  rejected the upgraded schema. Failed restore left the replacement installed, with the original set aside.
+  A separate restore picked up newer legacy comments from the destination.
+- 4.45–50 cover lossy portable imports, stale history and edits across board epochs, image snapshot restore,
+  quiet waits, abandoned outboxes and stale comment sessions. A stale clear succeeded after unarchive.
+- 4.51–55 cover CLI guidance, errors, package consumers, HTTP documentation and stale images in legacy viewers.
+
+Step 5 exit waits on 4.38–50, 4.53 and 4.55. The other three are tracked follow-ups.
+The reviewers ran 33 and 184 focused tests respectively, with potential overlap, on Mac Bun 1.4.2.
+Mobile typings were missing in the review clone. Verify the quiet wait on pinned Bun 1.5.0.
