@@ -2,8 +2,9 @@
 // board atomically, gets the next revision, and leaves a tx row behind (audit trail and resend dedupe).
 // Pure logic: all state goes through the injected `Store`; time and randomness are injectable.
 import { type CanonicalElement, type Clock, clockOf, elementProblems, isBoardId, SERVER_FIELDS } from "../protocol/index.ts";
-import { createClock, editorClock, revive, tombstone, withClock } from "./clock.ts";
-import type { Store, StoredElement } from "./store.ts";
+import { createClock, revive, tombstone, withClock } from "./clock.ts";
+import { mergeSet } from "./merge.ts";
+import type { FieldClocks, Store, StoredElement } from "./store.ts";
 
 /** Upper bound on ops per transaction (section 2.3 limits). */
 export const MAX_OPS = 2000;
@@ -47,6 +48,8 @@ export type OpStatus = "ok" | "rebased" | "noop" | "exists" | "gone" | "missing"
 export interface OpResult {
   readonly status: OpStatus;
   readonly id: string;
+  /** For a set: named fields another client had changed since the set's base; this set overwrote them. */
+  readonly overwrote?: readonly string[];
 }
 
 export interface Ack {
@@ -204,14 +207,12 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
       const rev = row.rev + 1;
       const changed = new Map<string, CanonicalElement>();
       const results: OpResult[] = [];
-      const current = (id: string): StoredElement | null => {
-        const pending = changed.get(id);
-        return pending ? { element: pending, changedRev: rev, changedBy: by, deletedAt: null } : store.element(board, id);
-      };
-      const write = (element: CanonicalElement, where: string) => {
+      // Reads inside store.atomic see this transaction's own writes, so later ops build on earlier ones.
+      const current = (id: string): StoredElement | null => store.element(board, id);
+      const write = (element: CanonicalElement, where: string, fieldClocks?: FieldClocks) => {
         const problems = elementProblems(element);
         if (problems.length) throw new Abort("invalid", `${where}: ${problems.join("; ")}`);
-        store.putElement(board, element, { rev, by, now: at });
+        store.putElement(board, element, { rev, by, now: at, ...(fieldClocks ? { fieldClocks } : {}) });
         changed.set(element.id, element);
       };
       const summary: Record<string, number> = {};
@@ -246,9 +247,20 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
               results.push({ status: "gone", id: op.id });
               break;
             }
-            const { clock, status } = editorClock(clockOf(stored.element), op.base, op.clock, random);
-            write(withClock({ ...stored.element, updated: at, ...op.fields }, clock), where);
-            results.push({ status, id: op.id });
+            const merged = mergeSet(stored, {
+              fields: op.fields,
+              client,
+              now: at,
+              random,
+              ...(op.base ? { base: op.base } : {}),
+              ...(op.clock ? { clock: op.clock } : {}),
+            });
+            write(merged.element, where, merged.fieldClocks);
+            results.push(
+              merged.overwrote.length
+                ? { status: merged.status, id: op.id, overwrote: merged.overwrote }
+                : { status: merged.status, id: op.id },
+            );
             break;
           }
           case "delete":
@@ -264,7 +276,7 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
                 results.push({ status: "noop", id });
                 continue;
               }
-              write((deleting ? tombstone : revive)(stored.element, at, random), where);
+              write((deleting ? tombstone : revive)(stored.element, at, random), where, stored.fieldClocks);
               results.push({ status: "ok", id });
             }
             break;
