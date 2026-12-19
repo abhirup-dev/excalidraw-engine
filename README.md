@@ -23,13 +23,13 @@ work is tracked in Beads (`bd ready`, prefix `eng`).
 
 ## Set up (Linux or macOS)
 
-Requires Bun 1.4+ (on omarchy it comes from mise) and, for the viewer tests, Chromium.
+Requires Bun 1.4+ (on omarchy it comes from mise) and, for the viewer tests, a Chromium: `$CHROMIUM_EXECUTABLE`,
+else `/usr/bin/chromium` / `google-chrome`, else Playwright's cache (`bunx playwright install chromium-headless-shell`).
 
 ```sh
-bun install
-(cd mobile && bun install && bun run build)   # the viewer tests and the gateway serve mobile/dist
-CHROMIUM_EXECUTABLE=/usr/bin/chromium bun test # macOS falls back to Playwright's headless shell
-bunx tsc --noEmit
+bun install                 # also installs mobile/ (postinstall)
+bun run check               # tsc + all tests; the viewer test builds its own bundle into a temp dir
+(cd mobile && bun run build) # only needed to serve the viewer from mobile/dist
 ln -sfn "$PWD/cli/excalidraw.ts" ~/.local/bin/excalidraw
 ```
 
