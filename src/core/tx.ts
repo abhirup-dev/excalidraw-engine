@@ -1,50 +1,13 @@
 // The core transaction engine (docs/PLATFORM-PROPOSAL.md sections 2.2-2.3): a list of ops is applied to one
 // board atomically, gets the next revision, and leaves a tx row behind (audit trail and resend dedupe).
 // Pure logic: all state goes through the injected `Store`; time and randomness are injectable.
-import {
-  blockProblems,
-  type CanonicalElement,
-  type Clock,
-  clockOf,
-  type DiagramBlock,
-  elementProblems,
-  isBlockId,
-  isBoardId,
-  SERVER_FIELDS,
-} from "../protocol/index.ts";
+import { type CanonicalElement, clockOf, type DiagramBlock, elementProblems, isBoardId } from "../protocol/index.ts";
+import { type Actor, MAX_OPS, type Op, type OpResult, type OpStatus, opsProblem } from "../protocol/ops.ts";
 import { createClock, revive, tombstone, withClock } from "./clock.ts";
 import { mergeSet } from "./merge.ts";
 import type { FieldClocks, Store, StoredElement } from "./store.ts";
 
-/** Upper bound on ops per transaction (section 2.3 limits). */
-export const MAX_OPS = 2000;
-
-export type Op =
-  /** A complete element. Fails with `exists` if the id is live. */
-  | { readonly op: "create"; readonly element: CanonicalElement }
-  /** Field changes on a live element. `base` is the clock the client edited; `clock` the one it assigned. */
-  | {
-      readonly op: "set";
-      readonly id: string;
-      readonly fields: Readonly<Record<string, unknown>>;
-      readonly base?: Clock;
-      readonly clock?: Clock;
-    }
-  /** Tombstones. Deleting a tombstone is a no-op. */
-  | { readonly op: "delete"; readonly ids: readonly string[] }
-  /** Brings tombstones back. */
-  | { readonly op: "restore"; readonly ids: readonly string[] }
-  /** Creates or replaces a diagram block (source, position, member ids); its elements change in the same tx. */
-  | { readonly op: "block.put"; readonly block: DiagramBlock }
-  /** Removes a diagram block (its elements are deleted, or detached, by other ops in the same tx). */
-  | { readonly op: "block.delete"; readonly id: string }
-  /** Saves (or replaces) a named snapshot of the board as it stands after the ops before it. */
-  | { readonly op: "snapshot.save"; readonly name: string };
-
-export interface Actor {
-  readonly kind: string;
-  readonly name?: string;
-}
+export { type Actor, MAX_OPS, type Op, type OpResult, type OpStatus } from "../protocol/ops.ts";
 
 export interface TxInput {
   /** Client-generated id; a resend with the same (client, id) returns the stored ack. */
@@ -54,18 +17,6 @@ export interface TxInput {
   readonly ops: readonly Op[];
   /** If set, the board must still be at this revision. */
   readonly ifRev?: number;
-}
-
-/**
- * Per-op outcome. `ok`: applied as sent. `rebased`: applied with a server-assigned clock. `noop`: nothing to do.
- * `exists`: create of a live id. `gone`: set on a tombstone. `missing`: no such element.
- */
-export type OpStatus = "ok" | "rebased" | "noop" | "exists" | "gone" | "missing";
-export interface OpResult {
-  readonly status: OpStatus;
-  readonly id: string;
-  /** For a set: named fields another client had changed since the set's base; this set overwrote them. */
-  readonly overwrote?: readonly string[];
 }
 
 export interface Ack {
@@ -118,65 +69,13 @@ class Abort extends Error {
   }
 }
 
-/** Fields a `set` may not touch: identity, the clock and tombstone state (they have their own ops). */
-const PROTECTED = new Set(["id", "type", "version", "versionNonce", "isDeleted", ...SERVER_FIELDS]);
-
-const isClock = (c: unknown): c is Clock =>
-  !!c &&
-  typeof c === "object" &&
-  Number.isInteger((c as Clock).version) &&
-  (c as Clock).version >= 0 &&
-  Number.isInteger((c as Clock).nonce);
-
-const isIds = (ids: unknown): ids is string[] =>
-  Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string" && id.length > 0);
-
 /** Structural check of the transaction body, before anything touches the store. */
 function shapeProblem(tx: TxInput): string | null {
   if (typeof tx?.id !== "string" || !tx.id) return "tx id: expected a non-empty string";
   if (tx.client !== undefined && typeof tx.client !== "string") return "client: expected a string";
   if (tx.ifRev !== undefined && !(Number.isInteger(tx.ifRev) && tx.ifRev >= 0))
     return "ifRev: expected a non-negative integer";
-  if (!Array.isArray(tx.ops) || tx.ops.length === 0) return "ops: expected a non-empty array";
-  for (const [i, op] of tx.ops.entries()) {
-    const at = `ops[${i}]`;
-    switch (op?.op) {
-      case "create": {
-        const problems = elementProblems(op.element);
-        if (problems.length) return `${at} create: ${problems.join("; ")}`;
-        break;
-      }
-      case "set": {
-        if (typeof op.id !== "string" || !op.id) return `${at} set: id expected`;
-        if (!op.fields || typeof op.fields !== "object" || Array.isArray(op.fields))
-          return `${at} set: fields expected an object`;
-        const bad = Object.keys(op.fields).filter((k) => PROTECTED.has(k));
-        if (bad.length) return `${at} set: cannot set ${bad.join(", ")}`;
-        if (op.base !== undefined && !isClock(op.base)) return `${at} set: base is not a clock`;
-        if (op.clock !== undefined && !isClock(op.clock)) return `${at} set: clock is not a clock`;
-        break;
-      }
-      case "delete":
-      case "restore":
-        if (!isIds(op.ids)) return `${at} ${op.op}: ids expected a non-empty list of strings`;
-        break;
-      case "block.put": {
-        const problems = blockProblems(op.block);
-        if (problems.length) return `${at} block.put: ${problems.join("; ")}`;
-        break;
-      }
-      case "block.delete":
-        if (!isBlockId(op.id)) return `${at} block.delete: id is not a block id`;
-        break;
-      case "snapshot.save":
-        if (typeof op.name !== "string" || !op.name || op.name.length > 200)
-          return `${at} snapshot.save: name expected (up to 200 characters)`;
-        break;
-      default:
-        return `${at}: unknown op ${JSON.stringify((op as { op?: unknown })?.op)}`;
-    }
-  }
-  return null;
+  return opsProblem(tx.ops);
 }
 
 const nack = (board: string, tx: string, code: NackCode, message: string, rev?: number): Nack => ({
