@@ -190,7 +190,28 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
     await until(() => got.some((m) => m.msg?.type === "patch"));
     const el = await fetch(`${base}/b/${FIXTURE_BOARD}/api/elements/from-viewer`);
     expect(el.status).toBe(200);
-    ws.close();
+    // A duplicate ID rejects the entire batch. Both legacy transports must signal the refusal.
+    for (const socket of [ws, new WebSocket(`ws://127.0.0.1:${port}/`)]) {
+      const messages: string[] = [];
+      socket.onmessage = (e) => messages.push(JSON.parse(String(e.data)).msg?.type);
+      let closed = 0;
+      socket.onclose = (e) => {
+        closed = e.code;
+      };
+      await until(() => socket.readyState === 1);
+      socket.send(
+        JSON.stringify({
+          kind: "board",
+          board: FIXTURE_BOARD,
+          msg: { type: "ops", ops: [{ op: "create", element: { id: "from-viewer", type: "rectangle", x: 99, y: 2 } }] },
+        }),
+      );
+      await until(() => closed !== 0);
+      expect(closed).toBe(4409);
+      expect(messages).toEqual(["refused"]);
+    }
+    const after = await fetch(`${base}/b/${FIXTURE_BOARD}/api/elements/from-viewer`);
+    expect(await after.json()).toMatchObject({ element: { x: 1 } });
   } finally {
     proc.kill();
     await proc.exited;
