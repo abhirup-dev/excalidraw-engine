@@ -100,6 +100,7 @@ export function startEngine(host: Host = {}) {
   };
   function viewerOpen(ws: Socket, board: string) {
     const proxy = {
+      paints: false,
       send(data: string) {
         if (ws.send(stripPaints(data)) === 0) ws.close(4010, "Backpressure");
       },
