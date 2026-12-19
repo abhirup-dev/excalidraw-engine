@@ -560,9 +560,12 @@ test("direct web boards use the v2 session and binding exclusively", async () =>
   const viewer = await read("viewer.tsx");
   const direct = await read("web-board.ts");
   expect(viewer).toContain("connectBoard(");
-  expect(direct).toContain("new Session(");
+  const shared = await read("../client/browser-session.ts");
+  const mac = await read("../src/excalidrawz/sync.js");
+  expect(shared).toContain("new Session(");
+  for (const adapter of [direct, mac]) expect(adapter).toContain("browserSession(");
   expect(direct).toContain("new ExcalidrawBinding(");
-  expect(viewer + direct).not.toMatch(/startSync|client\/sync\.js|confirmationDelayed|awaitingConfirmation|echoGuard/);
+  expect(viewer + direct + mac + shared).not.toMatch(/startSync|client\/sync\.js|confirmationDelayed|awaitingConfirmation|echoGuard/);
 });
 
 test("file-only deltas replace cached images and discard superseded downloads", async () => {
