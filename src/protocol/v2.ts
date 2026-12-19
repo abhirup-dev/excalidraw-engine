@@ -298,10 +298,8 @@ export function clientMessageProblems(value: unknown): string[] {
       if (!isId(m.id)) p.push(`id: 1-${MAX_ID_LENGTH} characters`);
       if (m.ifRev !== undefined && !isRev(m.ifRev)) p.push("ifRev: expected a non-negative integer");
       if (m.undoGroup !== undefined && !isId(m.undoGroup)) p.push(`undoGroup: 1-${MAX_ID_LENGTH} characters`);
-      // Too many ops is its own (too_large) answer; the rest of the shape is still checked.
-      if (Array.isArray(m.ops) && tooManyOps(m.ops)) return p;
-      const ops = opsProblem(m.ops);
-      if (ops) p.push(ops);
+      // Only the envelope: invalid ops (or too many) are answered with a nack for this tx id, not a closed socket.
+      if (!Array.isArray(m.ops) || m.ops.length === 0) p.push("ops: expected a non-empty array");
       return p;
     }
     case "presence":
@@ -320,7 +318,8 @@ export type Parsed =
 
 /**
  * Parses and validates one client frame. Over MAX_MESSAGE_BYTES is `too_large`; anything malformed or invalid is
- * `bad_message`. A tx with too many ops parses (the engine nacks it `too_large` against its id).
+ * `bad_message`. A tx is checked as an envelope only: its ops are validated when it is applied (`opsProblem`,
+ * answered `nack invalid` or `nack too_large` against the tx id).
  */
 export function parseClientMessage(data: string | ArrayBuffer | Uint8Array): Parsed {
   // Browser-safe byte count; a string of at most MAX/3 UTF-16 units cannot exceed the limit in UTF-8.

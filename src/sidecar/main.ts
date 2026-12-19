@@ -27,6 +27,7 @@ import { acquireLock, LockHeld, lockPath } from "./lock.ts";
 import { BoardSaver } from "./save.ts";
 import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
 import { type Tailnet, tailnet } from "./tailnet.ts";
+import { V2Server } from "./v2.ts";
 import { parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
 
 type Socket = ServerWebSocket<SocketData>;
@@ -77,6 +78,8 @@ export function startEngine(host: Host = {}) {
       });
     });
   }
+  // Protocol v2 sessions on /v2 (docs/PROTOCOL-v2.md); `instance` changes on every start.
+  const v2 = new V2Server(boards, { version: BUILD.version, instance: crypto.randomUUID() }, log);
   const socketIds = new WeakMap<Socket, number>();
   let nextSocket = 1;
   /** A short id per websocket, so one mod's frames can be followed in the log. */
@@ -231,14 +234,21 @@ export function startEngine(host: Host = {}) {
       fetch,
       websocket: {
         maxPayloadLength: 16 * 1024 * 1024,
+        perMessageDeflate: true,
         open: (ws) => {
-          log.debug(`ws ${socketId(ws)} open${ws.data?.viewer ? ` (viewer ${ws.data.viewer})` : ""}`);
+          log.debug(
+            `ws ${socketId(ws)} open${ws.data?.viewer ? ` (viewer ${ws.data.viewer})` : ws.data?.v2 ? " (v2)" : ""}`,
+          );
           if (ws.data?.viewer) viewerOpen(ws, ws.data.viewer);
+          if (ws.data?.v2) v2.open(ws);
         },
-        message: (ws, data) =>
-          ws.data?.viewer ? viewerMessage(ws, ws.data.viewer, String(data)) : onMessage(ws, String(data)),
+        message: (ws, data) => {
+          if (ws.data?.v2) return void v2.message(ws, typeof data === "string" ? data : new Uint8Array(data));
+          return ws.data?.viewer ? viewerMessage(ws, ws.data.viewer, String(data)) : onMessage(ws, String(data));
+        },
         close: (ws, code) => {
           log.debug(`ws ${socketId(ws)} closed (${code})`);
+          if (ws.data?.v2) return v2.close(ws);
           if (ws.data?.viewer) return viewerClose(ws, ws.data.viewer);
           host.close?.(ws);
           boards.unsubscribe(ws);

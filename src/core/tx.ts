@@ -25,6 +25,9 @@ export interface Ack {
   readonly epoch: string;
   readonly rev: number;
   readonly tx: string;
+  /** Who sent it: the client id ("" when none) and the actor. */
+  readonly client: string;
+  readonly actor: Actor;
   /** One entry per element an op touched, in op order (delete/restore give one per id). */
   readonly results: readonly OpResult[];
   /** The final state of every element this transaction changed. */
@@ -125,6 +128,8 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
           epoch: seen.epoch,
           rev: seen.rev,
           tx: tx.id,
+          client,
+          actor: (seen.actor as Actor | null) ?? actor,
           results: ack.results ?? [],
           elements: [],
           duplicate: true,
@@ -262,6 +267,8 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
         epoch: row.epoch,
         rev,
         tx: tx.id,
+        client,
+        actor,
         results,
         elements: [...changed.values()],
         ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),

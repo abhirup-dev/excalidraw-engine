@@ -572,6 +572,29 @@ export class Board {
     return nextElements;
   }
 
+  /**
+   * Takes elements and blocks committed elsewhere (complete elements from a v2 transaction) as they are: no
+   * shorthand rules, no rerouting, no onChange. `removed` ids are dropped; a null block is deleted.
+   */
+  adopt(
+    elements: readonly BoardElement[],
+    removed: readonly string[],
+    blocks: readonly { id: string; block: DiagramBlock | null }[] = [],
+  ): void {
+    for (const id of removed) this.elements.delete(id);
+    for (const el of elements) this.elements.set(el.id, el);
+    for (const { id, block } of blocks) {
+      if (block) this.blocks.set(id, block);
+      else this.blocks.delete(id);
+    }
+    this.syncOrder();
+  }
+
+  /** Records a snapshot taken elsewhere (the store's) without onSnapshot. */
+  adoptSnapshot(snap: Snapshot): void {
+    this.snapshots.set(snap.name, snap);
+  }
+
   private syncOrder(): void {
     this.setElements(layerOrder(this.list()));
   }
