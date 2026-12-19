@@ -97,6 +97,6 @@ Correction to the Phase 1 gate entry (eng-2xt.3.29): the migration evidence cove
 Other issues filed:
 - eng-2xt.3.17: share the in-process engine test harness.
 - eng-2xt.3.18: v2 tx stores inline image data.
-- Decision eng-2xt.19.x (needs-owner): should server undo of a create delete an element another client has since edited?
+- Decision eng-2xt.19.16 (needs-owner): should server undo of a create delete an element another client has since edited?
 
 Open blockers: none.
