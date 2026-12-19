@@ -264,3 +264,38 @@ test("a v1 subscriber receives consecutive patches through a v2 snapshot and sub
   expect(patches[1]?.upsert[0]?.id).toBe("next");
   expect(mod.frames.filter((m) => m.type === "scene")).toHaveLength(1);
 });
+
+test("file replacement refreshes connected v1 and v2 subscribers without editing canonical geometry", async () => {
+  const boards = engine(scratch()),
+    id = "images";
+  await boards.lifecycle(id, "create");
+  const v = viewer(false);
+  await boards.subscribe(v.v, id);
+  const received: unknown[] = [];
+  await boards.v2Subscribe(
+    { client: { kind: "web", id: "watch" }, actor: { kind: "human" }, send: (data) => received.push(JSON.parse(data)) },
+    id,
+  );
+  const live = boards.get(id);
+  const who = { client: "cli", actor: { kind: "agent" } };
+  await live.publishFile("photo", new Uint8Array([1]), "image/png", who);
+  await boards.write(
+    id,
+    (b) => b.create({ type: "image", fileId: "photo", id: "pic", x: 0, y: 0, width: 10, height: 10 }),
+    who,
+  );
+  const before = live.canon.element(id, "pic");
+  const ref = await live.publishFile("photo", new Uint8Array([2]), "image/png", who);
+  expect(v.frames.at(-1)).toMatchObject({
+    type: "patch",
+    rev: ref.rev,
+    upsert: [{ id: "pic", customData: { agentFile: { dataURL: "data:image/png;base64,Ag==" } } }],
+  });
+  expect(received.at(-1)).toMatchObject({
+    type: "delta",
+    rev: ref.rev,
+    elements: [],
+    files: { photo: { hash: ref.hash } },
+  });
+  expect(live.canon.element(id, "pic")).toEqual(before);
+});

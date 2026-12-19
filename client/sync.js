@@ -540,7 +540,7 @@ export function startSync(config) {
           el.isDeleted ||
           !file ||
           file.id !== el.fileId ||
-          helper._api.getFiles?.()[file.id]
+          helper._api.getFiles?.()[file.id]?.dataURL === file.dataURL
         )
           return [];
         if (

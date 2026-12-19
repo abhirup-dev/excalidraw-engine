@@ -501,6 +501,17 @@ class Live {
       else this.prepared.set(e.id, e);
     }
     const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
+    // v1 has no file-delta channel. Send fresh inline bytes for every live
+    // reference without changing its element clock or the canonical v2 delta.
+    if (this.viewers.size && this.blobs) {
+      const changed = new Set(this.blobs.files(this.id, ack.rev - 1).map((f) => f.fileId));
+      if (changed.size) {
+        const included = new Set(live.map((e) => e.id));
+        for (const e of this.prepared.values())
+          if (e.type === "image" && typeof e.fileId === "string" && changed.has(e.fileId) && !included.has(e.id))
+            live.push(e);
+      }
+    }
     const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
     for (const id of remove) this.paints.forget(id);
     live.sort(byIndex);
