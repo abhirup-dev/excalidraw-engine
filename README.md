@@ -10,14 +10,22 @@ work is tracked in Beads (`bd ready`, prefix `eng`). To get the issue database o
 
 ## Layout
 
+How the pieces fit, with the v1 and v2 data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 | Path | What |
 |---|---|
-| `src/board`, `src/canvas` | Element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
-| `src/sidecar` | The engine: REST + WebSocket + web viewer on 127.0.0.1 and the Tailscale IP (`:3077`), persistence, lock |
+| `src/protocol` | Shared types and checks: canonical elements, ops, Mermaid blocks, v2 messages ([PROTOCOL-v2.md](docs/PROTOCOL-v2.md)) |
+| `src/core` | The canonical store (SQLite), transactions, field merge, blobs, ingest, export; imports nothing from board, sidecar or HTTP code |
+| `src/legacy`, `src/legacy-import.ts` | v1 board files to canonical elements, and `excalidraw import` ([IMPORT.md](docs/IMPORT.md)) |
+| `src/board`, `src/canvas` | The v1 board model: element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
+| `src/sidecar` | The engine: REST, v1 and v2 WebSockets and the web viewer on 127.0.0.1 and the Tailscale IP (`:3077`), board queues, lock |
+| `src/backup.ts` | `excalidraw backup` / `restore` |
+| `src/log` | Shared logger |
+| `src/excalidrawz` | Sync script bundled into the ExcalidrawZ Mac app (board sync, camera and flow helpers) |
 | `src/daemon` | systemd/launchd units and `excalidraw doctor` |
 | `src/config.ts` | Config file + env (see Configuration) |
 | `src/sharing` | Share links and the gateway on `:9443` (sqlite grants), serves `mobile/dist` |
-| `client/` | Browser sync client and comments, used by the Mac app and the web viewer |
+| `client/` | v2 reference client (`Session`, `Outbox`, `ExcalidrawBinding`) and the older browser sync client and comments |
 | `cli/excalidraw.ts` | CLI: board commands, `daemon`, `doctor`, `link`, `backup`, `restore`, `import` |
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
 | `mobile/` | Web viewer (served by the engine at `/b/<board>`) and the Android (Capacitor) shell |
