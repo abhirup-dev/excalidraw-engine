@@ -1,3 +1,4 @@
+import { BoardError } from "../board/store.ts";
 import { peerLookup } from "./identity.ts";
 import type { Server } from "bun";
 import { type Boards, handle } from "../board/http.ts";
@@ -82,6 +83,19 @@ export function sidecarFetch(
       return reject("Not a websocket endpoint", 400);
     }
 
+    const resource = /^\/v2\/boards\/([^/]+)(\/restore)?$/.exec(pathname);
+    if (pathname === "/v2/boards" && req.method === "GET")
+      return Response.json({ boards: boards.list(), archived: boards.archived?.() ?? [] });
+    if (resource?.[1] && boards.lifecycle && (req.method === "POST" || req.method === "DELETE")) {
+      if (resource[2] && req.method !== "POST") return reject("Expected POST", 405);
+      const action = resource[2] ? "restore" : req.method === "DELETE" ? "archive" : "create";
+      try {
+        return Response.json(await boards.lifecycle(resource[1], action), { status: action === "create" ? 201 : 200 });
+      } catch (e) {
+        if (e instanceof BoardError) return reject(e.message, e.status);
+        throw e;
+      }
+    }
     // Board files take raw image bodies, so they go before the JSON-only rule.
     const file = await opts.blobs?.(req, tailscale);
     if (file) return file;
@@ -94,7 +108,10 @@ export function sidecarFetch(
       const old = /^\/boards\/([^/]+)\/?$/.exec(pathname)?.[1];
       if (old && isLocalBoardId(old)) return retiredLink(old, host);
       const page = BOARD_PAGE.exec(pathname)?.[1];
-      if (page && isLocalBoardId(decodeURIComponent(page)) && wantsHtml(req)) return boardPage(opts.viewerDir, host);
+      if (page && isLocalBoardId(decodeURIComponent(page)) && wantsHtml(req)) {
+        if (boards.exists && !boards.exists(decodeURIComponent(page))) return reject("Board not found", 404);
+        return boardPage(opts.viewerDir, host);
+      }
       const asset = await viewerAsset(opts.viewerDir, pathname, host);
       if (asset) return asset;
     }

@@ -77,7 +77,7 @@ test("a v2 commit while a v1 edit is converting is not undone by the v1 commit",
 test("a v1 write returns after its commit, and its transaction names the real client and actor", async () => {
   const boards = new Registry((raw) => prepareElements(raw));
   const s = sub();
-  await boards.v2Subscribe(s, "who");
+  await boards.v2Subscribe(s, "who", undefined, true);
   const made = await boards.write("who", (b) => b.create({ id: "a", ...rect }), me);
   expect(made.id).toBe("a");
   const delta = s.got.find((m) => (m as { type: string }).type === "delta") as { tx: unknown; rev: number };
@@ -197,7 +197,7 @@ test("a failure adopting a v2 commit still acks it and the raw model shows the s
 
     fail = true;
     const s = sub();
-    await boards.v2Subscribe(s, "img");
+    await boards.v2Subscribe(s, "img", undefined, true);
     const ack = await boards.v2Transact(s, {
       type: "tx",
       board: "img",

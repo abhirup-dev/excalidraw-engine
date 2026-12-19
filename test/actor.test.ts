@@ -43,7 +43,7 @@ test("socket and REST actors reach peer deltas and bounded audit pages without a
         ws,
         JSON.stringify({ type: "hello", protocol: 2, client: { id: "client", kind: "web", name: "Ada" } }),
       );
-      await server.message(ws, JSON.stringify({ type: "sub", board: "sample" }));
+      await server.message(ws, JSON.stringify({ type: "sub", create: true, board: "sample" }));
     }
     await server.message(
       writer,

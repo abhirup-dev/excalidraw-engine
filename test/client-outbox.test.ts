@@ -137,6 +137,7 @@ test("storage write errors show in the session status until nothing queued is at
   const outbox = await Outbox.open(flaky, "k");
   const statuses: (string | null)[] = [];
   const s = new Session({
+    create: true,
     url: "ws://nowhere/v2",
     board: "b",
     client: { id: "c", kind: "web" },
@@ -244,6 +245,7 @@ function client(board: string, outbox: Outbox, extra: Partial<SessionOptions> = 
   const sockets: WebSocket[] = [];
   let dropAfterTx = false;
   const s = new Session({
+    create: true,
     url: engine.url,
     board,
     client: { id: "outbox-client", kind: "web" },

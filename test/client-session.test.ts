@@ -25,6 +25,7 @@ function client(board: string, extra: Partial<SessionOptions> = {}) {
   const elements = new Map<string, CanonicalElement>();
   const sockets: WebSocket[] = [];
   const s = new Session({
+    create: true,
     url,
     board,
     client: { id: `c-${crypto.randomUUID()}`, kind: "web" },

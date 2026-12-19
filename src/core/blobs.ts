@@ -184,7 +184,7 @@ export class BlobStore {
 
   /** Whether the store has a board row with this id (files rows need one). */
   hasBoard(board: string): boolean {
-    return this.db.query("SELECT 1 FROM boards WHERE id = ?").get(board) !== null;
+    return this.db.query("SELECT 1 FROM boards WHERE id = ? AND archived = 0").get(board) !== null;
   }
 
   /** Drops `board`'s reference `fileId`. True when there was one. The blob stays until gc(). */

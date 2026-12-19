@@ -55,8 +55,8 @@ async function resume(rev: number): Promise<Delta> {
 test("files carry their revision; resume and live deltas name only files changed since", async () => {
   const writer = client("writer");
   const watcher = client("watcher");
-  await reg.v2Subscribe(writer.sub, "img");
-  await reg.v2Subscribe(watcher.sub, "img");
+  await reg.v2Subscribe(writer.sub, "img", undefined, true);
+  await reg.v2Subscribe(watcher.sub, "img", undefined, true);
 
   // An upload before the first commit records revision 1, the commit that brings the image.
   const one = blobs.put(png(1), "image/png");
@@ -92,7 +92,7 @@ test("files carry their revision; resume and live deltas name only files changed
 
 test("a v2 transaction carrying inline image data is nacked and stores nothing (eng-2xt.3.18)", async () => {
   const c = client("inline");
-  await reg.v2Subscribe(c.sub, "img");
+  await reg.v2Subscribe(c.sub, "img", undefined, true);
   const before = reg.get("img").canon.board("img")?.rev;
   const dataURL = `data:image/png;base64,${Buffer.from(png(7)).toString("base64")}`;
   const pic = complete({ id: "inline-pic", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f7" }, 1);

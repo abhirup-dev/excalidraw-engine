@@ -127,6 +127,14 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
   const { proc, base, port } = await engine(state);
   try {
     const html = { accept: "text/html,application/xhtml+xml" };
+    const resource = base + "/v2/boards/lifecycle";
+    const pageUrl = base + "/b/lifecycle";
+    expect((await fetch(pageUrl, { headers: html })).status).toBe(404);
+    expect((await fetch(resource, { method: "POST" })).status).toBe(201);
+    expect((await fetch(pageUrl, { headers: html })).status).toBe(200);
+    expect((await fetch(resource, { method: "DELETE" })).status).toBe(200);
+    expect((await fetch(pageUrl, { headers: html })).status).toBe(404);
+    expect((await fetch(resource + "/restore", { method: "POST" })).status).toBe(200);
     const retired = await fetch(`${base}/boards/${FIXTURE_BOARD}#old`, { headers: html });
     expect(retired.status).toBe(200);
     expect(retired.headers.get("content-security-policy")).toContain("default-src 'self'");

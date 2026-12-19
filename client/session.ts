@@ -89,6 +89,7 @@ export interface Backoff {
 }
 
 export interface SessionOptions {
+  readonly create?:boolean;
   /** The engine's v2 endpoint, e.g. ws://host:3077/v2. */
   readonly url: string;
   readonly board: string;
@@ -330,7 +331,7 @@ export class Session {
     this.parts = [];
     this.setState("syncing", null);
     const since = this.epoch !== null && this.rev !== null ? { epoch: this.epoch, rev: this.rev } : undefined;
-    this.raw({ type: "sub", board: this.opts.board, ...(since ? { since } : {}) });
+    this.raw({ type: "sub", board: this.opts.board, ...(this.opts.create ? {create:true}:{}), ...(since ? { since } : {}) });
   }
 
   /**
@@ -427,7 +428,7 @@ export class Session {
           this.ws?.close();
           return;
         }
-        if (msg.code === "invalid_board" || msg.code === "unauthorized") {
+        if (msg.code === "not_found" || msg.code === "invalid_board" || msg.code === "unauthorized") {
           // Retrying cannot help: halt until the surface calls start() again (new token, other board).
           this.stopped = true;
           this.timers.clear(this.idleTimer);

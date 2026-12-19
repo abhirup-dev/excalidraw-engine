@@ -158,6 +158,7 @@ export function startEngine(host: Host = {}) {
     return { version, value };
   }
   async function viewerOpen(ws: Socket, board: string) {
+    if (!boards.exists(board)) return ws.close(4404, "Board not found");
     await boards.open(board);
     if (ws.readyState !== 1) return;
     const proxy = {

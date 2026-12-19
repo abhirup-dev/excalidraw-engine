@@ -29,6 +29,7 @@ function connect(board: string, id: string, firstAck?: () => void) {
   const errors: string[] = [];
   const acks = new Set<string>();
   const session = new Session({
+    create: true,
     url,
     board,
     client: { id, kind: "web" },

@@ -43,7 +43,7 @@ async function session(e: ReturnType<typeof engine>, id: string, board: string) 
   cleanup.push(() => e.server.close(ws));
   const send = (m: unknown) => e.server.message(ws, JSON.stringify(m));
   await send({ type: "hello", protocol: 2, client: { id, kind: "web" } });
-  await send({ type: "sub", board });
+  await send({ type: "sub", create: true, board });
   return { inbox, send, last: () => inbox.at(-1) as ServerMessage & Record<string, unknown> };
 }
 

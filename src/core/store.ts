@@ -71,6 +71,8 @@ export interface Store {
   /** Runs `fn` so that either all of its writes persist or none do (a throw rolls everything back). */
   atomic<T>(fn: () => T): T;
   board(id: string): BoardRow | null;
+  setArchived(id: string, archived: boolean): void;
+  archivedIds(): string[];
   /** Every board with its live (non-deleted) element count, by id. */
   boardList(): { id: string; elements: number }[];
   createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow;
@@ -161,6 +163,15 @@ export class SqliteStore implements Store {
   atomic<T>(fn: () => T): T {
     // A nested call joins the outer transaction (bun:sqlite uses a savepoint), so callers can compose.
     return this.db.transaction(fn).immediate();
+  }
+
+  setArchived(id: string, archived: boolean) {
+    this.db.query("UPDATE boards SET archived=?,updated_at=? WHERE id=?").run(+archived, Date.now(), id);
+  }
+  archivedIds() {
+    return (this.db.query("SELECT id FROM boards WHERE archived=1 ORDER BY id").all() as { id: string }[]).map(
+      (r) => r.id,
+    );
   }
 
   board(id: string): BoardRow | null {

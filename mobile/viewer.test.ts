@@ -59,6 +59,7 @@ test("phone and tablet sync drawing, edits, comments and reload through the dire
       },
       (v) => v?.pid === child.pid && v.service === "herdr-draw-sidecar",
     );
+    await fetch(origin+"/v2/boards/mobile-test",{method:"POST"});
     const url = board;
     const errors: string[] = [];
     for (const viewport of [
@@ -532,6 +533,7 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
       const board=/^\/b\/([^/]+)\/socket$/.exec(new URL(ws.url()).pathname)?.[1];
       if(board) opened.push(board);
     });
+    for(const id of ["first","second"]) await fetch(engine.base+"/v2/boards/"+id,{method:"POST"});
     await page.goto(links[0]);
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(await page.locator("header strong").innerText()).toBe("first");

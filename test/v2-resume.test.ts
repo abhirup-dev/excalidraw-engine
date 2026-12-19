@@ -28,7 +28,7 @@ async function session(id: string) {
 /** Subscribes and returns what the board sent first: the snapshot parts, or the resume delta. */
 async function sub(board: string, since?: { epoch: string; rev: number }) {
   const c = await session(`c-${crypto.randomUUID()}`);
-  c.send({ type: "sub", board, ...(since ? { since } : {}) });
+  c.send({ type: "sub", create: true, board, ...(since ? { since } : {}) });
   const first = await c.next((m) => m.type === "snapshot" || m.type === "delta", "first message");
   if (first.type === "delta") return { c, delta: first as Delta, snapshot: undefined };
   const parts = await until(() => {
@@ -51,7 +51,7 @@ const state = (elements: readonly CanonicalElement[]) =>
 
 test("reconnecting with since gets one combined delta that brings the copy up to date", async () => {
   const writer = await session("writer");
-  writer.send({ type: "sub", board: "res" });
+  writer.send({ type: "sub", create: true, board: "res" });
   await writer.next((m) => m.type === "snapshot", "writer snapshot");
   let n = 0;
   const tx = async (ops: unknown[]) => {
@@ -123,7 +123,7 @@ test("reconnecting with since gets one combined delta that brings the copy up to
 
 test("an unusable since falls back to a snapshot", async () => {
   const writer = await session("writer-2");
-  writer.send({ type: "sub", board: "fallback" });
+  writer.send({ type: "sub", create: true, board: "fallback" });
   await writer.next((m) => m.type === "snapshot", "snapshot");
   writer.send({ type: "tx", board: "fallback", id: "c1", ops: [{ op: "create", element: rect("a") }] });
   await writer.next((m) => m.type === "ack", "ack");
@@ -152,7 +152,7 @@ test("an unusable since falls back to a snapshot", async () => {
 
 test("more change than one snapshot part is sent as a snapshot instead", async () => {
   const writer = await session("writer-3");
-  writer.send({ type: "sub", board: "lots" });
+  writer.send({ type: "sub", create: true, board: "lots" });
   const first = (await writer.next((m) => m.type === "snapshot", "snapshot")) as Snapshot;
   const ops = Array.from({ length: 501 }, (_, i) => ({ op: "create", element: rect(`e${i}`, i) }));
   writer.send({ type: "tx", board: "lots", id: "bulk", ops });
