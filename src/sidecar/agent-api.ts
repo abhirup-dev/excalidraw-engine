@@ -1,11 +1,13 @@
-import { prepareElement, prepareUpdate } from "../board/prepare.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { handle, restAuthor } from "../board/http.ts";
-import { BoardError, type Board } from "../board/store.ts";
+import { prepareElement, prepareUpdate } from "../board/prepare.ts";
 import { readView } from "../board/shorthand.ts";
+import { type Board, BoardError } from "../board/store.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
-import { clientMessageProblems, MAX_MESSAGE_BYTES, type ClientMessage } from "../protocol/v2.ts";
+import { sniffMime } from "../core/blobs.ts";
+import { attachFiles, attachment, decodeDataURL, withoutAgentFile } from "../core/media.ts";
 import { opsProblem } from "../protocol/ops.ts";
+import { type ClientMessage, clientMessageProblems, MAX_MESSAGE_BYTES } from "../protocol/v2.ts";
 import { BUILD } from "../version.ts";
 import type { Registry } from "./boards.ts";
 
@@ -26,7 +28,7 @@ function integer(s: string | null) {
 const error = (status: number, code: string, message: string, extra: Body = {}) =>
   Response.json({ code, message, ...extra }, { status });
 
-async function edit(draft: Board, action: string, b: Body) {
+async function edit(draft: Board, action: string, b: Body, images: object[]) {
   switch (action) {
     case "add":
     case "image":
@@ -53,15 +55,38 @@ async function edit(draft: Board, action: string, b: Body) {
       draft.clear();
       break;
     case "replace":
-    case "import":
-      draft.batch(b.elements, true, b.blocks);
+    case "import": {
+      if (!Array.isArray(b.elements)) throw new BoardError("Expected elements");
+      const elements = b.elements.map(object);
+      for (const el of elements)
+        if (el.type === "image" && (typeof el.fileId !== "string" || !el.fileId))
+          throw new BoardError("Image requires fileId");
+      try {
+        const attached = attachFiles(elements, b.files, true);
+        for (const el of attached) {
+          if (el.type !== "image") continue;
+          const file = attachment(el);
+          if (!file || sniffMime(decodeDataURL(file.dataURL).bytes) !== file.mimeType)
+            throw new BoardError("Invalid raster image: " + String(el.fileId));
+          images.push(el);
+        }
+        draft.batch(
+          attached.map(withoutAgentFile),
+          true,
+          b.blocks ?? (b.herdrDraw === undefined ? undefined : object(b.herdrDraw).blocks),
+        );
+      } catch (e) {
+        throw new BoardError(e instanceof Error ? e.message : String(e));
+      }
       break;
+    }
     case "snapshot":
       draft.saveSnapshot(b.name);
       break;
     case "restore-snapshot": {
       const snap = draft.snapshot(name(b.name));
-      draft.batch(snap.elements, true, snap.blocks);
+      images.push(...snap.elements.filter((el) => el.type === "image"));
+      draft.batch(snap.elements.map(withoutAgentFile), true, snap.blocks);
       break;
     }
     case "block": {
@@ -102,7 +127,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
             sessions: [...live.v2].map((s) => s.client),
           });
         case "export":
-          return Response.json({ ...meta, ...live.agentState() });
+          return Response.json({ ...meta, ...live.agentState(undefined, q.get("portable") === "1") });
         case "get":
           return Response.json({ ...meta, element: readView(live.store.get(name(q.get("id")))) });
         case "describe": {
@@ -180,7 +205,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       restAuthor(req, peer),
       tx as Extract<ClientMessage, { type: "tx" }>,
       b.dryRun === true,
-      action === "tx" ? undefined : (d) => edit(d, action, b),
+      action === "tx" ? undefined : (d, images) => edit(d, action, b, images),
     );
     if (result.type === "nack")
       return error(

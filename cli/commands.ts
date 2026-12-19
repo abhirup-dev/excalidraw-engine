@@ -1,10 +1,10 @@
-import { graphSummary } from "./graph.ts";
-import { opsProblem } from "../src/protocol/ops.ts";
-import { encode } from "@toon-format/toon";
 import { homedir } from "node:os";
+import { encode } from "@toon-format/toon";
+import { version } from "../package.json";
 import { isLocalBoardId } from "../src/canvas/protocol.ts";
 import { runtimeConfig, settings } from "../src/config.ts";
-import { version } from "../package.json";
+import { opsProblem } from "../src/protocol/ops.ts";
+import { graphSummary } from "./graph.ts";
 
 type Data = Record<string, unknown>;
 type Spec = { summary: string; args: string; flags: string; example: string };
@@ -181,7 +181,8 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
       } else if (cmd === "replace" || cmd === "import") {
         check(Array.isArray(value.elements), "Expected scene elements");
         b.elements = value.elements;
-        b.blocks = value.blocks;
+        b.blocks = value.blocks ?? (value.herdrDraw as Data | undefined)?.blocks;
+        b.files = value.files;
       } else if (cmd === "camera") {
         check(typeof value.action === "string", "Expected a camera action");
         return value;
@@ -298,6 +299,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       print({ board, url: host + "/b/" + board });
       return 0;
     }
+    if (cmd === "export") query.set("portable", "1");
     const route =
       (
         { apply: "tx", restore: "restore-snapshot", unarchive: "restore", create: "", archive: "" } as Record<

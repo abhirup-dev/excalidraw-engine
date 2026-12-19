@@ -116,3 +116,50 @@ test("a v2 transaction carrying inline image data is nacked and stores nothing (
   expect(reg.get("img").canon.element("img", "inline-pic")).toBeNull();
   expect(blobs.file("img", "f7")).toBeNull();
 });
+
+test("portable CLI import preserves raster bytes and diagram blocks or rejects the entire scene", async () => {
+  const { startEngine } = await import("./support/v2-engine.ts");
+  const engine = startEngine(reg);
+  try {
+    const target = engine.url.replace("ws:", "http:").slice(0, -3);
+    const run = async (...args: string[]) => {
+      const p = Bun.spawn(
+        [process.execPath, "cli/board.ts", "--target", target, "--board", "portable", "--json", ...args],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const stdout = await new Response(p.stdout).text();
+      return { code: await p.exited, stdout, err: await new Response(p.stderr).text() };
+    };
+    expect((await run("create")).code).toBe(0);
+    const image = { id: "pic", type: "image", fileId: "png", x: 0, y: 0, width: 12, height: 12 };
+    const block = { id: "flow", source: "flowchart LR\nA-->B", x: 0, y: 200, members: ["flow:a"] };
+    const file = {
+      id: "png",
+      mimeType: "image/png",
+      created: 1,
+      dataURL: "data:image/png;base64," + Buffer.from(png(1)).toString("base64"),
+    };
+    const scene = { elements: [image, rect("flow:a")], files: { png: file }, herdrDraw: { blocks: [block] } };
+    const put = (value: object, ...args: string[]) => run("import", JSON.stringify(value), "--force", ...args);
+    expect((await put(scene, "--dry-run")).code).toBe(0);
+    expect(blobs.file("portable", "png")).toBeNull();
+    const ok = await put(scene);
+    expect(ok.code, ok.err).toBe(0);
+    const exported = JSON.parse((await run("export")).stdout);
+    expect(exported).toMatchObject({ rev: 1, files: { png: { dataURL: file.dataURL } }, blocks: [block] });
+    expect((await put({ elements: [image] })).code).not.toBe(0);
+    expect((await put({ ...scene, files: { png: { ...file, dataURL: "data:image/png;base64,YmFk" } } })).code).not.toBe(
+      0,
+    );
+    expect(JSON.parse((await run("export")).stdout)).toEqual(exported);
+    expect((await run("snapshot", "saved")).code).toBe(0);
+    expect((await run("clear", "--force")).code).toBe(0);
+    expect((await run("restore", "saved", "--force")).code).toBe(0);
+    expect(JSON.parse((await run("export")).stdout)).toMatchObject({
+      files: { png: { dataURL: file.dataURL } },
+      blocks: [block],
+    });
+  } finally {
+    engine.stop();
+  }
+});

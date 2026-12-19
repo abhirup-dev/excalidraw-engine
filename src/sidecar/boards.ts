@@ -1,6 +1,6 @@
-import { Metrics } from "./metrics.ts";
 import type { Comments, DiscussionChange } from "../core/comments.ts";
 import { byIndex } from "../protocol/order.ts";
+import { Metrics } from "./metrics.ts";
 // The v1 adapter: every board this sidecar owns, served over the v1 WebSocket and REST surface from the canonical
 // store (src/core). Each live board keeps a raw model (the v1 board model agents and mods edit, src/board/store.ts),
 // the canonical elements derived from it (what the mods see), its undo history, and the mod sockets subscribed to it.
@@ -37,7 +37,7 @@ import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
 import { resumable } from "../core/gc.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
-import { attachMedia, detachMedia, inlineImageIds } from "../core/media.ts";
+import { attachMedia, detachMedia, filesOf, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyChunked, applyTx, type Op } from "../core/tx.ts";
@@ -665,7 +665,12 @@ class Live {
   }
 
   /** Commits a v2 transaction and answers it with ack or nack. */
-  private v2Commit(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>, preview = false): ServerMessageV2 {
+  private v2Commit(
+    sub: V2Sub,
+    m: Extract<ClientMessageV2, { type: "tx" }>,
+    preview = false,
+    images: object[] = [],
+  ): ServerMessageV2 {
     const nack = (code: NackCodeV2, message: string, rev?: number): ServerMessageV2 => ({
       type: "nack",
       board: this.id,
@@ -684,18 +689,42 @@ class Live {
         `inline image data (customData.agentFile) on ${inline.join(", ")}: upload the file to /b/${this.id}/files and send only fileId`,
       );
     const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
-    const out = applyTx(
-      this.canon,
-      this.id,
-      {
-        id: m.id,
-        client: sub.client.id,
-        actor: sub.actor,
-        ops: m.ops,
-        ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
-      },
-      { create: true },
-    );
+    const commit = () =>
+      applyTx(
+        this.canon,
+        this.id,
+        {
+          id: m.id,
+          client: sub.client.id,
+          actor: sub.actor,
+          ops: m.ops,
+          ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
+        },
+        { create: true },
+      );
+    // Publish only after the scene and its file mappings commit together.
+    const importScene = () => {
+      const blobs = this.blobs;
+      if (!blobs) throw new BoardError("File storage unavailable");
+      let outcome: ReturnType<typeof applyTx> | undefined;
+      const rejected = {};
+      try {
+        return this.canon.atomic(() => {
+          try {
+            for (const image of images) detachMedia(image, blobs, this.id, { strict: true });
+          } catch (e) {
+            throw new BoardError(e instanceof Error ? e.message : String(e));
+          }
+          outcome = commit();
+          if (!outcome.ok || outcome.duplicate) throw rejected;
+          return outcome;
+        });
+      } catch (e) {
+        if (e === rejected && outcome) return outcome;
+        throw e;
+      }
+    };
+    const out = images.length ? importScene() : commit();
     if (!preview && !out.ok) this.metrics.rejected++;
     if (!preview && out.ok && out.duplicate) this.metrics.duplicate++;
     if (!out.ok) return nack(out.code, out.message, out.rev);
@@ -826,10 +855,11 @@ class Live {
     who: Author,
     input: Extract<ClientMessageV2, { type: "tx" }>,
     preview: boolean,
-    edit?: (draft: Board) => Promise<void>,
+    edit?: (draft: Board, images: object[]) => Promise<void>,
   ) {
     return this.run(async () => {
       let m = input;
+      const images: object[] = [];
       const sub: V2Sub = { client: { id: who.client, kind: "agent" }, actor: who.actor, send() {} };
       const row = this.canon.board(this.id);
       if (!row) throw new BoardError("No board", 404);
@@ -853,18 +883,19 @@ class Live {
         }
         const draft = new Board();
         draft.restore(this.store.save());
-        await edit(draft);
+        await edit(draft, images);
         const { ops } = await this.deriveOps(draft);
-        if (!ops.length) return { type: "ack" as const, rev: row.rev, elements: [], blocks: [], results: [] };
+        if (!ops.length && !images.length)
+          return { type: "ack" as const, rev: row.rev, elements: [], blocks: [], results: [] };
         m = { ...m, ops };
       }
-      if (!preview) return this.v2Commit(sub, m);
+      if (!preview) return this.v2Commit(sub, m, false, images);
       // Roll back even the transaction receipt. Suppress all post-commit publication.
       const rollback = {};
       let result: ServerMessageV2 | undefined;
       try {
         this.canon.atomic(() => {
-          result = this.v2Commit(sub, m, true);
+          result = this.v2Commit(sub, m, true, images);
           throw rollback;
         });
       } catch (e) {
@@ -873,7 +904,7 @@ class Live {
       return result!;
     });
   }
-  agentState(since?: number) {
+  agentState(since?: number, portable = false) {
     const row = this.canon.board(this.id);
     if (!row) throw new BoardError("No board", 404);
     const elements = this.canon
@@ -884,7 +915,7 @@ class Live {
       epoch: row.epoch,
       elements,
       blocks: since === undefined ? this.canon.blocks(this.id) : this.canon.blocksSince(this.id, since),
-      files: this.filesFor(elements, since),
+      files: portable && this.blobs ? filesOf(elements, this.blobs, this.id) : this.filesFor(elements, since),
       comments:
         since === undefined
           ? (this.core.comments?.read(this.id).threads ?? [])
