@@ -41,7 +41,40 @@ export async function convertMermaid(source: string, type: string, { elbow, font
   if (Object.keys(files ?? {}).length || elements.some((e: Skeleton) => !isCanvasElement(e))) {
     throw new BoardError(`Mermaid ${type} did not produce editable canvas elements. Use a Mermaid pin for display.`);
   }
+  if (type === "sequence") return (elements as Skeleton[]).flatMap(sequenceMessage);
   return elements as Skeleton[];
+}
+
+// Excalidraw centres bound arrow text across the shaft. A sequence message
+// belongs above it. Group the two editable parts for moves and selection.
+function sequenceMessage(arrow: Skeleton, index: number): Skeleton[] {
+  const label = arrow.label as { text?: string; fontSize?: number } | undefined;
+  const points = arrow.points as Point[] | undefined;
+  if (arrow.type !== "arrow" || !label?.text || points?.length !== 2 || points[1]?.[1] !== 0) return [arrow];
+  const fontSize = label.fontSize ?? 16;
+  if (label.text.includes("\n")) return [arrow];
+  const width = measureTextWidth(label.text, `${fontSize}px Excalifont`);
+  const height = fontSize * 1.25;
+  // Preserve native wrapping for messages which cannot fit between lifelines.
+  const span = points[1][0];
+  if (width + 8 > Math.abs(span)) return [arrow];
+  const groupIds = [`sequence-message-${index}`, ...(Array.isArray(arrow.groupIds) ? arrow.groupIds : [])];
+  const { label: _label, ...shaft } = arrow;
+  return [
+    { ...shaft, groupIds },
+    {
+      type: "text",
+      text: label.text,
+      fontFamily: 5,
+      fontSize,
+      width,
+      height,
+      textAlign: "center",
+      x: arrow.x + (span - width) / 2,
+      y: arrow.y - height - 6,
+      groupIds,
+    },
+  ];
 }
 
 const attr = (el: SvgElement, name: string) => Number(el.getAttribute(name));
@@ -72,6 +105,11 @@ function ribbon(path: SvgElement): Skeleton {
   if (!first || points.length < 3 || segments.at(-1)?.key.toUpperCase() !== "Z")
     throw new BoardError("Invalid closed Sankey ribbon");
   const [x, y] = first;
+  // Bake the tint into opaque paint. Translucent strokes double up at
+  // the shared edge of adjacent flows and leave a dark seam.
+  const [r, g, b] = Bun.color(fill(path), "[rgb]")!;
+  const tint = (v: number) => Math.round(255 + (v - 255) * 0.45);
+  const color = Bun.color([tint(r), tint(g), tint(b)], "hex")!;
   const relative = [...points, first].map(([px, py]): Point => [px - x, py - y]);
   return {
     type: "line",
@@ -80,13 +118,13 @@ function ribbon(path: SvgElement): Skeleton {
     y,
     ...pointsSize(relative),
     points: relative,
-    backgroundColor: fill(path),
+    backgroundColor: color,
     // The interactive canvas skips the fill for SVG's "none" stroke.
-    strokeColor: fill(path),
+    strokeColor: color,
     strokeWidth: 1,
     fillStyle: "solid",
     roughness: 0,
-    opacity: 45,
+    opacity: 100,
   };
 }
 
@@ -99,14 +137,14 @@ async function convertSankey(source: string, size?: number): Promise<Skeleton[]>
     throw new BoardError(`Diagram exceeds ${MAX_ELEMENTS} canvas elements`);
   if (model.links.some((link) => !Number.isFinite(link.value) || link.value < 0))
     throw new BoardError("Sankey flows must be finite, non-negative numbers");
-  const { svg } = render(model, { fontFamily: "Excalifont", ...(size === undefined ? {} : { fontSize: size }) });
+  const { svg } = render(model, { fontFamily: "Excalifont", fontSize: size ?? 16 });
   const { DOMParser } = getDomWindow();
   const doc: SvgDocument = new DOMParser().parseFromString(svg, "image/svg+xml");
   const nodes = Array.from(doc.querySelectorAll("rect.pele-sankey-node"));
   if (!nodes.length) throw new BoardError("No editable nodes in the Sankey layout");
   const arrows = Array.from(doc.querySelectorAll("path.pele-sankey-link"), ribbon);
   const labels = Array.from(doc.querySelectorAll(".pele-labels > .pele-label > text"));
-  const fontSize = Number(doc.querySelector(".pele-labels")?.getAttribute("font-size")) || 14;
+  const fontSize = size ?? 16;
   return [
     ...arrows,
     ...nodes.map(
@@ -118,7 +156,7 @@ async function convertSankey(source: string, size?: number): Promise<Skeleton[]>
         width: attr(el, "width"),
         height: attr(el, "height"),
         backgroundColor: fill(el),
-        strokeColor: "none",
+        strokeColor: "transparent",
         roughness: 0,
         fillStyle: "solid",
         groupIds: [dataId(el)],
@@ -292,7 +330,15 @@ async function convertChart(source: string, type: "pie" | "mindmap" | "xychart",
   const { svg } = render(model, { fontFamily: "Excalifont", fontSize });
   const { DOMParser } = getDomWindow();
   const doc: SvgDocument = new DOMParser().parseFromString(svg, "image/svg+xml");
-  return Array.from(doc.querySelectorAll("path, polygon, rect, circle, text:not(:has(tspan)), tspan")).flatMap((el) =>
-    chartElement(el, fontSize),
+  const parts = Array.from(doc.querySelectorAll("path, polygon, rect, circle, text:not(:has(tspan)), tspan")).flatMap(
+    (el) => chartElement(el, fontSize),
   );
+  if (type === "pie") {
+    // Light slices and normal foreground ink invert together in the dark editor.
+    for (const part of parts) {
+      if (part.type === "line" && part.backgroundColor !== "transparent") part.opacity = 55;
+      if (part.type === "text" && part.strokeColor === "#ffffff") part.strokeColor = "#1e1e1e";
+    }
+  }
+  return parts;
 }

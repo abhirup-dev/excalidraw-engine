@@ -36,7 +36,19 @@ describe("Mermaid blocks", () => {
     const anchors = (elements: typeof before) => elements.filter((e) => e.type === "rectangle").map((e) => e.id);
     expect(anchors(after)).toEqual(anchors(before));
     const live = await prepareCanvas(after);
-    expect(live.some((e) => e.type === "text" && e.text === "Fetch role" && e.containerId)).toBe(true);
+    const message = live.find((e) => e.type === "text" && e.text === "OK");
+    const arrow = live.find(
+      (e) => e.type === "arrow" && message?.groupIds[0] && e.groupIds.includes(message.groupIds[0]),
+    );
+    expect(message!.y + message!.height).toBeLessThan(arrow!.y);
+    expect(live.some((e) => e.type === "text" && e.text === "Fetch role")).toBe(true);
+  });
+
+  test("retains native wrapping for multiline sequence messages", async () => {
+    const text = "Validate<br/>token";
+    const parts = await compileMermaidBlock(`sequenceDiagram\nA->>B: ${text}`, "long");
+    const live = await prepareCanvas(parts);
+    expect(live.some((e) => e.type === "text" && e.originalText === "Validate\ntoken" && e.containerId)).toBe(true);
   });
 
   test("converts Gantt tasks to native bars and visible labels", async () => {
@@ -67,7 +79,8 @@ describe("Mermaid blocks", () => {
       expect(ribbon.strokeColor).toBe(ribbon.backgroundColor);
       expect(ribbon.paints?.map((paint) => paint.kind)).toEqual(["fill", "stroke"]);
     }
-    expect(live.some((e) => e.type === "text" && e.text === "Cache 60")).toBe(true);
+    expect(live.find((e) => e.type === "text" && e.text === "Cache 60")).toMatchObject({ fontSize: 16 });
+    expect(live.filter((e) => e.type === "rectangle").every((e) => e.strokeColor === "transparent")).toBe(true);
   });
 });
 
@@ -82,6 +95,7 @@ describe("Mermaid charts", () => {
       const slices = live.filter((e): e is LinearElement => e.type === "line");
       expect(slices).toHaveLength(count);
       for (const slice of slices) {
+        expect(slice.opacity).toBe(55);
         expect(slice.points[0]).toEqual(slice.points.at(-1));
         expect(slice.paints?.map((p) => p.kind)).toContain("fill");
       }
