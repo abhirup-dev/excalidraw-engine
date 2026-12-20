@@ -31,7 +31,16 @@ export async function snapshot(endpoint: URL): Promise<BoardState | undefined> {
   const headers = new Headers();
   if (cached && Array.isArray(cached.elements) && Array.isArray(cached.blocks) && cached.files && Array.isArray(cached.comments))
     headers.set("If-None-Match", 'W/"' + cached.epoch + ":" + cached.rev + '"');
-  const response = await fetch(endpoint, { headers, signal: AbortSignal.timeout(5000), cache: "no-store" });
+  // A busy editor can delay response delivery. Start socket sync after five seconds
+  // anyway. A late HTTP response may warm the cache but never replace the live scene.
+  return Promise.race([
+    validate(endpoint, headers, cached),
+    new Promise<undefined>(resolve => setTimeout(resolve, 5000)),
+  ]);
+}
+
+async function validate(endpoint: URL, headers: Headers, cached?: BoardState): Promise<BoardState | undefined> {
+  const response = await fetch(endpoint, { headers, signal: AbortSignal.timeout(15000), cache: "no-store" });
   if (response.status === 304) return cached;
   if (!response.ok) return undefined;
   const state = await response.json() as BoardState;
