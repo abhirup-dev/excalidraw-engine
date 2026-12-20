@@ -146,7 +146,10 @@ not move the client's position.
 The engine remembers every committed transaction by `(board, client id, tx id)` for the retention window (default
 7 days, config `tx_retention_days`). A `tx` resent with the same ids (after a lost ack, a reconnect or an engine
 restart) is not applied again: the answer is the original `ack` (same `rev`, `results`, `elements` and `blocks`)
-with `duplicate: true`, and no delta goes out. A nacked transaction was never applied, so its resend is applied
+with `duplicate: true`, and no delta goes out. If a historical or HTTP receipt exceeds 4 MiB, the socket
+returns the original ID and revision with `duplicate: true` and empty results, elements and blocks.
+Resume supplies the current scene. Replaying the original HTTP request still returns the full receipt.
+A nacked transaction was never applied, so its resend is applied
 normally. After the window the ids are forgotten (the engine's hourly GC trims them, together with tombstones past
 each board's horizon) and a resend is a new transaction.
 
