@@ -1,3 +1,4 @@
+import { agentApi } from "../src/sidecar/agent-api.ts";
 import { startEngine } from "./support/v2-engine.ts";
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -654,4 +655,23 @@ test("audit, export and search validate parameters before reading data", async (
     expect((await get(board, query)).http, query).toBe(400);
   }
   expect((await get(board, "log?after=0&after=bad")).http).toBe(200);
+});
+
+test("a corrupt stored receipt cannot be blamed on a valid HTTP request", async () => {
+  const board = "receipt-corrupt";
+  const path = base(board);
+  await ask("POST", path, {}, files.origin);
+  const body = { id: "retry", element: rect("shape") };
+  expect((await ask("POST", path + "/add", body, files.origin)).http).toBe(200);
+  const retry = () =>
+    agentApi(
+      files.boards,
+      new Request(files.origin + path + "/add", { method: "POST", body: JSON.stringify(body) }),
+      board,
+      "add",
+    );
+  for (const raw of ["{}", "{"]) {
+    db.query("UPDATE tx SET ack=? WHERE board=?").run(raw, board);
+    await expect(retry()).rejects.toThrow();
+  }
 });

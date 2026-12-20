@@ -1,3 +1,4 @@
+import { parseRequest } from "./command-schema.ts";
 import { z } from "zod";
 
 const nonempty = z.string().refine((value) => !!value.trim(), "Expected a nonempty identifier");
@@ -17,7 +18,7 @@ export const querySchemas = {
   changes: z.object({ since: nonnegativeIntegerText, epoch: z.string().optional() }),
   wait: z.object({
     since: nonnegativeIntegerText,
-    timeout: nonnegativeIntegerText.default(30000),
+    timeout: nonnegativeIntegerText.pipe(z.int().max(60000, "exceeds 60000 ms")).default(30000),
     epoch: z.string().optional(),
   }),
   export: z.object({ portable: z.enum(["0", "1"]).optional() }),
@@ -43,5 +44,5 @@ export function parseQuery<K extends QueryName>(name: K, query: URLSearchParams)
   query.forEach((entry, key) => {
     if (!Object.hasOwn(value, key)) value[key] = entry;
   });
-  return querySchemas[name].parse(value) as QueryValue<K>;
+  return parseRequest(querySchemas[name], value) as QueryValue<K>;
 }

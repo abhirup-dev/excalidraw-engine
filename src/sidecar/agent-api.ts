@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { acceptsGzip } from "./encoding.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { restAuthor } from "../board/http.ts";
@@ -13,15 +12,11 @@ import { type Op, opsProblem } from "../protocol/ops.ts";
 import { MAX_MESSAGE_BYTES } from "../protocol/v2.ts";
 import { BUILD } from "../version.ts";
 import { actions } from "./action-schema.ts";
-import { commandSchema } from "./command-schema.ts";
+import { commandSchema, parseRequest, invalidRequest } from "./command-schema.ts";
 import { parseQuery } from "./query-schema.ts";
 import type { Registry } from "./boards.ts";
 
 type Body = Record<string, unknown>;
-const schemaMessage = (e: { issues: { path: PropertyKey[]; message: string }[] }) => {
-  const issue = e.issues[0];
-  return issue ? [...issue.path, issue.message].join(" ") : "Invalid request";
-};
 const error = (status: number, code: string, message: string, extra: Body = {}) =>
   Response.json({ code, message, ...extra }, { status });
 
@@ -74,20 +69,20 @@ function editPatch(draft: Board, patch: Patch, images: object[]) {
 async function edit(draft: Board, action: string, b: Body, images: object[], view: Body): Promise<void> {
   switch (action) {
     case "add": {
-      const { element, elements } = actions.add.parse(b);
+      const { element, elements } = parseRequest(actions.add, b);
       applyPatch(draft, { create: elements ?? [element!] });
       break;
     }
     case "image":
-      applyPatch(draft, { create: [actions.image.parse(b).element] });
+      applyPatch(draft, { create: [parseRequest(actions.image, b).element] });
       break;
     case "update": {
-      const { target, fields } = actions.update.parse(b);
+      const { target, fields } = parseRequest(actions.update, b);
       applyPatch(draft, { update: [{ id: target, set: fields }] });
       break;
     }
     case "delete":
-      applyPatch(draft, { delete: [actions.delete.parse(b).target] });
+      applyPatch(draft, { delete: [parseRequest(actions.delete, b).target] });
       break;
     case "patch": {
       const { created, updated } = editPatch(draft, b as Patch, images);
@@ -98,7 +93,7 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       break;
     }
     case "arrange": {
-      applyPatch(draft, { update: actions.arrange.parse(b).moves });
+      applyPatch(draft, { update: parseRequest(actions.arrange, b).moves });
       break;
     }
     case "clear":
@@ -112,7 +107,7 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       const created = draft.batch(
         attached.map(withoutAgentFile),
         action !== "append",
-        b.blocks ?? actions.scene.parse(b).herdrDraw?.blocks,
+        b.blocks ?? parseRequest(actions.scene, b).herdrDraw?.blocks,
       );
       if (action === "append" && b.shorthand === true) view.created = created.map(readView);
       break;
@@ -123,7 +118,7 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       break;
     }
     case "restore-snapshot": {
-      const snap = draft.snapshot(actions.restore.parse(b).name);
+      const snap = draft.snapshot(parseRequest(actions.restore, b).name);
       images.push(...snap.elements.filter((el) => el.type === "image"));
       draft.batch(snap.elements.map(withoutAgentFile), true, snap.blocks);
       view.snapshot = { name: snap.name, elementCount: snap.elements.length, createdAt: snap.createdAt };
@@ -133,7 +128,7 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       const parsed = actions.block.safeParse(b);
       if (!parsed.success) {
         if (parsed.error.issues[0]?.path[0] === "action") throw new BoardError("Unknown block operation", 404);
-        throw parsed.error;
+        throw invalidRequest(parsed.error);
       }
       Object.assign(view, await editBlock(draft, { action: parsed.data.action, id: blockId(parsed.data.target) }, b));
       break;
@@ -203,7 +198,6 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
         case "wait": {
           const query = action === "wait" ? parseQuery("wait", q) : { ...parseQuery("changes", q), timeout: 30000 };
           const { since, timeout } = query;
-          if (timeout > 60000) throw new BoardError("timeout exceeds 60000 ms");
           if (since < row.gcRev || since > row.rev || (query.epoch !== undefined && query.epoch !== row.epoch))
             return error(409, "resync_required", "Read a fresh export", meta);
           if (action === "wait") {
@@ -280,7 +274,12 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       }
       chunks.push(value);
     }
-    const raw: unknown = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+    let raw: unknown;
+    try {
+      raw = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+    } catch {
+      return error(400, "invalid", "Expected JSON");
+    }
     const candidate = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Body) : undefined;
     if (
       ["clear", "replace", "import", "restore-snapshot"].includes(action) &&
@@ -288,7 +287,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       candidate?.force !== true
     )
       return error(409, "precondition_required", "Supply both ifEpoch and ifRev, or force", meta);
-    const b = commandSchema.parse(raw);
+    const b = parseRequest(commandSchema, raw);
     const ops = action === "tx" ? b.ops : [];
     if (action === "tx") {
       const problem = opsProblem(ops);
@@ -370,8 +369,6 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       ...view,
     });
   } catch (e) {
-    if (e instanceof SyntaxError) return error(400, "invalid", "Expected JSON");
-    if (e instanceof z.ZodError) return error(400, "invalid", schemaMessage(e));
     if (e instanceof BoardError)
       return error(e.status, e.status === 404 ? "not_found" : e.status === 409 ? "conflict" : "invalid", e.message);
     throw e;
