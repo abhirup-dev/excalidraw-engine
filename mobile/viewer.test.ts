@@ -739,6 +739,12 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     await fetch(engine.base + "/v2/boards/desktop", { method: "POST" });
     await page.goto(engine.base + "/b/desktop");
     await page.locator("#status[data-live=true]").waitFor();
+    const sync = page.getByRole("button", { name: /Sync details/ });
+    await sync.click();
+    const details = page.getByRole("dialog", { name: "Board sync" });
+    await details.waitFor();
+    await page.keyboard.press("Escape");
+    await details.waitFor({ state: "hidden" });
     await button("Canvas menu").click();
     await page.getByRole("menuitem", { name: "Help" }).click();
     const close = page.getByRole("dialog", { name: "Help" }).getByRole("button", { name: "Close" });
@@ -758,6 +764,27 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     await page.getByText(/Click a shape on the canvas to attach/).waitFor();
     expect(await button("Link a canvas element").count()).toBe(0);
     expect(await button("Comment").isDisabled()).toBe(true);
+    const name = "agent-" + crypto.randomUUID();
+    await page.evaluate(() => {
+      const value = JSON.stringify({ threads: [{ id: "t", ids: [], resolved: false, created: 1,
+        messages: [{ id: "m", text: "Review", created: 1, links: [] }] }], labels: {} });
+      if (!window.submitReview?.(value)) throw new Error("Discussion submission failed");
+    });
+    await page.waitForFunction(() => !Object.keys(localStorage).some(key => key.endsWith(":pending")));
+    const { epoch } = await (await fetch(engine.base + "/v2/boards/desktop/comments")).json() as { epoch: string };
+    const reply = Bun.spawn([process.execPath, "cli/board.ts", "reply", "t", "Done", "--if-epoch", epoch, "--target", engine.base + "/b/desktop", "--json"], {
+      cwd: root, env: { ...process.env, AGENT_BOARDS_ACTOR: name }, stdout: "pipe", stderr: "pipe",
+    });
+    if (await reply.exited) throw new Error(await new Response(reply.stdout).text() + await new Response(reply.stderr).text());
+    await page.reload();
+    await page.locator("#status[data-live=true]").waitFor();
+    await button("Comments").click();
+    await button("Open thread").first().click();
+    const author = page.locator(".comments .meta strong").last();
+    expect(await author.getAttribute("title")).toBe(name);
+    expect(await author.evaluate(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await page.locator(".comments .meta .time").last().evaluate(el =>
+      el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right)).toBe(true);
   } finally {
     await page.close();
     await engine.stop();
