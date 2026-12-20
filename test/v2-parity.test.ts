@@ -623,7 +623,7 @@ test("HTTP commands reject malformed envelopes before edits and preserve element
     ]) {
       const response = await post(board, action, {
         element: rect("e"),
-        ops: [{ type: "delete", id: "e" }],
+        ops: [{ op: "delete", ids: ["e"] }],
         ...invalid,
       });
       expect(response).toMatchObject({ http: 400, code: "invalid" });
@@ -634,4 +634,7 @@ test("HTTP commands reject malformed envelopes before edits and preserve element
   const customData = { plugin: { enabled: false, points: [1, 2] } };
   expect(await post(board, "add", { element: rect("e", 0, { customData }), ifRev: 0 })).toMatchObject({ http: 200 });
   expect(await get(board, "get?id=e")).toMatchObject({ element: { customData } });
+  const ops = [{ op: "delete", ids: ["e"] }];
+  expect(await post(board, "tx", { ops, ifRev: 1 })).toMatchObject({ http: 200, rev: 2 });
+  expect((await get(board, "get?id=e")).http).toBe(404);
 });
