@@ -83,6 +83,24 @@ test("rejects bad values, unknown keys and all-interface binds", () => {
   expect(bad('public_origin = "http://x/path"')).toThrow(/origin/);
   expect(bad("tx_retention_days = 0")).toThrow(/tx_retention_days/);
   expect(bad("", { AGENT_BOARDS_TX_RETENTION_DAYS: "soon" })).toThrow(/AGENT_BOARDS_TX_RETENTION_DAYS/);
+  expect(bad('port = "4000"')).toThrow(/port/);
+  expect(bad('listen = "127.0.0.1"')).toThrow(/listen/);
+  expect(bad("listen = []")).toThrow(/listen/);
+  expect(bad('listen = [""]')).toThrow(/listen/);
+  expect(bad('listen = ["[::]"]')).toThrow(/all interfaces/);
+  expect(bad("", { AGENT_BOARDS_LISTEN: "127.0.0.1," })).toThrow(/AGENT_BOARDS_LISTEN/);
+  expect(bad('tx_retention_days = "2"')).toThrow(/tx_retention_days/);
+  expect(bad("state_dir = 42")).toThrow(/state_dir/);
+  expect(bad('state_dir = ""')).toThrow(/state_dir/);
+  expect(bad('public_origin = "ftp://example.com"')).toThrow(/origin/);
+  expect(bad('public_origin = "http://user:pass@example.com"')).toThrow(/origin/);
+  expect(bad('public_origin = "not-a-url"')).toThrow(/origin/);
+  expect(bad("", { AGENT_BOARDS_PORT: "" })).toThrow(/AGENT_BOARDS_PORT/);
+  writeFileSync(
+    file,
+    'port = 0\npublic_origin = "http://box.example.ts.net:4000/"\ngateway_port = 9999\ngateway_origin = "http://old"\n',
+  );
+  expect(loadConfig(base)).toMatchObject({ port: 0, publicOrigin: "http://box.example.ts.net:4000" });
 });
 
 function files(root: string): string[] {

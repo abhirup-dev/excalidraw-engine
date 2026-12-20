@@ -14,8 +14,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  realpathSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -23,6 +23,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import {
+  BACKUP_FORMAT,
+  BACKUP_VERSION,
+  backupManifestSchema,
+  type Manifest,
+  type ManifestFile,
+  parseBackupManifest,
+  type RestoreMove,
+  restoreJournalSchema,
+  sha256Hex,
+} from "./backup-schema.ts";
 import type { Config } from "./config.ts";
 import { guardBlobs } from "./core/blobs.ts";
 import { openDatabase } from "./core/schema.ts";
@@ -31,25 +42,7 @@ import type { ImportReport } from "./legacy-import.ts";
 import { guardStore, liveLockOwner, lockPath, restoreJournal } from "./sidecar/lock.ts";
 import { BUILD } from "./version.ts";
 
-export const BACKUP_FORMAT = "agent-boards-backup";
-/** 2 adds the store (`store/boards.db`, `store/blobs/...`); version 1 archives still restore. */
-export const BACKUP_VERSION = 2;
-
-export interface ManifestFile {
-  readonly path: string;
-  readonly bytes: number;
-  readonly sha256: string;
-}
-export interface Manifest {
-  readonly format: typeof BACKUP_FORMAT;
-  readonly version: number;
-  readonly createdAt: string;
-  readonly engine: { readonly version: string; readonly git: string };
-  readonly boards: readonly ManifestFile[];
-  readonly linksDb: ManifestFile | null;
-  /** The store's files, relative to `store/` in the archive (absent before version 2, null when there was none). */
-  readonly store?: readonly ManifestFile[] | null;
-}
+export { BACKUP_FORMAT, BACKUP_VERSION, type Manifest, type ManifestFile } from "./backup-schema.ts";
 
 type Paths = Pick<Config, "boardsDir" | "linksDb"> & Partial<Pick<Config, "storeDir">>;
 
@@ -94,7 +87,7 @@ function verifyBlobs(root: string) {
     const pinned = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_files'").get();
     const sql = "SELECT DISTINCT hash FROM files" + (pinned ? " UNION SELECT hash FROM snapshot_files" : "");
     for (const { hash } of db.query(sql).all() as { hash: string }[]) {
-      if (!/^[0-9a-f]{64}$/.test(hash)) throw Error("Invalid blob hash");
+      if (!sha256Hex.safeParse(hash).success) throw Error("Invalid blob hash");
       const path = join(root, "blobs", hash.slice(0, 2), hash);
       if (!existsSync(path) || sha256(path) !== hash) throw Error("Missing or corrupt image blob " + hash);
     }
@@ -156,7 +149,7 @@ export function backup(file: string, paths: Paths): Manifest {
         release();
       }
     }
-    const manifest: Manifest = {
+    const manifest = backupManifestSchema.parse({
       format: BACKUP_FORMAT,
       version: BACKUP_VERSION,
       createdAt: new Date().toISOString(),
@@ -164,7 +157,7 @@ export function backup(file: string, paths: Paths): Manifest {
       boards: boards.map((rel) => entry(join(stage, "boards"), rel)),
       linksDb,
       store,
-    };
+    });
     writeFileSync(join(stage, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
     mkdirSync(dirname(resolve(file)), { recursive: true });
     tar(["-czf", resolve(file), "-C", stage, "."]);
@@ -179,12 +172,8 @@ export function readBackup(file: string): { dir: string; manifest: Manifest } {
   const dir = mkdtempSync(join(tmpdir(), "agent-boards-restore-"));
   try {
     tar(["-xzf", resolve(file), "-C", dir]);
-    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as Manifest;
-    if (manifest.format !== BACKUP_FORMAT) throw new Error(`${file} is not an Agent Boards backup`);
-    if (manifest.version > BACKUP_VERSION)
-      throw new Error(`${file} is backup version ${manifest.version}; this engine reads up to ${BACKUP_VERSION}`);
+    const manifest = parseBackupManifest(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")), file);
     const check = (root: string, f: ManifestFile) => {
-      if (f.path.split("/").includes("..")) throw new Error(`Unsafe path in backup: ${f.path}`);
       if (sha256(join(root, f.path)) !== f.sha256) throw new Error(`Backup is corrupt: ${f.path} hash mismatch`);
     };
     for (const f of manifest.boards) check(join(dir, "boards"), f);
@@ -272,7 +261,7 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
   const previous: { boardsDir?: string; linksDb?: string; storeDir?: string } = {};
   const undo: Array<() => void> = [];
   const journal = paths.storeDir ? restoreJournal(paths.storeDir) : undefined;
-  const moves: { path: string; saved: string; existed: boolean }[] = [];
+  const moves: RestoreMove[] = [];
   let published = false;
   function clearJournal() {
     if (journal && published) rmSync(journal, { force: true });
@@ -306,7 +295,8 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
         // leaves the last complete journal outside every swapped directory.
         moves.push({ path: resolve(path), saved: resolve(saved), existed });
         const tmp = journal + "." + process.pid + ".tmp";
-        writeFileSync(tmp, JSON.stringify({ archive: resolve(file), moves }, null, 2), { mode: 0o600, flag: "wx" });
+        const record = restoreJournalSchema.parse({ archive: resolve(file), moves });
+        writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600, flag: "wx" });
         renameSync(tmp, journal);
         published = true;
       }

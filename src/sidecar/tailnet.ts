@@ -1,6 +1,7 @@
 // This machine's Tailscale identity, read from the local tailscaled (`tailscale status --json`). Boards are reached
 // at http://<MagicDNS name or IP>:<port>/b/<board> with no Tailscale config beyond a running tailscaled.
 import { spawnSync } from "node:child_process";
+import { z } from "zod";
 
 export interface Tailnet {
   /** Tailscale IPv4, e.g. 100.66.99.67. */
@@ -55,20 +56,35 @@ export interface TailnetProbe {
   readonly reason: string | null;
 }
 
+const ipv4Schema = z.ipv4();
+const tailscaleStatusSchema = z.object({
+  BackendState: z.string().nullish(),
+  Self: z
+    .object({
+      TailscaleIPs: z.array(z.string()).nullish(),
+      DNSName: z.string().nullish(),
+      HostName: z.string().nullish(),
+    })
+    .nullish(),
+});
+
 /**
  * Reads `tailscale status --json`. Only the IPv4 address is used: the engine binds 127.0.0.1 and the Tailscale IPv4,
  * never the Tailscale IPv6 (an owner decision; MagicDNS names resolve to the IPv4 too).
  */
 function read(raw: string | null): TailnetProbe {
   if (!raw) return { net: null, reason: "tailscale status failed (is tailscaled running?)" };
-  let d: { BackendState?: string; Self?: { TailscaleIPs?: string[]; DNSName?: string; HostName?: string } };
+  let parsed: unknown;
   try {
-    d = JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch {
     return { net: null, reason: "tailscale status printed something other than JSON" };
   }
+  const status = tailscaleStatusSchema.safeParse(parsed);
+  if (!status.success) return { net: null, reason: "tailscale status returned unexpected JSON" };
+  const d = status.data;
   if (d.BackendState !== "Running") return { net: null, reason: `tailscale is ${d.BackendState ?? "not running"}` };
-  const ip = d.Self?.TailscaleIPs?.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
+  const ip = d.Self?.TailscaleIPs?.find((a) => ipv4Schema.safeParse(a).success);
   if (!ip) return { net: null, reason: "this machine has no Tailscale IPv4 address" };
   const dns = d.Self?.DNSName?.replace(/\.$/, "") || null;
   return {

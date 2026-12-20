@@ -3,10 +3,17 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, readBackup, restore } from "../src/backup.ts";
-import { openStore } from "./support/legacy-reviews.ts";
-import { acquireLock, lockPath } from "../src/sidecar/lock.ts";
+import {
+  BACKUP_FORMAT,
+  lockOwnerSchema,
+  type Manifest,
+  parseBackupManifest,
+  restoreJournalSchema,
+} from "../src/backup-schema.ts";
+import { acquireLock, liveLockOwner, lockPath, readLock, restoreJournal } from "../src/sidecar/lock.ts";
 import { BoardSaver } from "../src/sidecar/save.ts";
 import { FIXTURE_BOARD, REVIEW_PATH, SCENE_PATH } from "./fixtures/base.ts";
+import { openStore } from "./support/legacy-reviews.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "agent-boards-backup-test-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -467,4 +474,63 @@ test("SIGKILL between swaps prevents a fresh engine opening mixed state", async 
   expect(restart.stderr.toString() + restart.stdout.toString()).toMatch(/Interrupted restore.*pre-restore/i);
   expect(existsSync(join(paths.storeDir, "boards.db"))).toBe(false);
   expect(() => acquireLock(lockPath(paths.storeDir), 0)).toThrow(/Interrupted restore/);
+  const journal = restoreJournalSchema.parse(JSON.parse(readFileSync(restoreJournal(paths.storeDir), "utf8")));
+  expect(journal.archive).toBe(archive);
+  expect(journal.moves.some((m) => m.path === paths.boardsDir && m.existed)).toBe(true);
+  // A corrupt journal must still block startup instead of allowing mixed state to open.
+  writeFileSync(restoreJournal(paths.storeDir), "{corrupt");
+  expect(() => acquireLock(lockPath(paths.storeDir), 0)).toThrow(/Interrupted restore/);
 }, 10000);
+
+test("backup manifest, journal and lock schemas enforce structure while preserving existing semantics", () => {
+  const hash = "a".repeat(64);
+  const v1Manifest: Manifest = {
+    format: BACKUP_FORMAT,
+    version: 1,
+    createdAt: "2026-12-20T00:00:00.000Z",
+    engine: { version: "0.1.0", git: "abc" },
+    boards: [{ path: "board.excalidraw", bytes: 12, sha256: hash }],
+    linksDb: null,
+  };
+  expect(parseBackupManifest(v1Manifest, "v1.tar.gz")).toEqual(v1Manifest);
+  expect(() => parseBackupManifest({ ...v1Manifest, format: "other" }, "bad.tar.gz")).toThrow(
+    /not an Agent Boards backup/,
+  );
+  expect(() => parseBackupManifest({ ...v1Manifest, version: 99 }, "future.tar.gz")).toThrow(
+    /backup version 99; this engine reads up to 2/,
+  );
+  for (const badPath of ["../escape", "a/../../b", "a\\..\\b", "/etc/passwd", "./foo", "a\0b"]) {
+    expect(() =>
+      parseBackupManifest({ ...v1Manifest, boards: [{ path: badPath, bytes: 1, sha256: hash }] }, "bad.tar.gz"),
+    ).toThrow(/Unsafe path in backup/);
+  }
+  expect(() =>
+    parseBackupManifest({ ...v1Manifest, boards: [{ path: "a", bytes: 1, sha256: "not-hex" }] }, "bad.tar.gz"),
+  ).toThrow(/sha256/);
+  expect(() =>
+    parseBackupManifest({ ...v1Manifest, boards: [{ path: "a", bytes: -1, sha256: hash }] }, "bad.tar.gz"),
+  ).toThrow();
+  expect(() => parseBackupManifest({ ...v1Manifest, version: 0 }, "bad.tar.gz")).toThrow();
+  expect(() => parseBackupManifest(null, "bad.tar.gz")).toThrow();
+
+  expect(restoreJournalSchema.safeParse({ archive: "", moves: [] }).success).toBe(false);
+  expect(restoreJournalSchema.safeParse({ archive: "/a.tar.gz", moves: [{ path: "/a", saved: "/b" }] }).success).toBe(
+    false,
+  );
+
+  expect(lockOwnerSchema.safeParse({ pid: process.pid }).success).toBe(true);
+  expect(lockOwnerSchema.safeParse({ pid: process.pid, port: 1, startedAt: "" }).success).toBe(true);
+  expect(lockOwnerSchema.safeParse({ pid: 0 }).success).toBe(false);
+  expect(lockOwnerSchema.safeParse({ pid: -5 }).success).toBe(false);
+  expect(lockOwnerSchema.safeParse({ pid: 1.5 }).success).toBe(false);
+  expect(lockOwnerSchema.safeParse({ pid: process.pid, port: "bad" }).success).toBe(false);
+
+  const lockFile = lockPath(join(scratch, "schema-lock"));
+  mkdirSync(join(scratch, "schema-lock"), { recursive: true });
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid }));
+  expect(liveLockOwner(lockFile)).toEqual({ pid: process.pid });
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, port: "bad" }));
+  expect(liveLockOwner(lockFile)).toEqual({ pid: process.pid });
+  writeFileSync(lockFile, "{bad");
+  expect(readLock(lockFile)).toBeNull();
+});

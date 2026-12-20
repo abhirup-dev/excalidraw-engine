@@ -18,6 +18,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 
 import { DEFAULT_PORT } from "./defaults.ts";
 
@@ -98,21 +99,62 @@ export function loggingDirectory(env?: Env) {
     return join(env?.HOME ?? runtime.HOME ?? homedir(), ".local/state/herdr-draw/logs");
   }
 }
-const KEYS = new Set([
-  "port",
-  "listen",
-  "state_dir",
-  "boards_dir",
-  "logs_dir",
-  "public_origin",
-  "gateway_port",
-  "gateway_origin",
-  "links_db",
-  "viewer_dir",
-  "store_dir",
-  "export_dir",
-  "tx_retention_days",
-]);
+const ALL_INTERFACES = new Set(["0.0.0.0", "::", "[::]"]);
+const DAY_MS = 24 * 3600 * 1000;
+
+const nonEmptyString = z.string().min(1);
+const envNumber = <T extends z.ZodNumber>(schema: T) =>
+  z.preprocess((value) => (typeof value === "string" && value.trim() !== "" ? Number(value) : value), schema);
+
+/** 0 asks the OS for a free port (tests). */
+const portSchema = z.int().min(0).max(65535);
+const listenSchema = z
+  .array(nonEmptyString)
+  .min(1)
+  .superRefine((list, ctx) => {
+    for (const a of list)
+      if (ALL_INTERFACES.has(a)) ctx.addIssue({ code: "custom", message: `refusing to bind all interfaces (${a})` });
+  });
+const daysSchema = z.number().finite().positive().max(3650);
+const originSchema = z
+  .url({
+    protocol: /^https?$/,
+    error: (issue) =>
+      typeof issue.input === "string" ? `must be an http(s) origin with no path: ${issue.input}` : undefined,
+  })
+  .transform((value, ctx) => {
+    const url = new URL(value);
+    if (url.href !== `${url.origin}/` || url.username || url.password) {
+      ctx.addIssue({ code: "custom", message: `must be an http(s) origin with no path: ${value}` });
+      return z.NEVER;
+    }
+    return url.origin;
+  });
+
+const envPortSchema = envNumber(portSchema);
+const envListenSchema = z.preprocess(
+  (value) => (typeof value === "string" ? value.split(",").map((s) => s.trim()) : value),
+  listenSchema,
+);
+const envDaysSchema = envNumber(daysSchema);
+
+const configFileSchema = z.strictObject({
+  port: portSchema.optional(),
+  listen: listenSchema.optional(),
+  state_dir: nonEmptyString.optional(),
+  boards_dir: nonEmptyString.optional(),
+  logs_dir: nonEmptyString.optional(),
+  public_origin: originSchema.optional(),
+  gateway_port: z.unknown().optional(),
+  gateway_origin: z.unknown().optional(),
+  links_db: nonEmptyString.optional(),
+  viewer_dir: nonEmptyString.optional(),
+  store_dir: nonEmptyString.optional(),
+  export_dir: nonEmptyString.optional(),
+  tx_retention_days: daysSchema.optional(),
+});
+
+type ConfigFile = z.infer<typeof configFileSchema>;
 
 export const configPath = (env: Env = process.env): string =>
   env.AGENT_BOARDS_CONFIG ??
@@ -120,38 +162,20 @@ export const configPath = (env: Env = process.env): string =>
 
 const expand = (p: string, env: Env) => (p === "~" || p.startsWith("~/") ? join(env.HOME ?? homedir(), p.slice(1)) : p);
 
-/** 0 asks the OS for a free port (tests). */
-function port(value: unknown, name: string): number {
-  const n = typeof value === "string" ? Number(value) : value;
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 65535) throw new Error(`Invalid ${name}: ${value}`);
-  return n;
+function formatIssue(name: string, issue: z.core.$ZodIssue | undefined, value: unknown): Error {
+  if (issue?.message.startsWith("must be ")) return new Error(`${name} ${issue.message}`);
+  if (issue?.code === "custom") return new Error(`${name}: ${issue.message}`);
+  const shown = typeof value === "object" ? JSON.stringify(value) : String(value);
+  return new Error(`Invalid ${name}: ${shown}`);
 }
 
-function listen(value: unknown, name: string): string[] {
-  const list = typeof value === "string" ? value.split(",").map((s) => s.trim()) : value;
-  if (!Array.isArray(list) || !list.length || list.some((a) => typeof a !== "string" || !a))
-    throw new Error(`Invalid ${name}: ${JSON.stringify(value)}`);
-  for (const a of list as string[])
-    if (a === "0.0.0.0" || a === "::" || a === "[::]")
-      throw new Error(`${name}: refusing to bind all interfaces (${a})`);
-  return list as string[];
+function parseField<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  throw formatIssue(name, result.error.issues[0], value);
 }
 
-function days(value: unknown, name: string): number {
-  const n = typeof value === "string" ? Number(value) : value;
-  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n > 3650) throw new Error(`Invalid ${name}: ${value}`);
-  return n * 24 * 3600 * 1000;
-}
-
-function origin(value: unknown, name: string): string {
-  if (typeof value !== "string") throw new Error(`Invalid ${name}`);
-  const url = new URL(value);
-  if (!/^https?:$/.test(url.protocol) || url.href !== `${url.origin}/` || url.username || url.password)
-    throw new Error(`${name} must be an http(s) origin with no path: ${value}`);
-  return url.origin;
-}
-
-function readFile(path: string): Record<string, unknown> | null {
+function readFile(path: string): ConfigFile | null {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -159,54 +183,45 @@ function readFile(path: string): Record<string, unknown> | null {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
-  const data = Bun.TOML.parse(text) as Record<string, unknown>;
-  for (const k of Object.keys(data)) if (!KEYS.has(k)) throw new Error(`${path}: unknown key "${k}"`);
-  return data;
+  const raw: unknown = Bun.TOML.parse(text);
+  const result = configFileSchema.safeParse(raw);
+  if (result.success) return result.data;
+  const issue = result.error.issues[0];
+  if (issue?.code === "unrecognized_keys") throw new Error(`${path}: unknown key "${issue.keys[0]}"`);
+  const key = issue?.path[0];
+  if (typeof key !== "string" || typeof raw !== "object" || raw === null || Array.isArray(raw))
+    throw new Error(`${path}: expected a TOML table`);
+  throw formatIssue(`${path} ${key}`, issue, (raw as Record<string, unknown>)[key]);
 }
 
 export function loadConfig(input: Env = process.env): Config {
   const env = normalized(input);
   const path = configPath(env);
   const raw = readFile(path);
-  const file = raw ?? {};
-  const pick = (envName: string, key: string): unknown => env[envName] ?? file[key];
-  const where = (envName: string, key: string) => (env[envName] !== undefined ? envName : `${path} ${key}`);
-  const str = (envName: string, key: string): string | undefined => {
-    const v = pick(envName, key);
-    if (v === undefined) return undefined;
-    if (typeof v !== "string" || !v) throw new Error(`Invalid ${where(envName, key)}`);
-    return expand(v, env);
+  const file: ConfigFile = raw ?? {};
+  const pick = <T>(envName: string, schema: z.ZodType<T>, fileValue: T | undefined, label = envName): T | undefined => {
+    const v = env[envName];
+    return v !== undefined ? parseField(schema, v, label) : fileValue;
   };
-  const stateDir =
-    str("AGENT_BOARDS_STATE_DIR", "state_dir") ??
-    join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "herdr-draw");
-  const p = pick("AGENT_BOARDS_PORT", "port");
-  const l = pick("AGENT_BOARDS_LISTEN", "listen");
-  const po = pick("AGENT_BOARDS_PUBLIC_ORIGIN", "public_origin");
+  const str = (envName: string, fileValue: string | undefined): string | undefined => {
+    const value = pick(envName, nonEmptyString, fileValue);
+    return value === undefined ? undefined : expand(value, env);
+  };
+  const stateHome = env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state");
+  const stateDir = str("AGENT_BOARDS_STATE_DIR", file.state_dir) ?? join(stateHome, "herdr-draw");
+  const portEnv = input.AGENT_BOARDS_PORT === undefined ? "CANVAS_SIDECAR_PORT" : "AGENT_BOARDS_PORT";
   return {
-    port:
-      p === undefined
-        ? DEFAULT_PORT
-        : port(p, where(input.AGENT_BOARDS_PORT === undefined ? "CANVAS_SIDECAR_PORT" : "AGENT_BOARDS_PORT", "port")),
-    listen: l === undefined ? ["127.0.0.1", "tailscale"] : listen(l, where("AGENT_BOARDS_LISTEN", "listen")),
+    port: pick("AGENT_BOARDS_PORT", envPortSchema, file.port, portEnv) ?? DEFAULT_PORT,
+    listen: pick("AGENT_BOARDS_LISTEN", envListenSchema, file.listen) ?? ["127.0.0.1", "tailscale"],
     stateDir,
-    boardsDir: str("AGENT_BOARDS_BOARDS_DIR", "boards_dir") ?? join(stateDir, "boards"),
-    logsDir: str("AGENT_BOARDS_LOGS_DIR", "logs_dir") ?? join(stateDir, "logs"),
-    publicOrigin: po === undefined ? null : origin(po, where("AGENT_BOARDS_PUBLIC_ORIGIN", "public_origin")),
-    linksDb:
-      str("AGENT_BOARDS_LINKS_DB", "links_db") ??
-      join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "agent-boards-mobile", "links.sqlite"),
-    storeDir:
-      str("AGENT_BOARDS_STORE_DIR", "store_dir") ??
-      join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state"), "agent-boards"),
-    exportDir: str("AGENT_BOARDS_EXPORT_DIR", "export_dir") ?? null,
-    txRetentionMs: (() => {
-      const v = pick("AGENT_BOARDS_TX_RETENTION_DAYS", "tx_retention_days");
-      return v === undefined
-        ? 7 * 24 * 3600 * 1000
-        : days(v, where("AGENT_BOARDS_TX_RETENTION_DAYS", "tx_retention_days"));
-    })(),
-    viewerDir: str("AGENT_BOARDS_VIEWER_DIR", "viewer_dir") ?? join(import.meta.dir, "../mobile/dist"),
+    boardsDir: str("AGENT_BOARDS_BOARDS_DIR", file.boards_dir) ?? join(stateDir, "boards"),
+    logsDir: str("AGENT_BOARDS_LOGS_DIR", file.logs_dir) ?? join(stateDir, "logs"),
+    publicOrigin: pick("AGENT_BOARDS_PUBLIC_ORIGIN", originSchema, file.public_origin) ?? null,
+    linksDb: str("AGENT_BOARDS_LINKS_DB", file.links_db) ?? join(stateHome, "agent-boards-mobile", "links.sqlite"),
+    storeDir: str("AGENT_BOARDS_STORE_DIR", file.store_dir) ?? join(stateHome, "agent-boards"),
+    exportDir: str("AGENT_BOARDS_EXPORT_DIR", file.export_dir) ?? null,
+    txRetentionMs: (pick("AGENT_BOARDS_TX_RETENTION_DAYS", envDaysSchema, file.tx_retention_days) ?? 7) * DAY_MS,
+    viewerDir: str("AGENT_BOARDS_VIEWER_DIR", file.viewer_dir) ?? join(import.meta.dir, "../mobile/dist"),
     file: raw ? path : null,
   };
 }

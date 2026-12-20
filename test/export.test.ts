@@ -105,10 +105,10 @@ test("blocks rows are exported under herdrDraw.blocks", () => {
     "flowchart LR\n  A --> B",
     1,
     2,
-    JSON.stringify(["m1", "m2"]),
+    JSON.stringify(["flow:m1", "flow:m2"]),
   );
   expect(exportBoard(store, blobs, "base").herdrDraw).toEqual({
-    blocks: [{ id: "flow", source: "flowchart LR\n  A --> B", x: 1, y: 2, members: ["m1", "m2"] }],
+    blocks: [{ id: "flow", source: "flowchart LR\n  A --> B", x: 1, y: 2, members: ["flow:m1", "flow:m2"] }],
   });
 });
 

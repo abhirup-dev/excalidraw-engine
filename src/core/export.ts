@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import type { DiagramBlock } from "../protocol/index.ts";
 import type { BlobStore } from "./blobs.ts";
 import { filesOf } from "./media.ts";
+import { decodePersistedBlock } from "./store-schema.ts";
 import { SqliteStore, type Store } from "./store.ts";
 
 /** A board as a .excalidraw file, as excalidraw.com opens it; `herdrDraw.blocks` carries Mermaid blocks. */
@@ -32,7 +33,7 @@ export function blocksOf(db: Database, board: string): DiagramBlock[] {
   const rows = db
     .query("SELECT id, source, x, y, members FROM blocks WHERE board = ? AND deleted = 0 ORDER BY id")
     .all(board) as { id: string; source: string; x: number; y: number; members: string }[];
-  return rows.map((r) => ({ id: r.id, source: r.source, x: r.x, y: r.y, members: JSON.parse(r.members) as string[] }));
+  return rows.map((r) => decodePersistedBlock({ ...r, members: JSON.parse(r.members) }));
 }
 
 /**

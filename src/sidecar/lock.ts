@@ -16,15 +16,10 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { type LockOwner, lockOwnerSchema } from "../backup-schema.ts";
 import { BUILD } from "../version.ts";
 
-export interface LockOwner {
-  readonly pid: number;
-  readonly port: number;
-  readonly version: string;
-  readonly git: string;
-  readonly startedAt: string;
-}
+export type { LockOwner } from "../backup-schema.ts";
 
 export class LockHeld extends Error {
   override readonly name = "LockHeld";
@@ -33,7 +28,7 @@ export class LockHeld extends Error {
     readonly owner: LockOwner,
   ) {
     super(
-      `Board engine already running: pid ${owner.pid}, version ${owner.version} (${owner.git}), port ${owner.port} (lock ${path})`,
+      `Board engine already running: pid ${owner.pid}, version ${owner.version ?? "unknown"} (${owner.git ?? "unknown"}), port ${owner.port ?? "unknown"} (lock ${path})`,
     );
   }
 }
@@ -67,15 +62,21 @@ const START_SLACK_MS = 30_000;
 /** The lock's owner is the process running now: its pid is alive and, when both are known, started when it says. */
 function holds(owner: LockOwner): boolean {
   if (!alive(owner.pid)) return false;
-  const claimed = Date.parse(owner.startedAt);
+  const claimed = owner.startedAt ? Date.parse(owner.startedAt) : NaN;
   const actual = Number.isFinite(claimed) ? processStart(owner.pid) : null;
   return actual === null || Math.abs(actual - claimed) <= START_SLACK_MS;
 }
 
+const lockPidSchema = lockOwnerSchema.unwrap().pick({ pid: true });
+
 function readOwner(path: string): LockOwner | null {
   try {
-    const owner = JSON.parse(readFileSync(path, "utf8")) as LockOwner;
-    return Number.isInteger(owner.pid) ? owner : null;
+    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const parsed = lockOwnerSchema.safeParse(raw);
+    if (parsed.success) return parsed.data;
+    // Corrupt display metadata must never make a running owner look dead.
+    const pid = lockPidSchema.safeParse(raw);
+    return pid.success ? pid.data : null;
   } catch {
     return null;
   }

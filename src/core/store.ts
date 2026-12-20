@@ -3,6 +3,7 @@
 import type { Database } from "bun:sqlite";
 import { type CanonicalElement, type DiagramBlock, GC_HORIZON_MS } from "../protocol/index.ts";
 import { pinSnapshotFiles } from "./schema.ts";
+import { decodeSnapshotContent, decodeTxAuditRecord, decodeTxRecord } from "./store-schema.ts";
 
 export interface BoardRow {
   readonly id: string;
@@ -286,9 +287,9 @@ export class SqliteStore implements Store {
       const prior = this.db
         .query("SELECT receipt FROM noop_receipts WHERE board=? AND client=? AND tx_id=?")
         .get(board, client, txId) as { receipt: string } | null;
-      return prior ? JSON.parse(prior.receipt) : null;
+      return prior ? decodeTxRecord(JSON.parse(prior.receipt)) : null;
     }
-    return {
+    return decodeTxRecord({
       board: r.board,
       rev: r.rev,
       epoch: r.epoch,
@@ -298,7 +299,7 @@ export class SqliteStore implements Store {
       at: r.at,
       summary: JSON.parse(r.summary),
       ack: JSON.parse(r.ack),
-    };
+    });
   }
 
   lastHumanEdit(board: string) {
@@ -313,12 +314,14 @@ export class SqliteStore implements Store {
         "SELECT board, rev, epoch, client, tx_id, actor, at, summary FROM tx WHERE board=? AND rev>? ORDER BY rev LIMIT ?",
       )
       .all(board, after, limit) as Omit<TxSql, "ack">[];
-    return rows.map(({ tx_id, actor, summary, ...row }) => ({
-      ...row,
-      txId: tx_id,
-      actor: JSON.parse(actor),
-      summary: JSON.parse(summary),
-    }));
+    return rows.map(({ tx_id, actor, summary, ...row }) =>
+      decodeTxAuditRecord({
+        ...row,
+        txId: tx_id,
+        actor: JSON.parse(actor),
+        summary: JSON.parse(summary),
+      }),
+    );
   }
 
   recordTx(t: TxRecord, noop = false): void {
@@ -469,9 +472,8 @@ interface SnapshotSql {
   content: Uint8Array;
 }
 function snapshotRow(r: SnapshotSql): SnapshotRow {
-  const { elements, blocks } = JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(r.content)))) as {
-    elements: CanonicalElement[];
-    blocks: DiagramBlock[];
-  };
+  const { elements, blocks } = decodeSnapshotContent(
+    JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(r.content)))),
+  );
   return { name: r.name, rev: r.rev, createdAt: r.created_at, elements, blocks };
 }
