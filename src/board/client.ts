@@ -1,5 +1,22 @@
+import { z } from "zod";
+import { diagramBlockSchema } from "../protocol/blocks.ts";
+import { revision } from "../protocol/fields-schema.ts";
 import type { Patch } from "./operations.ts";
-import type { BoardElement, DiagramBlock } from "./store.ts";
+import {
+  blockStatusSchema,
+  boardElementSchema,
+  boardElementsSchema,
+  boardListSchema,
+  boardStatusSchema,
+  cameraSchema,
+  diagramBlocksSchema,
+  healthSchema,
+  imageSchema,
+  receiptSchema,
+  snapshotInfoSchema,
+  snapshotListSchema,
+} from "./response-schema.ts";
+import { plainObjectSchema } from "./schema.ts";
 
 /** The board did not answer (exit code 3). */
 export class UnreachableError extends Error {}
@@ -14,35 +31,18 @@ export class BoardHttpError extends Error {
   }
 }
 
-interface Image {
-  readonly format: "png" | "svg";
-  readonly data: string;
-  readonly renderer?: string;
-  readonly width?: number;
-  readonly height?: number;
-  readonly warnings?: string[];
-}
-
-interface SnapshotInfo {
-  readonly name: string;
-  readonly elementCount: number;
-  readonly createdAt: string;
-}
-
 type Body = Record<string, unknown>;
 type Position = { x: number; y: number };
-const record = (value: unknown): value is Body => value !== null && typeof value === "object" && !Array.isArray(value);
-const count = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const nonempty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 const invalid = (action: string, field: string) =>
   new Error(`Invalid v2 ${action} response: missing or invalid ${field}`);
-const unsupported = () => new Error("The running sidecar does not support the v2 board API. Upgrade the engine.");
+const text = z.string();
+const unsupported = () => new Error("The running sidecar does not support the v2 board API.");
 
-function array<T>(value: unknown, action: string, field: string): T[] {
-  if (!Array.isArray(value)) throw invalid(action, field);
-  return value as T[];
+function parseResponse<T>(schema: z.ZodType<T>, value: unknown, action: string, field: string): T {
+  const result = schema.safeParse(value);
+  if (!result.success) throw invalid(action, field);
+  return result.data;
 }
 
 async function request(url: string, body?: Body, signal?: AbortSignal): Promise<Body> {
@@ -60,18 +60,18 @@ async function request(url: string, body?: Body, signal?: AbortSignal): Promise<
     throw new UnreachableError(`Board at ${url} is unreachable (${e instanceof Error ? e.message : e})${uncertain}`);
   }
   const value: unknown = await res.json().catch(() => null);
-  const data = record(value) ? value : undefined;
+  const parsed = plainObjectSchema.safeParse(value);
   if (!res.ok) {
-    const message = data?.message ?? data?.error;
+    const data = parsed.data;
+    const message = text.safeParse(data?.message ?? data?.error).data;
     throw new BoardHttpError(
-      (typeof message === "string" ? message : `HTTP ${res.status} ${res.statusText}`) +
-        (res.status >= 500 ? uncertain : ""),
+      (message ?? `HTTP ${res.status} ${res.statusText}`) + (res.status >= 500 ? uncertain : ""),
       res.status,
-      typeof data?.code === "string" ? data.code : undefined,
+      text.safeParse(data?.code).data,
     );
   }
-  if (!data) throw new BoardHttpError(`Expected a JSON object from ${url}.${uncertain}`, res.status);
-  return data;
+  if (!parsed.success) throw new BoardHttpError(`Expected a JSON object from ${url}.${uncertain}`, res.status);
+  return parsed.data;
 }
 
 export async function engineHealth(origin: string, signal?: AbortSignal) {
@@ -79,28 +79,22 @@ export async function engineHealth(origin: string, signal?: AbortSignal) {
     if (e instanceof BoardHttpError && e.status === 404) throw unsupported();
     throw e;
   });
-  if (data.service !== "herdr-draw-sidecar")
+  const result = healthSchema.safeParse(data);
+  if (result.success) return result.data;
+  if (result.error.issues.some(({ path }) => path[0] === "service"))
     throw new Error(`A different service is using port ${new URL(origin).port}`);
-  if (
-    !count(data.agentApi) ||
-    data.agentApi < 1 ||
-    !record(data.protocol) ||
-    !count(data.protocol.min) ||
-    !count(data.protocol.max) ||
-    data.protocol.min > 2 ||
-    data.protocol.max < 2
-  )
-    throw unsupported();
-  return data;
+  throw unsupported();
 }
 
 export async function boardList(origin: string) {
   const data = await request(`${origin}/v2/boards`);
-  const boards = array<Body>(data.boards, "board list", "boards");
-  const archived = array<string>(data.archived, "board list", "archived");
-  if (!boards.every((board) => record(board) && nonempty(board.id)) || !archived.every(nonempty))
-    throw invalid("board list", "board IDs");
-  return { boards, archived };
+  const result = boardListSchema.safeParse(data);
+  if (result.success) return result.data;
+  const issues = result.error.issues;
+  const envelopeIssue = issues.find(({ path }) => path.length === 1);
+  if (envelopeIssue) throw invalid("board list", String(envelopeIssue.path[0]));
+  const field = issues[0]?.path.at(-1);
+  throw invalid("board list", field === "elements" || field === "viewers" ? "boards" : "board IDs");
 }
 
 export class BoardClient {
@@ -126,11 +120,11 @@ export class BoardClient {
     return this.checkedEngine;
   }
 
-  private async readStatus(): Promise<Body & { board: string; epoch: string; rev: number }> {
+  private async readStatus() {
     const data = await request(`${this.resource}/status`);
-    const { board, epoch, rev } = data;
-    if (board !== this.board || !nonempty(epoch) || !count(rev)) throw invalid("status", "board, epoch or rev");
-    return { ...data, board, epoch, rev };
+    const status = parseResponse(boardStatusSchema, data, "status", "board, epoch or rev");
+    if (status.board !== this.board) throw invalid("status", "board, epoch or rev");
+    return status;
   }
 
   async ensureBoard() {
@@ -180,25 +174,16 @@ export class BoardClient {
 
   private async write(action: string, body: Body = {}, guarded = false) {
     const { data, id } = await this.post(action, body, guarded);
-    if (
-      data.type !== "ack" ||
-      data.board !== this.board ||
-      data.id !== id ||
-      !nonempty(data.epoch) ||
-      !count(data.rev) ||
-      !Array.isArray(data.results) ||
-      !Array.isArray(data.elements) ||
-      !Array.isArray(data.blocks)
-    )
-      throw invalid(action, "transaction acknowledgement");
-    return data;
+    const receipt = parseResponse(receiptSchema, data, action, "transaction acknowledgement");
+    if (receipt.board !== this.board || receipt.id !== id) throw invalid(action, "transaction acknowledgement");
+    return receipt;
   }
 
   async patch(patch: Patch) {
     const data = await this.write("patch", { ...patch, shorthand: true });
     return {
-      created: array<BoardElement>(data.created, "patch", "created"),
-      updated: array<BoardElement>(data.updated, "patch", "updated"),
+      created: parseResponse(boardElementsSchema, data.created, "patch", "created"),
+      updated: parseResponse(boardElementsSchema, data.updated, "patch", "updated"),
     };
   }
 
@@ -207,23 +192,24 @@ export class BoardClient {
   async scene() {
     const data = await this.read("describe");
     return {
-      elements: array<BoardElement>(data.elements, "describe", "elements"),
-      blocks: array<DiagramBlock>(data.blocks, "describe", "blocks"),
+      elements: parseResponse(boardElementsSchema, data.elements, "describe", "elements"),
+      blocks: parseResponse(diagramBlocksSchema, data.blocks, "describe", "blocks"),
     };
   }
 
   async search(q?: URLSearchParams) {
-    return array<BoardElement>((await this.read("search", q)).elements, "search", "elements");
+    return parseResponse(boardElementsSchema, (await this.read("search", q)).elements, "search", "elements");
   }
 
   async get(id: string) {
-    const { element } = await this.read("get", new URLSearchParams({ id }));
-    if (!record(element) || element.id !== id) throw invalid("get", "element");
-    return element as BoardElement;
+    const data = await this.read("get", new URLSearchParams({ id }));
+    const element = parseResponse(boardElementSchema, data.element, "get", "element");
+    if (element.id !== id) throw invalid("get", "element");
+    return element;
   }
 
   async blocks() {
-    return array<DiagramBlock>((await this.read("blocks")).blocks, "blocks", "blocks");
+    return parseResponse(diagramBlocksSchema, (await this.read("blocks")).blocks, "blocks", "blocks");
   }
 
   async getBlock(target: string) {
@@ -233,9 +219,8 @@ export class BoardClient {
 
   async putBlock(target: string, source: string, options?: Partial<Position> & { expectedSource?: string }) {
     const { block, status } = await this.write("block", { action: "put", target, source, ...options });
-    if (status !== "created" && status !== "updated" && status !== "moved" && status !== "unchanged")
-      throw invalid("block", "status");
-    return { success: true, block: parseBlock(block, target), status };
+    const parsedStatus = parseResponse(blockStatusSchema, status, "block", "status");
+    return { success: true, block: parseBlock(block, target), status: parsedStatus };
   }
 
   async moveBlock(target: string, position: Position) {
@@ -244,14 +229,14 @@ export class BoardClient {
   }
 
   async removeBlock(target: string, action: "detach" | "remove") {
-    const { detached } = await this.write("block", { action, target });
-    if (detached !== (action === "detach")) throw invalid("block", "detached");
+    const data = await this.write("block", { action, target });
+    const detached = parseResponse(z.literal(action === "detach"), data.detached, "block", "detached");
     return { success: true, id: target, detached };
   }
 
   async batch(elements: unknown[]) {
     const { created } = await this.write("append", { elements, shorthand: true });
-    return array<BoardElement>(created, "append", "created");
+    return parseResponse(boardElementsSchema, created, "append", "created");
   }
 
   append = (elements: unknown[], blocks?: unknown) => this.write("append", { elements, blocks });
@@ -259,37 +244,33 @@ export class BoardClient {
 
   async clear() {
     const { cleared } = await this.write("clear", {}, true);
-    if (!count(cleared)) throw invalid("clear", "cleared");
-    return cleared;
+    return parseResponse(revision, cleared, "clear", "cleared");
   }
 
   async snapshots() {
-    return array<SnapshotInfo>((await this.read("snapshots")).snapshots, "snapshots", "snapshots");
+    return parseResponse(snapshotListSchema, (await this.read("snapshots")).snapshots, "snapshots", "snapshots");
   }
 
   async snapshot(name: string, action: "snapshot" | "restore-snapshot") {
     const { snapshot } = await this.write(action, { name }, action === "restore-snapshot");
-    if (!record(snapshot) || !nonempty(snapshot.name) || !count(snapshot.elementCount) || !nonempty(snapshot.createdAt))
-      throw invalid(action, "snapshot metadata");
-    return { name: snapshot.name, elementCount: snapshot.elementCount, createdAt: snapshot.createdAt };
+    return parseResponse(snapshotInfoSchema, snapshot, action, "snapshot metadata");
   }
 
   async image(options: Body) {
     const { data } = await this.post("screenshot", options);
-    if (data.success !== true || data.format !== options.format || !nonempty(data.data))
-      throw invalid("screenshot", "image");
-    return data as unknown as Image;
+    const image = parseResponse(imageSchema, data, "screenshot", "image");
+    if (image.format !== options.format) throw invalid("screenshot", "image");
+    return image;
   }
 
   async camera(options: Body) {
     const { data } = await this.post("camera", options);
-    if (data.success !== true || !count(data.subscribers) || !record(data.shot)) throw invalid("camera", "shot");
-    return data;
+    return parseResponse(cameraSchema, data, "camera", "shot");
   }
 }
 
-function parseBlock(block: unknown, id: string) {
-  if (!record(block) || block.id !== id || typeof block.source !== "string" || !Array.isArray(block.members))
-    throw invalid("block", "block");
-  return block as unknown as DiagramBlock;
+function parseBlock(value: unknown, id: string) {
+  const block = parseResponse(diagramBlockSchema, value, "block", "block");
+  if (block.id !== id) throw invalid("block", "block");
+  return block;
 }

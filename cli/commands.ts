@@ -1,3 +1,12 @@
+import {
+  boardListSchema,
+  receiptSchema,
+  cameraSchema,
+  imageSchema,
+  boardStatusSchema,
+  boardElementsSchema,
+} from "../src/board/response-schema.ts";
+import { boardOrigin, tailnet } from "../src/sidecar/tailnet.ts";
 import { homedir } from "node:os";
 import { encode } from "@toon-format/toon";
 import { version } from "../package.json";
@@ -159,7 +168,9 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         const result = Bun.spawnSync([launcher, host + "/b/" + board], { stdout: "ignore", stderr: "ignore" });
         if (!result.success) throw Error("Could not launch a browser. Use board link" + scope);
       }
-      print({ board, url: host + "/b/" + board });
+      const localShare = cmd === "link" && !o.target && !settings.target;
+      const origin = localShare ? boardOrigin(runtimeConfig().port, runtimeConfig().publicOrigin, tailnet()) : host;
+      print({ board, url: origin + "/b/" + board });
       return 0;
     }
     if (cmd === "export") query.set("portable", "1");
@@ -204,7 +215,16 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       });
       return 1;
     }
-    const data = (await res.json()) as Data;
+    const raw: unknown = await res.json().catch(() => null);
+    const invalid = () =>
+      new Error(
+        "Invalid engine response for " +
+          cmd +
+          (method === "GET" ? "." : ". Outcome unknown. Inspect the board before retrying."),
+      );
+    const response = z.looseObject({}).safeParse(raw);
+    if (!response.success) throw invalid();
+    const data = response.data;
     if (!res.ok) {
       if (res.status === 404) hint = "board list --target " + host;
       if (res.status === 409) hint = "board describe" + scope;
@@ -218,7 +238,9 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       return 1;
     }
     if (!board) {
-      const rows = data.boards as Data[];
+      const list = boardListSchema.safeParse(data);
+      if (!list.success) throw invalid();
+      const rows = list.data.boards;
       print({
         ...(cmd === "home"
           ? {
@@ -239,13 +261,42 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       });
       return 0;
     }
+    if (body?.id !== undefined) {
+      const ack = receiptSchema.safeParse(data);
+      if (!ack.success || ack.data.board !== board || ack.data.id !== body.id || !!ack.data.dryRun !== !!body.dryRun)
+        throw invalid();
+    }
+    if (cmd === "log") {
+      if (!z.object({ board: z.literal(board), entries: z.array(z.looseObject({})) }).safeParse(data).success)
+        throw invalid();
+    } else if (method === "GET" || cmd === "reply") {
+      if (!boardStatusSchema.safeParse(data).success || data.board !== board) throw invalid();
+    }
+    if (cmd === "reply" && (data.thread !== pos[0] || !z.uuid().safeParse(data.message).success)) throw invalid();
+    if (cmd === "camera" && !cameraSchema.safeParse(data).success) throw invalid();
+    if (cmd === "create" && (data.id !== board || !boardStatusSchema.safeParse({ ...data, board: data.id }).success))
+      throw invalid();
+    if ((cmd === "archive" || cmd === "unarchive") && (data.id !== board || data.archived !== (cmd === "archive")))
+      throw invalid();
+    if (
+      cmd === "describe" &&
+      !boardStatusSchema
+        .extend({
+          elements: boardElementsSchema,
+          comments: z.array(threadSchema),
+          blocks: z.array(z.looseObject({ id: z.string(), members: z.array(z.string()) })),
+        })
+        .safeParse(data).success
+    )
+      throw invalid();
+    if (cmd === "screenshot" && (!imageSchema.safeParse(data).success || data.format !== body?.format)) throw invalid();
     if (cmd === "screenshot" && o.out) {
       const bytes = data.format === "svg" ? String(data.data) : Buffer.from(String(data.data), "base64");
       await Bun.write(o.out, bytes);
       print({ file: o.out, width: data.width, height: data.height });
       return 0;
     }
-    if (data.type === "ack" && !data.dryRun) {
+    if (body?.id !== undefined && !data.dryRun) {
       print({
         board,
         rev: data.rev,
@@ -265,8 +316,14 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         ...(o.epoch ? ["--epoch", o.epoch] : []),
         ...(o.since ? ["--since", o.since] : []),
       ].join(" ") + scope;
-    if (cmd === "comments" && !o.json && !o.full) {
-      const threads = z.array(threadSchema).parse(data.comments);
+    if (cmd === "comments") {
+      const parsed = z.array(threadSchema).safeParse(data.comments);
+      if (!parsed.success) throw invalid();
+      if (o.json || o.full) {
+        print(data);
+        return 0;
+      }
+      const threads = parsed.data;
       print({
         board,
         rev: data.rev,
@@ -288,7 +345,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       print(graphSummary(data as Parameters<typeof graphSummary>[0], rerun));
       return 0;
     }
-    print(o.full || !commands[cmd]!.flags.includes("full") ? data : preview(data, rerun));
+    print(o.json || o.full || !commands[cmd]!.flags.includes("full") ? data : preview(data, rerun));
     return 0;
   } catch (e) {
     const usage = e instanceof Usage || e instanceof z.ZodError;

@@ -43,7 +43,7 @@ Tailscale is optional: without it the engine serves only `localhost`.
 
 ```sh
 git clone https://github.com/abhirup-dev/excalidraw-engine.git && cd excalidraw-engine
-git switch abhirup/base-platform      # the integration branch during the base-platform work
+git switch abhirup/integrate-simplification
 bun install                           # also installs mobile/ (postinstall)
 bun run check                         # tsc + all tests (the viewer and e2e tests build their own bundle)
 (cd mobile && bun run build)          # the web viewer the engine serves at /b/<board>
@@ -54,8 +54,16 @@ excalidraw daemon install             # ~/.config/systemd/user/agent-boards.serv
 excalidraw daemon start               # systemctl --user enable --now agent-boards
 excalidraw doctor                     # service, one engine, versions, port owner
 board create --board my-board
-excalidraw link my-board              # http://<machine>.<tailnet>.ts.net:3077/b/my-board
+board link --board my-board              # http://<machine>.<tailnet>.ts.net:3077/b/my-board
 ```
+
+Use `board open --board my-board` to launch the local browser. For remote work, pass
+`--target http://<machine>:3077` to any board command. Read discussions with `board comments --board my-board`
+and use `board reply THREAD TEXT --board my-board --if-epoch E` with the returned epoch.
+Set `AGENT_BOARDS_ACTOR` to choose the displayed author.
+
+For packaged installs, `scripts/install-release.sh install --integrate vX.Y.Z` also links the CLI under
+`~/.local/bin` and the shared skill for detected agent directories. Existing unrelated paths are preserved.
 
 Then open `http://<machine>:3077/` in a browser on any tailnet device for the board list. `bun run ci` runs what CI
 runs (frozen install, biome lint, check).
@@ -115,10 +123,9 @@ access control. It binds 127.0.0.1 and the machine's Tailscale IPv4 (never `0.0.
 | One board, live | `http://<machine>:3077/b/<board>` |
 | On the same machine | `http://localhost:3077/b/<board>` |
 
-`excalidraw link <board>` prints the address for other machines. Browsers (`Accept: text/html`) get the viewer at
-`/b/<board>`; API clients keep the REST routes under `/b/<board>/...`. REST writes answer after they are committed to the
-store (an error means nothing was committed); they are recorded as client `X-Client-Id` (default `rest`, the CLI
-sends `cli`) with an agent actor named by `X-Actor-Name`. The viewer bundle must be built
+`board link --board ID` uses the configured public origin or the machine’s Tailscale address when available.
+The browser opens `/b/<board>`. API clients use `/v2/boards/<board>`. If a write loses its response,
+inspect the board before retrying. Reuse the transaction ID for an identical retry. The viewer bundle must be built
 (`cd mobile && bun run build`) in the checkout the service runs.
 
 ## Backup and restore

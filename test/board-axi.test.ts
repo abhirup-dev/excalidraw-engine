@@ -153,9 +153,18 @@ test("default describe is a bounded graph with connections, labels and comment c
   };
   const graph = {
     board: "test",
+    epoch: "fixture",
     rev: 42,
     elements: Array.from({ length: 120 }, (_, i) => ({ ...element, id: "call-" + i })),
-    comments: [{ id: "discussion", ids: ["a"], messages: [{ text: "Check the API" }] }],
+    comments: [
+      {
+        id: "discussion",
+        ids: ["a"],
+        resolved: false,
+        created: 1,
+        messages: [{ id: "m", created: 1, links: [], text: "Check the API" }],
+      },
+    ],
     blocks: [],
   };
   const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(graph) });
@@ -318,4 +327,36 @@ test("the live skill leads a fresh CLI session from compact graph to one scoped 
   const detail = await run(["get", "first", "--full", ...scope]);
   expect(detail.code).toBe(0);
   expect(detail.text).toContain("versionNonce");
+});
+
+test("invalid reads and mismatched receipts never look like successful commands", async () => {
+  const api = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      Response.json({
+        type: "ack",
+        board: "test",
+        epoch: "e",
+        rev: 2,
+        id: "other",
+        results: [],
+        elements: [],
+        blocks: [],
+      }),
+  });
+  try {
+    for (const args of [
+      ["list"],
+      ["describe", "--board", "test"],
+      ["delete", "x", "--tx-id", "expected", "--board", "test"],
+    ]) {
+      const result = await run([...args, "--json"], "", "board", api.url.origin);
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.text).code).toBe("runtime");
+      if (args[0] === "delete") expect(result.text).toContain("Outcome unknown");
+    }
+  } finally {
+    api.stop(true);
+  }
 });
