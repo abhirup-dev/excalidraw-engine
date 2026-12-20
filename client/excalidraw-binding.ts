@@ -259,8 +259,7 @@ export class ExcalidrawBinding {
   private shadow = new Map<string, CanonicalElement>();
   /** The editor's elements as of the last capture or apply. */
   private baseline = new Map<string, EditorElement>();
-  /** Remote states for elements that were mid-gesture when they arrived. */
-  // Held gesture ids remember whether release must undo a rejected local create.
+  /** Held gesture ids. True means the local create was rejected, so discard its remaining drag. */
   private readonly held = new Map<string, boolean>();
   private readonly fileInfo = new Map<string, FileInfo>();
   private readonly downloaded = new Map<string, string>();
@@ -364,7 +363,7 @@ export class ExcalidrawBinding {
     const active = activeIds(this.editor.getAppState());
     const ops: Op[] = [];
     for (const id of new Set([...this.baseline.keys(), ...current.keys()])) {
-      if (active.has(id)) continue;
+      if (active.has(id) || this.held.get(id) === true) continue;
       const before = this.baseline.get(id);
       const after = current.get(id);
       if (before === after) continue;
@@ -447,7 +446,12 @@ export class ExcalidrawBinding {
 
   /** Brings `ids` back to the engine's state (with remaining pending edits laid over it); local-only ones go. */
   private revert(ids: readonly string[]): void {
-    if (ids.length) this.apply(ids, false, new Set(ids));
+    if (!ids.length) return;
+    // Mark orphaned elements before apply captures coalesced edits. A move cannot
+    // create its target, but another pending create still owns the local element.
+    const pending = overlays(this.session?.pending ?? []);
+    for (const id of ids) if (!this.shadow.has(id) && !pending.get(id)?.created) this.held.set(id, true);
+    this.apply(ids);
   }
 
   private uploadsFor(ops: readonly Op[]): Promise<void>[] {
@@ -489,9 +493,9 @@ export class ExcalidrawBinding {
   /**
    * Brings the editor to the engine's state for `ids` (plus held elements no longer mid-gesture and everything the
    * pending transactions touch), with pending edits laid over it, outside undo. `full` (a snapshot): editor elements
-   * the engine does not have and no pending edit explains are deleted; so are such elements among `reverted`.
+   * the engine does not have and no pending edit explains are deleted; so are rejected local creates.
    */
-  private apply(ids: readonly string[], full = false, reverted: ReadonlySet<string> = new Set()): void {
+  private apply(ids: readonly string[], full = false): void {
     this.capture();
     const active = activeIds(this.editor.getAppState());
     const pending = overlays(this.session?.pending ?? []);
@@ -511,9 +515,9 @@ export class ExcalidrawBinding {
       !(e.groupIds as unknown[] | undefined)?.length;
     let changed = false;
     for (const id of touched) {
-      const undoLocal = reverted.has(id) || this.held.get(id) === true;
+      const undoLocal = this.held.get(id) === true;
       if (active.has(id)) {
-        if (this.shadow.has(id) || undoLocal) this.held.set(id, undoLocal);
+        if (!undoLocal) this.held.set(id, false);
         continue;
       }
       this.held.delete(id);
@@ -521,7 +525,9 @@ export class ExcalidrawBinding {
       if (cur && !this.types.has(cur.type)) continue;
       const server = this.shadow.get(id);
       if (server && !this.types.has(server.type)) continue;
-      const value = this.merge(server, pending.get(id), cur, full || undoLocal);
+      const overlay = pending.get(id);
+      const orphan = undoLocal && !server && !overlay?.created;
+      const value = this.merge(server, orphan ? undefined : overlay, cur, full || orphan);
       if (!value || (cur && sameContent(cur, value))) continue;
       if (!standalone(value) || (cur && !standalone(cur))) repair = true;
       isolated.push(value);

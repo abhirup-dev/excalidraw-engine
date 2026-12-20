@@ -687,7 +687,36 @@ test("a rejected local create disappears when its active gesture ends", () => {
   session.ack("t1");
   binding.handlers.onOversize?.("t1");
   expect(editor.get("bad")?.isDeleted).toBe(false);
+  editor.edit("bad", { x: 90 });
   editor.setState({});
   expect(editor.get("bad")?.isDeleted).toBe(true);
   expect(session.sent).toHaveLength(1);
+});
+
+test("a queued move cannot keep a rejected create visible", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([rect("other")]), { epochChanged: false });
+  editor.draw(rect("bad", 30));
+  editor.edit("bad", { x: 90 });
+  session.ack("t1");
+  binding.handlers.onOversize?.("t1");
+  expect(editor.get("bad")?.isDeleted).toBe(true);
+  binding.handlers.onDelta?.(delta(2, [rect("other", 50)]));
+  expect(editor.get("bad")?.isDeleted).toBe(true);
+  expect(editor.get("other")?.x).toBe(50);
+  expect(session.sent).toHaveLength(2);
+});
+
+test("a rejected move does not cancel a drag on a still-pending create", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });
+  editor.draw(rect("kept", 30));
+  editor.edit("kept", { x: 90 });
+  editor.setState({ selectedElementsAreBeingDragged: true, selectedElementIds: { kept: true } });
+  session.ack("t2");
+  binding.handlers.onNack?.(nack("t2"));
+  editor.edit("kept", { x: 120 });
+  editor.setState({});
+  expect(editor.get("kept")).toMatchObject({ x: 120, isDeleted: false });
+  expect(session.sent).toHaveLength(3);
 });
