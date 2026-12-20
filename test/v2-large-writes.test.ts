@@ -641,3 +641,30 @@ test("an oversized tombstone delta is split for shorthand, while raw tx stays at
   expect(Math.max(...live.frameBytes)).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
   live.ws.close();
 }, 20_000);
+
+test("a socket cannot replay an oversized HTTP receipt as one frame", async () => {
+  const board = await create();
+  const elements = range(400).map((i) => ({ ...rect(`r${i}`, i), customData: { note: "x".repeat(12000) } }));
+  const body = { id: "shared-id", elements };
+  const first = await post(board, "append", body);
+  expect(first.http).toBe(200);
+  const client = await session(CLIENT);
+  try {
+    client.send({ type: "sub", board });
+    await until(() => {
+      const part = client.ofType("snapshot").at(-1);
+      return part && part.part === part.parts;
+    }, "full snapshot");
+    client.send({ type: "tx", board, id: body.id, ops: [{ op: "delete", ids: ["r0"] }] });
+    const result = await until(() => client.inbox.find((m) => m.type === "ack" || m.type === "nack"), "replay reply");
+    expect(result.type).toBe("nack");
+    expect(result).toMatchObject({ id: body.id, code: "too_large", retryable: false });
+    expect(Math.max(...client.frameBytes)).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+    expect(await described(board)).toEqual(ids(elements));
+    const again = await post(board, "append", body);
+    expect(again).toMatchObject({ rev: first.rev, duplicate: true });
+    expect(ids(again.elements)).toEqual(ids(elements));
+  } finally {
+    client.ws.close();
+  }
+});

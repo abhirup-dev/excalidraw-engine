@@ -114,7 +114,22 @@ class Session implements V2Sub {
   }
 
   message(m: ServerMessage): void {
-    this.send(JSON.stringify(m));
+    const wire = JSON.stringify(m);
+    // An HTTP shorthand receipt can cover several deltas and bypass new-write checks on replay.
+    if (m.type === "ack" && m.duplicate && Buffer.byteLength(wire) > MAX_MESSAGE_BYTES) {
+      this.send(
+        JSON.stringify({
+          type: "nack",
+          board: m.board,
+          id: m.id,
+          code: "too_large",
+          retryable: false,
+          message: "Already committed. Replay the original request over HTTP to retrieve the full receipt.",
+        } satisfies ServerMessage),
+      );
+      return;
+    }
+    this.send(wire);
     if (!this.closed && m.type === "ack") this.acked.set(m.board, Math.max(m.rev, this.acked.get(m.board) ?? 0));
   }
 
