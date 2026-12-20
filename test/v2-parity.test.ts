@@ -406,6 +406,7 @@ test("a patch stages image attachments without leaking bytes into receipts or v2
   });
   const sameIdRef = blobs.file(board, "g");
   expect(sameIdRef?.hash).not.toBe(replacementRef?.hash);
+  expect(live.store.get("pic")).toMatchObject({ customData: { agentFile: { dataURL: sameId.dataURL } } });
   expect(JSON.parse(wire.at(-1) ?? "{}")).toMatchObject({ type: "delta", rev: 4, files: { g: { size: 9 } } });
   expect(await patch("move-again", { update: [{ id: "pic", x: 20 }] })).toMatchObject({ http: 200, rev: 5 });
   expect(blobs.file(board, "g")).toEqual(sameIdRef);

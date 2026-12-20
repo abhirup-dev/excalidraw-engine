@@ -507,7 +507,7 @@ class Live {
    * Publishes one committed transaction, in revision order: the canonical map, a v1 patch for mods and viewers, a
    * v2 delta for every v2 subscriber except `origin` (which gets the ack), the export mirror.
    */
-  private committed(ack: Ack, origin?: V2Sub): void {
+  private committed(ack: Ack, origin?: V2Sub, hasFiles = false): void {
     if (ack.noop) return;
     this.rev = ack.rev;
     const duration = performance.now() - this.started;
@@ -532,13 +532,19 @@ class Live {
     const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
     // v1 has no file-delta channel. Send fresh inline bytes for every live
     // reference without changing its element clock or the canonical v2 delta.
-    if (this.viewers.size && this.blobs) {
+    if ((hasFiles || this.viewers.size) && this.blobs) {
       const changed = new Set(this.blobs.files(this.id, ack.rev - 1).map((f) => f.fileId));
       if (changed.size) {
         const included = new Set(live.map((e) => e.id));
-        for (const e of this.prepared.values())
-          if (e.type === "image" && typeof e.fileId === "string" && changed.has(e.fileId) && !included.has(e.id))
-            live.push(e);
+        const refresh: string[] = [];
+        for (const e of this.prepared.values()) {
+          if (e.type !== "image" || typeof e.fileId !== "string" || !changed.has(e.fileId) || included.has(e.id))
+            continue;
+          live.push(e);
+          refresh.push(e.id);
+        }
+        // Unchanged references have no element delta to refresh their inline bytes.
+        if (refresh.length) this.project(refresh);
       }
     }
     const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
@@ -695,10 +701,7 @@ class Live {
         });
         return { ref, ack };
       });
-      this.afterCommit(() => this.committed(ack));
-      this.afterCommit(() =>
-        this.project([...this.prepared.values()].filter((e) => e.type === "image" && e.fileId === id).map((e) => e.id)),
-      );
+      this.afterCommit(() => this.committed(ack, undefined, true));
       return ref;
     });
   }
@@ -783,7 +786,7 @@ class Live {
     if (!out.ok) return nack(out.code, out.message, out.rev);
     if (!preview && !out.duplicate && !out.noop) {
       // Published first: committed() updates the canonical map the raw model is projected from.
-      this.afterCommit(() => this.committed(out, sub));
+      this.afterCommit(() => this.committed(out, sub, images.length > 0));
       this.afterCommit(() => this.adopt(out, m.ops));
       if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
