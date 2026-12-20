@@ -37,6 +37,7 @@ export function connectBoard(
   let painted: Promise<void> | undefined;
   const binding = new ExcalidrawBinding({
     displayUnknown: true,
+    diagramBatchMs: 16,
     ...createUnknownElementAdapter(api as unknown as EditorApi, (elements) =>
       restoreElements(elements as unknown as Parameters<typeof restoreElements>[0], null, {
         repairBindings: true,

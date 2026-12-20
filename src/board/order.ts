@@ -1,10 +1,11 @@
 import { syncInvalidIndices } from "@excalidraw/element";
-import { byIndex, fractionalIndex } from "../protocol/order.ts";
+import { byIndex, fractionalIndex, strictlyOrdered } from "../protocol/order.ts";
 import { orderKey } from "./upstream/core/expand-elements.js";
 /** Native layer keys determine the order of indexed elements. Unindexed elements keep their array slots. */
 export function layerOrder<T extends { id: string; index?: unknown }>(
   elements: readonly T[],
 ): (T & { index: string })[] {
+  if (strictlyOrdered(elements)) return elements.slice();
   const slots = elements.map((element) => ({ element, index: fractionalIndex(element.index) }));
   const indexed = slots.filter((slot): slot is typeof slot & { index: string } => slot.index !== null);
   indexed.sort(byIndex);

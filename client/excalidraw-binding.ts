@@ -1,4 +1,4 @@
-import { fractionalIndex, byIndex } from "../src/protocol/order.ts";
+import { fractionalIndex, byIndex, strictlyOrdered } from "../src/protocol/order.ts";
 // excalidraw-binding (docs/PLATFORM-PROPOSAL.md section 3.1, B2-07): binds an Excalidraw editor, through its public
 // imperative API only, to a client session. Local editor changes become ops (one transaction per capture); an
 // element being drawn, dragged, resized or text-edited is deferred until the gesture ends, and remote changes to it
@@ -84,6 +84,8 @@ export interface BindingOptions {
    */
   readonly coalesceMs?: number;
   readonly timers?: BindingTimers;
+  /** Batch diagram redraws for up to this many ms. Omitted for synchronous editors. */
+  readonly diagramBatchMs?: number;
   onError?(error: unknown): void;
 }
 
@@ -165,6 +167,7 @@ function editorElement(el: CanonicalElement): EditorElement {
  * from array order, so the array must already be in board order.
  */
 export function orderedForRestore(elements: readonly EditorElement[]): EditorElement[] {
+  if (strictlyOrdered(elements)) return elements.slice();
   const indexed = (el: EditorElement) => !el.isDeleted && fractionalIndex(el.index) !== null;
   const sorted = elements.filter(indexed).sort(byIndex);
   let cursor = 0;
@@ -275,6 +278,7 @@ export class ExcalidrawBinding {
   private readonly unacked = new Map<string, string[]>();
   /** The pending coalesced capture, if any. */
   private timer: unknown = null;
+  private diagramPaint: { ids: string[]; timer: unknown } | undefined;
 
   constructor(private readonly opts: BindingOptions) {
     this.editor = opts.editor;
@@ -288,7 +292,7 @@ export class ExcalidrawBinding {
   > = {
     onBeforeEpochChange: () => this.beforeEpochChange(),
     onSnapshot: (state: BoardState) => this.snapshot(state),
-    onDelta: (delta: Delta) => this.remote(delta.elements, delta.files),
+    onDelta: (delta: Delta) => this.remote(delta.elements, delta.files, !!delta.tx && delta.blocks.length > 0),
     onAck: (ack: Ack) => {
       const ids = this.unacked.get(ack.id) ?? [];
       this.unacked.delete(ack.id);
@@ -316,6 +320,7 @@ export class ExcalidrawBinding {
   }
 
   stop(): void {
+    this.cancelDiagramPaint();
     this.capture(); // flushes a coalesced capture
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -325,15 +330,12 @@ export class ExcalidrawBinding {
   // The real editor mutates elements in place during a drag. Keep an independent
   // baseline, copying only elements whose version changed since the last capture.
   private read(): Map<string, EditorElement> {
-    return new Map(
-      this.editor.getSceneElementsIncludingDeleted().map((e) => {
-        const old = this.baseline.get(e.id);
-        return [
-          e.id,
-          old && old.version === e.version && old.versionNonce === e.versionNonce ? old : structuredClone(e),
-        ];
-      }),
-    );
+    const current = new Map<string, EditorElement>();
+    for (const e of this.editor.getSceneElementsIncludingDeleted()) {
+      const old = this.baseline.get(e.id);
+      current.set(e.id, old && old.version === e.version && old.versionNonce === e.versionNonce ? old : structuredClone(e));
+    }
+    return current;
   }
 
   private changed(): void {
@@ -360,7 +362,7 @@ export class ExcalidrawBinding {
   }
 
   /** Turns editor changes since the baseline into one transaction (elements mid-gesture wait). */
-  private capture(epochChanging = false): void {
+  private capture(epochChanging = false): Map<string, EditorElement> | undefined {
     if (this.timer !== null) {
       (this.opts.timers ?? realTimers).clear(this.timer);
       this.timer = null;
@@ -387,7 +389,9 @@ export class ExcalidrawBinding {
     if (ops.length) {
       if (epochChanging) this.transact(ops);
       else this.send(ops);
+      return; // A synchronous callback may have changed the editor.
     }
+    return current;
   }
 
   private diff(id: string, before: EditorElement | undefined, after: EditorElement | undefined): Op[] {
@@ -507,11 +511,25 @@ export class ExcalidrawBinding {
     this.fileInfo = new Map();
   }
 
-  private remote(elements: readonly CanonicalElement[], files: Readonly<Record<string, FileInfo>>): void {
+  private cancelDiagramPaint() {
+    if (!this.diagramPaint) return;
+    (this.opts.timers ?? realTimers).clear(this.diagramPaint.timer);
+    this.diagramPaint = undefined;
+  }
+
+  private remote(elements: readonly CanonicalElement[], files: Readonly<Record<string, FileInfo>>, diagram = false): void {
     for (const e of elements) this.shadow.set(e.id, e);
     this.noteFiles(files);
-    if (!elements.length && !this.held.size && !this.session?.pending.length) this.fetchFiles();
-    else this.apply(elements.map((e) => e.id));
+    const ids = elements.map(e => e.id);
+    // A diagram can change many bound elements. Absorb a following edit into
+    // the same paint while always advancing the canonical shadow immediately.
+    if (diagram && ids.length && !this.diagramPaint && this.opts.diagramBatchMs) {
+      const timer = (this.opts.timers ?? realTimers).set(() => {
+        try { this.apply([]); } catch (error) { this.opts.onError?.(error); }
+      }, this.opts.diagramBatchMs);
+      this.diagramPaint = { ids, timer };
+    } else if (!ids.length && !this.held.size && !this.session?.pending.length) this.fetchFiles();
+    else this.apply(ids);
   }
 
   private noteFiles(files: Readonly<Record<string, FileInfo>>): void {
@@ -524,10 +542,13 @@ export class ExcalidrawBinding {
    * the engine does not have and no pending edit explains are deleted; so are rejected local creates.
    */
   private apply(ids: readonly string[], full = false): void {
-    this.capture();
+    if (this.diagramPaint) {
+      if (!full) ids = [...this.diagramPaint.ids, ...ids];
+      this.cancelDiagramPaint();
+    }
+    const current = this.capture() ?? this.read();
     const active = activeIds(this.editor.getAppState());
     const pending = overlays(this.session?.pending ?? []);
-    const current = this.read();
     if (this.opts.displayUnknown) {
       for (const id of active) {
         const element = this.shadow.get(id) ?? current.get(id);

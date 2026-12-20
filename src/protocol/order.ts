@@ -12,3 +12,16 @@ export const byIndex = (a: { index?: unknown }, b: { index?: unknown }) => {
   const y = typeof b.index === "string" ? b.index : "";
   return x < y ? -1 : x > y ? 1 : 0;
 };
+
+/** SQLite already returns indexed rows in layer order. Only repair gaps, duplicates or inversions. */
+export function strictlyOrdered<T extends { index?: unknown }>(
+  items: readonly T[],
+): items is readonly (T & { index: string })[] {
+  let previous = "";
+  for (const item of items) {
+    const key = fractionalIndex(item.index);
+    if (key === null || key <= previous) return false;
+    previous = key;
+  }
+  return true;
+}

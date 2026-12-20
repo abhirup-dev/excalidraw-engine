@@ -568,7 +568,9 @@ test("direct web boards use the v2 session and binding exclusively", async () =>
   expect(shared).toContain("new Session(");
   for (const adapter of [direct, mac]) expect(adapter).toContain("browserSession(");
   expect(direct).toContain("new ExcalidrawBinding(");
-  expect(viewer + direct + mac + shared).not.toMatch(/startSync|client\/sync\.js|confirmationDelayed|awaitingConfirmation|echoGuard/);
+  expect(viewer + direct + mac + shared).not.toMatch(
+    /startSync|client\/sync\.js|confirmationDelayed|awaitingConfirmation|echoGuard/,
+  );
 });
 
 test("file-only deltas replace cached images and discard superseded downloads", async () => {
@@ -718,4 +720,51 @@ test("a rejected move does not cancel a drag on a still-pending create", () => {
   editor.setState({});
   expect(editor.get("kept")).toMatchObject({ x: 120, isDeleted: false });
   expect(session.sent).toHaveLength(3);
+});
+
+test("a diagram and following edit paint together, with no stale paint after replacement or stop", () => {
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  const pending = new Set<() => void>();
+  const binding = new ExcalidrawBinding({
+    editor,
+    diagramBatchMs: 16,
+    timers: {
+      set(fn) {
+        pending.add(fn);
+        return fn;
+      },
+      clear(handle) {
+        pending.delete(handle as () => void);
+      },
+    },
+  });
+  binding.attach(session);
+  const diagram = { ...delta(2, [rect("chart")]), blocks: [{ id: "old", block: null }] };
+  binding.handlers.onDelta?.(diagram);
+  expect(editor.updates).toHaveLength(0);
+  binding.handlers.onDelta?.(delta(3, [rect("box")]));
+  expect(editor.updates).toHaveLength(1);
+  expect(editor.elements.map((e) => e.id).sort()).toEqual(["box", "chart"]);
+  expect(pending.size).toBe(0);
+  binding.handlers.onDelta?.({ ...diagram, elements: [rect("extra")] });
+  for (const paint of pending) paint();
+  expect(editor.get("extra")).toBeDefined();
+  binding.handlers.onDelta?.(diagram);
+  binding.handlers.onSnapshot?.(snapshot([rect("fresh")]), { epochChanged: true });
+  expect(pending.size).toBe(0);
+  binding.handlers.onDelta?.(diagram);
+  binding.stop();
+  expect(pending.size).toBe(0);
+  expect(session.sent).toEqual([]);
+});
+
+test("restore ordering keeps unindexed slots and tombstones fixed", () => {
+  const elements = [
+    { ...rect("front"), index: "a2" },
+    { ...rect("removed"), index: "a3", isDeleted: true },
+    { ...rect("missing"), index: null },
+    { ...rect("back"), index: "a1" },
+  ];
+  expect(orderedForRestore(elements).map((e) => e.id)).toEqual(["back", "removed", "missing", "front"]);
 });

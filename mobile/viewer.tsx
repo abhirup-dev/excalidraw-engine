@@ -189,13 +189,19 @@ function launch(raw: string) {
     window.toggleAgentComments(reviewScope, id);
   }
   const recoveries = () => globals.agentBoardSync?.recoveries() ?? Promise.resolve([]);
+  // Keep high-frequency revision and acknowledgement updates inside the badge.
+  const statusRef = React.createRef<(status: SessionStatus) => void>();
+  function Status() {
+    const [status, report] = React.useState<SessionStatus>();
+    React.useImperativeHandle(statusRef, () => report, []);
+    return <SyncStatus status={status} recoveries={recoveries} />;
+  }
   function Board() {
-    const [status,report]=React.useState<SessionStatus>();
     const theme = useBoardTheme();
     const [ready, setReady] = React.useState(false);
     return (
       <React.Fragment>
-        <Header url={url} sync={<SyncStatus status={status} recoveries={recoveries} />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
+        <Header url={url} sync={<Status />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
           {ready ? (
             <Contents board={board} api={api} register={registerContents} fit={fit} />
           ) : (
@@ -207,7 +213,7 @@ function launch(raw: string) {
           <Excalidraw
             onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
-              connect(editor,report);
+              connect(editor, (s) => statusRef.current?.(s));
               setReady(true);
             }}
             theme={theme}

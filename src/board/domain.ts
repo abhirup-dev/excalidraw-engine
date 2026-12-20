@@ -64,57 +64,54 @@ function translate(el: BoardElement, x: number, y: number): BoardElement {
 /**
  * Edits diagram block `id` of `board`. `put` generates the block from Mermaid `source` (at `x`, `y` when given;
  * `expectedSource` refuses a put over source that changed since it was read), `move` translates it, `detach` drops
- * the block and keeps its elements, `remove` deletes both. The model changes only inside `apply` (a v1 write, which
- * keeps the returned undo step); a draft takes the default.
+ * the block and keeps its elements, `remove` deletes both. The engine commits this draft atomically.
  */
 export async function editBlock(
   board: Board,
   { action, id }: { action: BlockAction; id: string },
   o: Body,
-  apply: (job: () => Promise<unknown>) => Promise<unknown> = (job) => job(),
 ): Promise<BlockEdit> {
   const position = blockPosition(o);
   const put = action === "put";
   if (o.expectedSource !== undefined && (!put || typeof o.expectedSource !== "string"))
     throw new BoardError("Expected source text is only supported for block put");
   const edit: BlockEdit = {};
-  await apply(async () => {
-    const before = put ? board.blocks.get(id) : board.block(id);
-    if (o.expectedSource !== undefined && before?.source !== o.expectedSource)
-      throw new BoardError(`Diagram block "${id}" source changed. Read it before retrying.`, 409);
-    const detach = action === "detach";
-    if (detach || action === "remove") {
-      edit.detached = detach;
-      return board.changeBlock(id, before, undefined, detach ? undefined : []);
+  const before = put ? board.blocks.get(id) : board.block(id);
+  if (o.expectedSource !== undefined && before?.source !== o.expectedSource)
+    throw new BoardError(`Diagram block "${id}" source changed. Read it before retrying.`, 409);
+  const detach = action === "detach";
+  if (detach || action === "remove") {
+    edit.detached = detach;
+    board.changeBlock(id, before, undefined, detach ? undefined : []);
+    return edit;
+  }
+  const sameSource = put && before?.source === o.source;
+  if (before && (action === "move" || sameSource)) {
+    if (sameSource && (!position || (position.x === before.x && position.y === before.y))) {
+      edit.status = "unchanged";
+      edit.block = before;
+      return edit;
     }
-    const sameSource = put && before?.source === o.source;
-    if (before && (action === "move" || sameSource)) {
-      if (sameSource && (!position || (position.x === before.x && position.y === before.y))) {
-        edit.status = "unchanged";
-        edit.block = before;
-        return;
-      }
-      if (!position) throw new BoardError("Move needs a block position");
-      const moved = board
-        .blockElements(before)
-        .map((el) => translate(el, position.x - before.x, position.y - before.y));
-      const next = { ...before, ...position };
-      if (put) edit.status = "moved";
-      edit.block = next;
-      return board.changeBlock(id, before, next, moved);
-    }
-    if (typeof o.source !== "string") throw new BoardError("Expected Mermaid source text");
-    edit.status = before ? "updated" : "created";
-    const elements = await compileMermaidBlock(o.source, id);
-    const { x, y } = position ?? before ?? defaultPosition(board.list());
-    edit.block = { id, source: o.source, x, y, members: elements.map((el) => el.id) };
-    return board.changeBlock(
-      id,
-      before,
-      edit.block,
-      elements.map((el) => translate(el, x, y)),
-    );
-  });
+    if (!position) throw new BoardError("Move needs a block position");
+    const moved = board.blockElements(before).map((el) => translate(el, position.x - before.x, position.y - before.y));
+    const next = { ...before, ...position };
+    if (put) edit.status = "moved";
+    edit.block = next;
+    board.changeBlock(id, before, next, moved);
+    return edit;
+  }
+  if (typeof o.source !== "string") throw new BoardError("Expected Mermaid source text");
+  edit.status = before ? "updated" : "created";
+  const elements = await compileMermaidBlock(o.source, id);
+  const { x, y } = position ?? before ?? defaultPosition(board.list());
+  edit.block = { id, source: o.source, x, y, members: elements.map((el) => el.id) };
+  board.changeBlock(
+    id,
+    before,
+    edit.block,
+    elements.map((el) => translate(el, x, y)),
+  );
+
   return edit;
 }
 

@@ -40,11 +40,6 @@ export interface SavedState {
   readonly snapshots: ReadonlyMap<string, Snapshot>;
 }
 
-export interface BoardChange {
-  undo(): void;
-  redo(): void;
-}
-
 export { isBlockId };
 
 export function readBlocks(value: unknown): DiagramBlock[] {
@@ -327,26 +322,6 @@ function reconnectArrow(
   return arrow;
 }
 
-interface HistorySlot {
-  readonly before?: string;
-  readonly elements: readonly BoardElement[];
-}
-
-/** Record only replaced elements and their insertion anchors, avoiding a copy of a large board per undo step. */
-function historySlots(ordered: ReadonlyMap<string, BoardElement>, touched: ReadonlySet<string>): HistorySlot[] {
-  const slots: HistorySlot[] = [];
-  let elements: BoardElement[] = [];
-  for (const [id, el] of ordered) {
-    if (touched.has(id)) elements.push(el);
-    else if (elements.length) {
-      slots.push({ before: id, elements });
-      elements = [];
-    }
-  }
-  if (elements.length) slots.push({ elements });
-  return slots;
-}
-
 /** Type, bounding box (x_min..y_max on the element's x/y) and exact-match string filters. */
 export function searchElements(elements: readonly BoardElement[], query: URLSearchParams): BoardElement[] {
   const bound = (k: string, d: number) => (query.has(k) ? Number(query.get(k)) : d);
@@ -534,47 +509,13 @@ export class Board {
     before: DiagramBlock | undefined,
     after: DiagramBlock | undefined,
     generated?: readonly BoardElement[],
-  ): BoardChange {
+  ): void {
     if (this.blocks.get(id) !== before) throw new BoardError(`Diagram block "${id}" changed. Retry the command.`, 409);
 
-    const nextElements = generated
-      ? new Map(layerOrder([...this.withBlockElements(before, generated).values()]).map((el) => [el.id, el]))
-      : new Map(this.elements);
-    const touched = new Set(
-      [...new Set([...this.elements.keys(), ...nextElements.keys()])].filter(
-        (key) => this.elements.get(key) !== nextElements.get(key),
-      ),
-    );
-    const previous = historySlots(this.elements, touched);
-    const next = historySlots(nextElements, touched);
-    const setBlock = (block: DiagramBlock | undefined) => {
-      if (block) this.blocks.set(id, block);
-      else this.blocks.delete(id);
-    };
-    this.setElements(nextElements.values());
-    setBlock(after);
+    if (generated) this.setElements(layerOrder([...this.withBlockElements(before, generated).values()]));
+    if (after) this.blocks.set(id, after);
+    else this.blocks.delete(id);
     this.onChange();
-
-    const restore = (wanted: readonly HistorySlot[], block: DiagramBlock | undefined) => {
-      // Restore only this step's changes. Preserve elements edited elsewhere since the step was recorded.
-      const merged = new Map([...this.elements].filter(([key]) => !touched.has(key)));
-      const insertions = new Map<string | undefined, BoardElement[]>();
-      for (const slot of wanted) {
-        const anchor = slot.before && merged.has(slot.before) ? slot.before : undefined;
-        const additions = insertions.get(anchor) ?? [];
-        additions.push(...slot.elements);
-        insertions.set(anchor, additions);
-      }
-      const ordered = [...merged].flatMap(([key, el]) => [...(insertions.get(key) ?? []), el]);
-      ordered.push(...(insertions.get(undefined) ?? []));
-      this.setElements(layerOrder(ordered));
-      setBlock(block);
-      this.onChange();
-    };
-    return {
-      undo: () => restore(previous, before),
-      redo: () => restore(next, after),
-    };
   }
 
   private withBlockElements(before: DiagramBlock | undefined, elements: readonly BoardElement[]) {
