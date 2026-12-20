@@ -1,6 +1,7 @@
 # Agent Boards: base platform proposal
 
-Date: 2026-12-19. Author: design sub-agent. Status: proposal for owner review.
+> Historical record. [AGENTS.md](../AGENTS.md) and current Beads issues supersede this document. Build for V2 only. Disregard the rollout sequence, compatibility requirements and agent instructions below.
+
 
 Scope: a ground-up design for the base platform (engine, protocol, storage, auth, daemon, agent API), the contract every client implements, the repo layout, and a phased roadmap sized for tracker issues. Sections 1–6 cover the base. Section 7 is the clients and surfaces roadmap. Section 8 lists risks and open decisions.
 

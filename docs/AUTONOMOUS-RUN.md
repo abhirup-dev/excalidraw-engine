@@ -1,6 +1,7 @@
 # Autonomous base-platform run (omarchy)
 
-Runbook for the agent that builds the Agent Boards base platform on omarchy without the owner. Read it fully before the first claim. The plan is `docs/PLATFORM-PROPOSAL.md` (design) and the Beads issues labelled `auto-run` (work). Where this file and the proposal disagree, this file wins: it carries the owner's later directions.
+> Historical record. [AGENTS.md](../AGENTS.md) and current Beads issues supersede this document. Build for V2 only. Disregard the rollout sequence, compatibility requirements and agent instructions below.
+
 
 ## Mission
 

@@ -1,6 +1,15 @@
 # Agent Instructions
 
-> **Autonomous base-platform run:** if you are the omarchy run agent, read `docs/AUTONOMOUS-RUN.md` first. It overrides older guidance here and in `docs/PLATFORM-PROPOSAL.md`.
+## Greenfield V2 engine
+
+Build only for V2. Breaking old clients is intentional. The engine and shared web layer come first. Herdr, ExcalidrawZ and Android can adapt independently. Never gate engine changes on their rollout.
+
+- One engine owns the board CLI, HTTP API and WebSocket protocol. Use `/v2/boards` and `/v2`. Keep ordinary browser links at `http://<host>:3077/b/<id>`. Use the shared session, binding and outbox for clients.
+- Delete superseded code and tests that exercise only retired behavior. Do not add compatibility wrappers, parallel protocols, migration hints, redirects, automatic conversion on open or fallback switches. Fix failures in current V2 behavior and retain regression tests for them.
+- SQLite owns board state. Preserve user files, unsent edits, backups and database integrity. Breaking the protocol never authorizes deleting user data.
+- Favor Bun primitives, maintained libraries and upstream Excalidraw APIs. Keep client adapters thin. Ask the orchestrator about unclear boundaries before adding a workaround. Pass these rules to every delegate.
+
+The active work is V2-only routing and registry cleanup (`eng-2xt.18.1`), followed by command-local shorthand drafts (`eng-2xt.18.8`). Check Beads and the checked-out code for completion and deployment status. Older proposals, runbooks and logs are historical. Use [HTTP](docs/HTTP-v2.md) and [wire protocol](docs/PROTOCOL-v2.md) for the current contracts.
 
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 

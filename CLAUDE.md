@@ -1,6 +1,6 @@
 # Project Instructions for AI Agents
 
-> **Autonomous base-platform run:** if you are the omarchy run agent, read `docs/AUTONOMOUS-RUN.md` first. It overrides older guidance here and in `docs/PLATFORM-PROPOSAL.md`.
+Read [AGENTS.md](AGENTS.md) first and apply its greenfield V2 rules to all delegated work. Old clients may break. Remove obsolete behavior and tests. Never add migration glue or make an engine change wait for a client release. See Beads for current status.
 
 This file provides instructions and context for AI coding agents working on this project.
 
