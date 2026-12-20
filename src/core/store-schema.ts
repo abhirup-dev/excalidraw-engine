@@ -1,4 +1,6 @@
 // Validation for JSON blobs that cross persisted-data boundaries. Trusted SQLite row hot paths stay in store.ts.
+import { actorSchema, blockChanges, resultsSchema } from "../protocol/v2.ts";
+import { revision } from "../protocol/fields-schema.ts";
 import { z } from "zod";
 import { diagramBlockSchema as persistedBlock } from "../protocol/blocks.ts";
 import { canonicalElementSchema as persistedElement } from "../protocol/elements.ts";
@@ -8,33 +10,30 @@ export const snapshotContentSchema = z.object({
   blocks: z.array(persistedBlock),
 });
 
-const actorSchema = z.looseObject({ kind: z.string().optional() });
-const objectSchema = z.record(z.string(), z.unknown());
-
-// Discussion receipts and board transactions have different payloads.
-const ackSchema = z
-  .object({
-    elements: z.array(persistedElement).optional(),
-    blocks: z.array(z.object({ id: z.string(), block: persistedBlock.nullable() })).optional(),
-  })
-  .passthrough();
-
+const ackSchema = z.object({
+  rev: revision,
+  results: resultsSchema,
+  elements: z.array(persistedElement).readonly(),
+  blocks: blockChanges.readonly().optional(),
+});
 export const txRecordSchema = z.object({
   board: z.string(),
-  rev: z.number().int().nonnegative(),
+  rev: revision,
   epoch: z.string(),
   client: z.string(),
   txId: z.string(),
   actor: actorSchema,
   at: z.number().finite(),
-  summary: objectSchema,
+  summary: z.record(z.string(), z.unknown()),
   ack: ackSchema,
 });
 
 export const txAuditRecordSchema = txRecordSchema.omit({ ack: true });
 
 export function decodeTxRecord(value: unknown) {
-  return txRecordSchema.parse(value);
+  const record = txRecordSchema.parse(value);
+  if (record.rev !== record.ack.rev) throw Error("Receipt revision mismatch");
+  return record;
 }
 
 export function decodeTxAuditRecord(value: unknown) {

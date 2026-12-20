@@ -806,15 +806,18 @@ class Live extends BoardView {
       if (!out.ok) {
         this.metrics.rejected++;
         this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
-        const error = out.code === "too_large"
-          ? `${out.message}. The step was kept and blocks earlier steps on this stack. It may never fit. You can make smaller edits manually.`
-          : out.message;
+        const error =
+          out.code === "too_large"
+            ? `${out.message}. The step was kept and blocks earlier steps on this stack. It may never fit. You can make smaller edits manually.`
+            : out.message;
         return { ...historyFrame(this.id, client, undo), error };
       }
       undo.done(client, from, inverse);
       this.publish(out);
       if (conflict.length)
-        this.log(`${this.id} ${from} for ${client} deleted elements another client had changed: ${conflict.join(", ")}`);
+        this.log(
+          `${this.id} ${from} for ${client} deleted elements another client had changed: ${conflict.join(", ")}`,
+        );
     } else undo.done(client, from, null);
     if (undo.empty) this.history = undefined;
     return historyFrame(this.id, client, this.history?.undo, conflict);
@@ -869,14 +872,14 @@ class Live extends BoardView {
       const retry = this.canon.findTx(this.id, who.client, input.id);
       if (retry) {
         if (!preview) this.metrics.duplicate++;
-        const ack = retry.ack as Partial<Ack>;
+        const ack = retry.ack;
         return {
           reply: {
             type: "ack" as const,
             rev: retry.rev,
-            elements: ack.elements ?? [],
+            elements: ack.elements,
             blocks: ack.blocks ?? [],
-            results: ack.results ?? [],
+            results: ack.results,
             duplicate: true,
           },
         } as const;

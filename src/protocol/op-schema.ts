@@ -1,7 +1,7 @@
 // Wire shape checks for operations. Domain validation for elements and blocks stays with their protocol helpers.
 import { z } from "zod";
-import { blockProblems, isBlockId } from "./blocks.ts";
-import { elementProblems, SERVER_FIELDS } from "./elements.ts";
+import { diagramBlockSchema, isBlockId } from "./blocks.ts";
+import { canonicalElementSchema, SERVER_FIELDS } from "./elements.ts";
 
 export const clockSchema = z.object({
   version: z.number().int().nonnegative(),
@@ -56,26 +56,26 @@ const setSchema = z
   });
 
 export const opSchema = z.discriminatedUnion("op", [
-  z.looseObject({ op: z.literal("create"), element: z.unknown() }).superRefine((op, ctx) => {
-    const problems = elementProblems(op.element);
-    if (problems.length) ctx.addIssue({ code: "custom", message: problems.join("; ") });
-  }),
+  z.looseObject({ op: z.literal("create"), element: canonicalElementSchema }),
   setSchema,
   z.looseObject({ op: z.literal("delete"), ids: idsSchema }),
   z.looseObject({ op: z.literal("restore"), ids: idsSchema }),
-  z.looseObject({ op: z.literal("block.put"), block: z.unknown() }).superRefine((op, ctx) => {
-    const problems = blockProblems(op.block);
-    if (problems.length) ctx.addIssue({ code: "custom", message: problems.join("; ") });
-  }),
+  z.looseObject({ op: z.literal("block.put"), block: diagramBlockSchema }),
   z.looseObject({ op: z.literal("block.delete"), id: z.string().refine(isBlockId, { error: "id is not a block id" }) }),
   z.looseObject({ op: z.literal("snapshot.save"), name: z.string().min(1).max(200) }),
 ]);
 
-/** First Zod issue used by the legacy diagnostic adapter. */
+/** Describe the first issue using operation field names. */
 export function opSchemaProblem(value: unknown): string | null {
   const result = opSchema.safeParse(value);
   if (result.success) return null;
   const issue = result.error.issues[0];
+  if (issue?.path[0] === "element" || issue?.path[0] === "block")
+    return result.error.issues
+      .map(({ path, message }) =>
+        path.length > 1 ? String(path[1]) + ": " + message.replace(/^Invalid/, "invalid") : "not an object",
+      )
+      .join("; ");
   if (issue?.code === "custom" && "message" in issue) return issue.message;
   const field = issue?.path[0];
   const variant = value && typeof value === "object" ? (value as { op?: unknown }).op : undefined;

@@ -1,6 +1,7 @@
 // Sync protocol v2 (docs/PROTOCOL-v2.md, docs/PLATFORM-PROPOSAL.md section 2.3): message types, limits, error codes
 // and validators for both directions. The engine validates client messages in socket-schema.ts; clients validate
 // what the engine sends (`serverMessageProblems`).
+import { threadSchema } from "./comments.ts";
 import { z } from "zod";
 import { revision, epoch, wireId } from "./fields-schema.ts";
 import { diagramBlockSchema, type DiagramBlock, isBlockId } from "./blocks.ts";
@@ -255,11 +256,17 @@ export const presence = {
 };
 
 const files = z.record(z.string(), z.object({ hash: z.string().max(64), mime: z.string().max(100), size: revision }));
-const blocks = z.array(z.object({ id: z.string().refine(isBlockId), block: diagramBlockSchema.nullable() }));
+export const blockChanges = z.array(
+  z.object({ id: z.string().refine(isBlockId), block: diagramBlockSchema.nullable() }),
+);
 const elements = z.array(canonicalElementSchema);
-const comments = z.array(z.unknown());
-const actor = z.object({ kind: z.string(), name: z.string().optional(), tailscale: z.string().optional() });
-const tx = z.object({ id: wireId, client: z.string(), actor }).nullable();
+const comments = z.array(z.union([threadSchema, z.strictObject({ id: z.string().min(1), deleted: z.literal(true) })]));
+export const actorSchema = z.object({
+  kind: z.string(),
+  name: z.string().exactOptional(),
+  tailscale: z.string().exactOptional(),
+});
+const tx = z.object({ id: wireId, client: z.string(), actor: actorSchema }).nullable();
 const snapshot = z
   .object({
     type: z.literal("snapshot"),
@@ -282,13 +289,22 @@ const delta = z
     from: revision,
     tx,
     elements,
-    blocks,
+    blocks: blockChanges,
     files,
     comments,
   })
   .refine((m) => m.from <= m.rev, { path: ["from"], error: "expected from <= rev" })
   .refine((m) => m.tx === null || m.from === m.rev - 1, { path: ["from"], error: "a live delta has from = rev - 1" });
 
+export const resultsSchema = z
+  .array(
+    z.object({
+      id: z.string(),
+      status: z.enum(OP_STATUSES),
+      overwrote: z.array(z.string()).readonly().exactOptional(),
+    }),
+  )
+  .readonly();
 const serverMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("welcome"),
@@ -314,8 +330,8 @@ const serverMessageSchema = z.discriminatedUnion("type", [
     id: wireId,
     rev: revision,
     elements,
-    blocks,
-    results: z.array(z.object({ id: z.string(), status: z.enum(OP_STATUSES) })),
+    blocks: blockChanges,
+    results: resultsSchema,
     duplicate: z.boolean().optional(),
   }),
   z.object({

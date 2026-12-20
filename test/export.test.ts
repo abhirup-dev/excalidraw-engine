@@ -112,6 +112,20 @@ test("blocks rows are exported under herdrDraw.blocks", () => {
   });
 });
 
+test("export rejects stored blocks with members owned by another block", () => {
+  const { store, blobs, db } = fresh();
+  importScene(store, blobs, "base", fixture, { now });
+  db.query("INSERT INTO blocks (board,id,source,x,y,members,changed_rev) VALUES (?,?,?,?,?,?,1)").run(
+    "base",
+    "flow",
+    "flowchart LR",
+    1,
+    2,
+    JSON.stringify(["other:m1"]),
+  );
+  expect(() => exportBoard(store, blobs, "base")).toThrow(/member/i);
+});
+
 test("exporting an unknown board throws NoSuchBoard", () => {
   const { store, blobs } = fresh();
   expect(() => exportBoard(store, blobs, "nope")).toThrow(NoSuchBoard);

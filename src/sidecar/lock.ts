@@ -67,16 +67,11 @@ function holds(owner: LockOwner): boolean {
   return actual === null || Math.abs(actual - claimed) <= START_SLACK_MS;
 }
 
-const lockPidSchema = lockOwnerSchema.unwrap().pick({ pid: true });
-
 function readOwner(path: string): LockOwner | null {
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
     const parsed = lockOwnerSchema.safeParse(raw);
-    if (parsed.success) return parsed.data;
-    // Corrupt display metadata must never make a running owner look dead.
-    const pid = lockPidSchema.safeParse(raw);
-    return pid.success ? pid.data : null;
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }

@@ -18,8 +18,9 @@ export interface Patch {
   delete?: string[];
 }
 function fields(v: unknown): Fields {
-  if (!plainObjectSchema.safeParse(v).success) throw new BoardError("Expected an object");
-  return v as Fields;
+  const result = plainObjectSchema.safeParse(v);
+  if (!result.success) throw new BoardError("Expected an object");
+  return result.data;
 }
 export function applyPatch(
   draft: Board,
@@ -40,10 +41,10 @@ export function applyPatch(
       const issue = parsed.error.issues[0];
       throw new BoardError(issue?.path[0] === "set" ? issue.message : 'Every update entry needs an "id"');
     }
-    const { id, set, ...rest } = entryFields;
-    const current = draft.get(id as string);
+    const { id, set, ...rest } = parsed.data;
+    const current = draft.get(id);
     const prepared = prepareUpdate(set === undefined ? rest : fields(set), current.type, current);
-    return draft.update(id as string, updateFields ? updateFields(prepared, current) : prepared);
+    return draft.update(id, updateFields ? updateFields(prepared, current) : prepared);
   });
   for (const id of deletes ?? []) {
     if (!patchDeleteIdSchema.safeParse(id).success) throw new BoardError("Expected a nonempty identifier");
@@ -53,9 +54,10 @@ export function applyPatch(
 }
 
 export function portableElements(elements: unknown, files: unknown) {
-  if (!unknownArraySchema.safeParse(elements).success) throw new BoardError("Expected elements");
+  const array = unknownArraySchema.safeParse(elements);
+  if (!array.success) throw new BoardError("Expected elements");
   try {
-    const attached = attachFiles((elements as unknown[]).map(fields), files, true);
+    const attached = attachFiles(array.data.map(fields), files, true);
     for (const el of attached) {
       if (el.type !== "image") continue;
       const file = attachment(el);

@@ -62,13 +62,14 @@ export const restoreJournalSchema = z
   .readonly();
 
 /** Optional metadata keeps older or minimal lock records such as `{ pid }` active. */
+// PID and start time establish ownership. Ignore malformed optional fields individually.
 export const lockOwnerSchema = z
   .object({
     pid: z.int().positive(),
-    port: z.int().nonnegative().optional(),
-    version: z.string().optional(),
-    git: z.string().optional(),
-    startedAt: z.string().optional(),
+    port: z.int().nonnegative().optional().catch(undefined),
+    version: z.string().optional().catch(undefined),
+    git: z.string().optional().catch(undefined),
+    startedAt: z.string().optional().catch(undefined),
   })
   .readonly();
 

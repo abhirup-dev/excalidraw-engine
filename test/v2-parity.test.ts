@@ -647,3 +647,11 @@ test("HTTP commands reject malformed envelopes before edits and preserve element
   expect(await post(board, "tx", { ops, ifRev: 1 })).toMatchObject({ http: 200, rev: 2 });
   expect((await get(board, "get?id=e")).http).toBe(404);
 });
+
+test("audit, export and search validate parameters before reading data", async () => {
+  const board = await create();
+  for (const query of ["log?after=bad&after=1", "log?limit=1001", "search?x_min=NaN", "export?portable=no"]) {
+    expect((await get(board, query)).http, query).toBe(400);
+  }
+  expect((await get(board, "log?after=0&after=bad")).http).toBe(200);
+});

@@ -6,7 +6,7 @@ Build only for V2. Breaking old clients is intentional. The engine and shared we
 
 - One engine owns the board CLI, HTTP API and WebSocket protocol. Use `/v2/boards` and `/v2`. Keep ordinary browser links at `http://<host>:3077/b/<id>`. Use the shared session, binding and outbox for clients.
 - Delete superseded code and tests that exercise only retired behavior. Do not add compatibility wrappers, parallel protocols, migration hints, redirects, automatic conversion on open or fallback switches. Fix failures in current V2 behavior and retain regression tests for them.
-- Use standard Zod for engine request schemas. Infer types from schemas, keep byte limits before parsing and domain checks in the engine, and preserve upstream element extensions. Keep server validation out of the browser bundle.
+- Use standard Zod for engine request schemas. Infer types from schemas, keep byte limits before parsing and domain checks in the engine, and preserve upstream element extensions. Share schemas the viewer needs to validate engine responses. Keep server-only schemas out of the browser bundle.
 - SQLite owns board state. Preserve user files, unsent edits, backups and database integrity. Breaking the protocol never authorizes deleting user data.
 - Favor Bun primitives, maintained libraries and upstream Excalidraw APIs. Keep client adapters thin. Ask the orchestrator about unclear boundaries before adding a workaround. Pass these rules to every delegate.
 

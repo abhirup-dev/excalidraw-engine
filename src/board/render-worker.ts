@@ -49,7 +49,7 @@ self.onmessage = async ({ data }: MessageEvent<unknown>) => {
   const { id, kind, args } = renderJobSchema.parse(data);
   try {
     const handler = jobs[kind];
-    if (!handler) throw new Error(`Unknown render job: ${kind}`);
+    if (!Object.hasOwn(jobs, kind) || !handler) throw new Error(`Unknown render job: ${kind}`);
     reply({ type: "done", id, value: await handler(...(args as never[])) });
   } catch (error) {
     reply({ type: "failed", id, error: serializeError(error) });

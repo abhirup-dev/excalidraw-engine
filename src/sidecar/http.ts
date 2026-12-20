@@ -198,7 +198,7 @@ export function sidecarFetch(
     if (audit?.[1] && req.method === "GET") {
       const board = audit[1],
         q = new URL(req.url).searchParams;
-      const parsed = auditQuery.safeParse(Object.fromEntries(q));
+      const parsed = auditQuery.safeParse({ after: q.get("after") ?? undefined, limit: q.get("limit") ?? undefined });
       if (!isLocalBoardId(board) || !parsed.success)
         return reject("Expected a valid board, after >= 0 and limit 1..1000", 400);
       const { after, limit } = parsed.data;

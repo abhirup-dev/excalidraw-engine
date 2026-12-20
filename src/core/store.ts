@@ -35,17 +35,7 @@ export interface StoredElement {
   readonly fieldClocks: FieldClocks;
 }
 
-export interface TxRecord {
-  readonly board: string;
-  readonly rev: number;
-  readonly epoch: string;
-  readonly client: string;
-  readonly txId: string;
-  readonly actor: unknown;
-  readonly at: number;
-  readonly summary: unknown;
-  readonly ack: unknown;
-}
+export type TxRecord = Readonly<ReturnType<typeof decodeTxRecord>>;
 
 export interface SnapshotRow {
   readonly name: string;

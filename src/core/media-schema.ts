@@ -29,7 +29,7 @@ export const imageAttachmentSchema = z
 export const uploadJsonSchema = z.looseObject(
   {
     dataURL: z.string({ error: "Expected {dataURL}" }),
-    fileId: z.string().optional(),
+    fileId: z.string({ error: "Not a valid fileId" }).optional(),
   },
   { error: "Expected {dataURL}" },
 );

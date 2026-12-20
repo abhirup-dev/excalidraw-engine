@@ -191,6 +191,7 @@ describe("server messages", () => {
   const invalid: [string, unknown, RegExp][] = [
     ["welcome with an unknown role", { ...validServer[0], role: "admin" }, /role/],
     ["error with an unknown code", { type: "error", code: "oops", message: "" }, /code/],
+    ["bad discussion", { ...snapshot, comments: [{ id: "bad" }] }, /comments/],
     ["snapshot part beyond parts", { ...snapshot, part: 3 }, /part/],
     [
       "snapshot part over 500 elements",

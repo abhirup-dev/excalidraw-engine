@@ -21,10 +21,14 @@ describe("persisted store schemas", () => {
       actor: { kind: "human", name: "Ada" },
       at: 10,
       summary: { ops: { create: 1 }, changed: 1 },
-      ack: { elements: [element], blocks: [{ id: "flow", block }] },
+      ack: { rev: 1, results: [], elements: [element], blocks: [{ id: "flow", block }] },
     };
     expect(decodeTxRecord(receipt)).toEqual(receipt);
-    expect(decodeTxRecord({ ...receipt, ack: {} }).ack).toEqual({});
+    expect(() => decodeTxRecord({ ...receipt, ack: {} })).toThrow();
+    expect(() => decodeTxRecord({ ...receipt, ack: { ...receipt.ack, rev: 2 } })).toThrow(/revision/);
+    expect(() =>
+      decodeTxRecord({ ...receipt, ack: { ...receipt.ack, results: [{ id: "a", status: "wrong" }] } }),
+    ).toThrow();
   });
 
   test("rejects malformed snapshot members and receipt payloads", () => {
@@ -40,7 +44,7 @@ describe("persisted store schemas", () => {
         actor: { kind: "human" },
         at: 10,
         summary: {},
-        ack: { elements: [{ id: "broken" }] },
+        ack: { rev: 1, results: [], elements: [{ id: "broken" }] },
       }),
     ).toThrow();
   });
@@ -65,7 +69,7 @@ describe("persisted store schemas", () => {
       actor: { kind: "human" },
       at: 2,
       summary: {},
-      ack: {},
+      ack: { rev: 1, results: [], elements: [] },
     });
     expect(store.findTx("b", "cli", "tx")?.txId).toBe("tx");
     db.query("UPDATE tx SET ack=? WHERE board='b' AND rev=1").run(JSON.stringify({ elements: [{ id: "bad" }] }));
@@ -81,7 +85,7 @@ describe("persisted store schemas", () => {
         actor: { kind: "human" },
         at: 3,
         summary: {},
-        ack: {},
+        ack: { rev: 0, results: [], elements: [] },
       },
       true,
     );

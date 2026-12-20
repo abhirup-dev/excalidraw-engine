@@ -31,8 +31,6 @@ export const savedElementSchema = z.looseObject({
   height: finiteNumber.nullish(),
 });
 
-export { diagramBlockSchema } from "../protocol/blocks.ts";
-
 export const savedSnapshotSchema = z.object({
   name: nonEmptyString,
   createdAt: z.string(),

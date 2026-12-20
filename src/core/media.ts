@@ -14,6 +14,7 @@ export interface Attachment {
   created: number;
 }
 export function attachment(element: Media): Attachment | undefined {
+  if (element.type !== "image" || !element.customData?.agentFile) return;
   if (!imageAttachmentSchema.safeParse(element).success) return;
   return element.customData?.agentFile as Attachment;
 }

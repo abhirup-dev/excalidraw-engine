@@ -82,8 +82,7 @@ export class Comments {
         ids.add(t.id);
         const messages = new Set<string>();
         for (const m of t.messages) {
-          if (!m.id || messages.has(m.id) || (m.edited !== undefined && !Number.isFinite(m.edited)))
-            throw Error("Invalid comment message");
+          if (messages.has(m.id)) throw Error("Invalid comment message");
           messages.add(m.id);
         }
       }

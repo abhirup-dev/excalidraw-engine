@@ -3,12 +3,11 @@
 // bound arrows rerouted when a shape moves, text/originalText kept in sync), minus the HTTP and the globals.
 // Pure: no IO, so it is unit-tested. `onChange` fires after every mutation.
 
-import { type DiagramBlock, isBlockId } from "../protocol/index.ts";
+import { type DiagramBlock, diagramBlockSchema, isBlockId } from "../protocol/index.ts";
 import { layerOrder } from "./order.ts";
 import { labelFit, MAX_FIT_WIDTH } from "./overflow.ts";
 import {
   createBoardElementSchema,
-  diagramBlockSchema,
   plainObjectSchema,
   savedElementSchema,
   savedSnapshotSchema,
@@ -50,9 +49,10 @@ export { isBlockId };
 
 export function readBlocks(value: unknown): DiagramBlock[] {
   if (value === undefined) return [];
-  if (!unknownArraySchema.safeParse(value).success) throw new BoardError("Expected a diagram block array");
+  const array = unknownArraySchema.safeParse(value);
+  if (!array.success) throw new BoardError("Expected a diagram block array");
   const ids = new Set<string>();
-  return (value as unknown[]).map((entry: unknown) => {
+  return array.data.map((entry) => {
     const parsed = diagramBlockSchema.safeParse(entry);
     if (!parsed.success) {
       const issue = parsed.error.issues[0];
@@ -62,10 +62,10 @@ export function readBlocks(value: unknown): DiagramBlock[] {
         throw new BoardError(`Invalid or duplicate member of diagram block "${rawId}"`);
       throw new BoardError("Invalid or duplicate diagram block");
     }
-    const { id, source, x, y, members: own } = parsed.data;
+    const { id } = parsed.data;
     if (ids.has(id)) throw new BoardError("Invalid or duplicate diagram block");
     ids.add(id);
-    return { id, source, x, y, members: [...own] };
+    return parsed.data;
   });
 }
 
@@ -136,7 +136,8 @@ function check(body: Record<string, unknown>, creating: boolean): void {
 
 /** Validate the entire saved scene before exposing a writable board. Preserve its raw element fields. */
 function readSavedElements(value: unknown): BoardElement[] {
-  if (!unknownArraySchema.safeParse(value).success) throw new BoardError("Expected saved elements");
+  const array = unknownArraySchema.safeParse(value);
+  if (!array.success) throw new BoardError("Expected saved elements");
   const seen = new Set<string>();
   return (value as unknown[]).map((element: unknown) => {
     const parsed = savedElementSchema.safeParse(element);

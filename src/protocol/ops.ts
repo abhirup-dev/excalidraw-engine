@@ -36,15 +36,7 @@ export type Op =
   | { readonly op: "snapshot.save"; readonly name: string };
 
 export type OpName = Op["op"];
-export const OP_NAMES: readonly OpName[] = [
-  "create",
-  "set",
-  "delete",
-  "restore",
-  "block.put",
-  "block.delete",
-  "snapshot.save",
-];
+export const OP_NAMES: readonly OpName[] = opSchema.options.map((s) => s.shape.op.value);
 
 /**
  * Per-op outcome. `ok`: applied as sent. `rebased`: applied with a server-assigned clock. `noop`: nothing to do.

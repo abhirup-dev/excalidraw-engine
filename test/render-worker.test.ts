@@ -21,6 +21,12 @@ afterAll(() => {
   for (const pool of pools) pool.close();
 });
 
+test("worker accepts only registered job names", async () => {
+  const pool = testPool();
+  await expect(pool.run("toString")).rejects.toThrow("Unknown render job");
+  expect(await pool.run("__sleep", 0, "alive")).toBe("alive");
+});
+
 /** Settles with the error (or the value) and how long it took. */
 async function timed<T>(promise: Promise<T>): Promise<{ ms: number; value?: T; error?: unknown }> {
   const start = performance.now();

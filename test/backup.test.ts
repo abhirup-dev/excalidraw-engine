@@ -523,7 +523,7 @@ test("backup manifest, journal and lock schemas enforce structure while preservi
   expect(lockOwnerSchema.safeParse({ pid: 0 }).success).toBe(false);
   expect(lockOwnerSchema.safeParse({ pid: -5 }).success).toBe(false);
   expect(lockOwnerSchema.safeParse({ pid: 1.5 }).success).toBe(false);
-  expect(lockOwnerSchema.safeParse({ pid: process.pid, port: "bad" }).success).toBe(false);
+  expect(lockOwnerSchema.parse({ pid: process.pid, port: "bad" }).port).toBeUndefined();
 
   const lockFile = lockPath(join(scratch, "schema-lock"));
   mkdirSync(join(scratch, "schema-lock"), { recursive: true });
@@ -531,6 +531,9 @@ test("backup manifest, journal and lock schemas enforce structure while preservi
   expect(liveLockOwner(lockFile)).toEqual({ pid: process.pid });
   writeFileSync(lockFile, JSON.stringify({ pid: process.pid, port: "bad" }));
   expect(liveLockOwner(lockFile)).toEqual({ pid: process.pid });
+  const stale = { pid: process.pid, startedAt: "2020-01-01T00:00:00.000Z", git: "abc" };
+  writeFileSync(lockFile, JSON.stringify({ ...stale, port: "bad" }));
+  expect(readLock(lockFile)).toMatchObject({ owner: stale, live: false });
   writeFileSync(lockFile, "{bad");
   expect(readLock(lockFile)).toBeNull();
 });

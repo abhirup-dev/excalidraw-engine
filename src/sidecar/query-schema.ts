@@ -20,7 +20,7 @@ export const querySchemas = {
     timeout: nonnegativeIntegerText.default(30000),
     epoch: z.string().optional(),
   }),
-  export: z.object({ portable: z.string().optional() }),
+  export: z.object({ portable: z.enum(["0", "1"]).optional() }),
   blocks: z.object({ target: z.string().optional() }),
   snapshots: z.object({ name: z.string().optional() }),
   // Search intentionally accepts arbitrary field names and values for exact matching.

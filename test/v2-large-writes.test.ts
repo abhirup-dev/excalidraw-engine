@@ -235,7 +235,7 @@ test("a shorthand write over MAX_OPS goes in as consecutive transactions and ans
     txId: "big",
     summary: { ops: { create: MAX_OPS + 1 }, changed: MAX_OPS + 1, chunks: 2 },
   });
-  expect(ids((receipt.ack as { elements: unknown[] }).elements)).toEqual(expected);
+  expect(ids(receipt.ack.elements)).toEqual(expected);
 
   // A write that fits one transaction is still one transaction, under the request's own id.
   await post(board, "append", { id: "small", elements: [rect("small")] });
