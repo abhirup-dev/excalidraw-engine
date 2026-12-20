@@ -14,3 +14,5 @@ export const commandSchema = z.looseObject(
   },
   { error: "Expected a JSON object" },
 );
+
+export type CommandBody = z.infer<typeof commandSchema>;

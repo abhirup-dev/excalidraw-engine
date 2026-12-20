@@ -1,16 +1,10 @@
-import {
-  applyComments,
-  type CommentOp,
-  commentDiff,
-  type Review,
-  readReview,
-  type Thread,
-} from "../protocol/comments.ts";
+import { applyComments, commentDiff, readReview, type Thread } from "../protocol/comments.ts";
 import { type Author, MAX_REVIEW } from "../protocol/ops.ts";
+import { type DiscussionChange, discussionChangeSchema } from "./comments-schema.ts";
 import type { SqliteStore } from "./store.ts";
 import type { Ack } from "./tx.ts";
 
-export type DiscussionChange = { version: number; ops: readonly CommentOp[]; labels: Review["labels"] };
+export type { DiscussionChange };
 type ThreadRow = { id: string; ids: string; created_at: number; resolved: number };
 type MessageRow = {
   id: string;
@@ -74,13 +68,14 @@ export class Comments {
   }
 
   commit(board: string, change: DiscussionChange, who: Author): Ack | null {
+    const parsed = discussionChangeSchema.parse(change);
     return this.store.atomic(() => {
       const row = this.store.board(board);
       if (!row) throw Error("Board does not exist");
       const current = this.read(board);
-      if (current.version !== change.version) return null;
+      if (current.version !== parsed.version) return null;
       const before = readReview(current.value);
-      const next = applyComments(before, change.ops, change.labels);
+      const next = applyComments(before, parsed.ops, parsed.labels);
       const ids = new Set<string>();
       for (const t of next.threads) {
         if (!t.id || ids.has(t.id)) throw Error("Duplicate or empty thread id");

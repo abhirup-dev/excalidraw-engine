@@ -1,12 +1,20 @@
-import { MAX_BLOCK_SOURCE } from "../protocol/blocks.ts";
 // One board's elements and snapshots, in memory. Ported from mcp-excalidraw-server 2.1.2's server.ts (MIT,
 // see LICENSE): the same element rules (shorthand kept as stored, arrow start/end resolved to edge points,
 // bound arrows rerouted when a shape moves, text/originalText kept in sync), minus the HTTP and the globals.
 // Pure: no IO, so it is unit-tested. `onChange` fires after every mutation.
 
-import { CREATABLE_TYPES, type DiagramBlock, isBlockId } from "../protocol/index.ts";
+import { type DiagramBlock, isBlockId } from "../protocol/index.ts";
 import { layerOrder } from "./order.ts";
 import { labelFit, MAX_FIT_WIDTH } from "./overflow.ts";
+import {
+  createBoardElementSchema,
+  diagramBlockSchema,
+  plainObjectSchema,
+  savedElementSchema,
+  savedSnapshotSchema,
+  unknownArraySchema,
+  updateBoardElementSchema,
+} from "./schema.ts";
 
 /** An element as the board stores it: agent shorthand (label/start/end) or a full Excalidraw element. */
 export type BoardElement = Record<string, unknown> & { id: string; type: string };
@@ -42,32 +50,21 @@ export { isBlockId };
 
 export function readBlocks(value: unknown): DiagramBlock[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new BoardError("Expected a diagram block array");
+  if (!unknownArraySchema.safeParse(value).success) throw new BoardError("Expected a diagram block array");
   const ids = new Set<string>();
-  const members = new Set<string>();
-  return value.map((entry: unknown) => {
-    if (!entry || typeof entry !== "object") throw new BoardError("Invalid diagram block");
-    const { id, source, x, y, members: own } = entry as Partial<DiagramBlock>;
-    if (
-      !isBlockId(id) ||
-      ids.has(id) ||
-      typeof source !== "string" ||
-      !source.trim() ||
-      source.length > MAX_BLOCK_SOURCE ||
-      typeof x !== "number" ||
-      !Number.isFinite(x) ||
-      typeof y !== "number" ||
-      !Number.isFinite(y) ||
-      !Array.isArray(own) ||
-      !own.length
-    )
+  return (value as unknown[]).map((entry: unknown) => {
+    const parsed = diagramBlockSchema.safeParse(entry);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      if (!issue || issue.path.length === 0) throw new BoardError("Invalid diagram block");
+      const rawId = (entry as { id?: unknown }).id;
+      if (issue.path[0] === "members" && (issue.code === "custom" || issue.path.length > 1) && isBlockId(rawId))
+        throw new BoardError(`Invalid or duplicate member of diagram block "${rawId}"`);
       throw new BoardError("Invalid or duplicate diagram block");
-    ids.add(id);
-    for (const member of own) {
-      if (typeof member !== "string" || !member.startsWith(`${id}:`) || members.has(member))
-        throw new BoardError(`Invalid or duplicate member of diagram block "${id}"`);
-      members.add(member);
     }
+    const { id, source, x, y, members: own } = parsed.data;
+    if (ids.has(id)) throw new BoardError("Invalid or duplicate diagram block");
+    ids.add(id);
     return { id, source, x, y, members: [...own] };
   });
 }
@@ -82,7 +79,6 @@ export class BoardError extends Error {
   }
 }
 
-const TYPES: ReadonlySet<string> = new Set(CREATABLE_TYPES);
 const GEOMETRY = ["x", "y", "width", "height"];
 const BR = /<\s*b\s*r\s*\/?\s*>/i;
 
@@ -125,57 +121,62 @@ const has = (o: object, k: string) => Object.hasOwn(o, k);
 
 /** Validates what the upstream zod schema checked that matters: a known type, numeric coordinates. */
 function check(body: Record<string, unknown>, creating: boolean): void {
-  if (creating || body.type !== undefined) {
-    if (typeof body.type !== "string" || !TYPES.has(body.type))
-      throw new BoardError(`Invalid element type: ${String(body.type)}`);
+  const result = (creating ? createBoardElementSchema : updateBoardElementSchema).safeParse(body);
+  if (result.success) return;
+  const issue = result.error.issues[0];
+  const field = issue?.path[0];
+  if (field === "type") throw new BoardError(`Invalid element type: ${String(body.type)}`);
+  if (typeof field === "string" && GEOMETRY.includes(field)) {
+    const v = body[field];
+    throw new BoardError(`${field}: Expected number, received ${v === undefined ? "undefined" : typeof v}`);
   }
-  for (const k of GEOMETRY) {
-    const v = body[k];
-    const required = creating && (k === "x" || k === "y");
-    if ((v === undefined && required) || (v !== undefined && (typeof v !== "number" || !Number.isFinite(v))))
-      throw new BoardError(`${k}: Expected number, received ${v === undefined ? "undefined" : typeof v}`);
-  }
-  if (body.id !== undefined && typeof body.id !== "string") throw new BoardError("id: Expected string");
+  if (field === "id") throw new BoardError("id: Expected string");
+  throw new BoardError("Expected an element object");
 }
 
 /** Validate the entire saved scene before exposing a writable board. Preserve its raw element fields. */
 function readSavedElements(value: unknown): BoardElement[] {
-  if (!Array.isArray(value)) throw new BoardError("Expected saved elements");
+  if (!unknownArraySchema.safeParse(value).success) throw new BoardError("Expected saved elements");
   const seen = new Set<string>();
-  return value.map((element: unknown) => {
-    if (!element || typeof element !== "object" || Array.isArray(element))
+  return (value as unknown[]).map((element: unknown) => {
+    const parsed = savedElementSchema.safeParse(element);
+    if (!parsed.success) {
+      const field = parsed.error.issues[0]?.path[0];
+      if (field === "id") throw new BoardError("Invalid or duplicate saved element ID");
+      if (field === "type") throw new BoardError("Invalid saved element type");
+      if (field === "x" || field === "y") throw new BoardError("Invalid saved element position");
+      if (field === "width" || field === "height") throw new BoardError("Invalid saved element size");
       throw new BoardError("Expected a saved element object");
-    const el = element as BoardElement;
-    if (typeof el.id !== "string" || !el.id || seen.has(el.id))
-      throw new BoardError("Invalid or duplicate saved element ID");
-    if (typeof el.type !== "string" || !el.type) throw new BoardError("Invalid saved element type");
-    if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) throw new BoardError("Invalid saved element position");
-    for (const size of [el.width, el.height]) {
-      if (size != null && !Number.isFinite(size)) throw new BoardError("Invalid saved element size");
     }
-    seen.add(el.id);
-    return el;
+    if (seen.has(parsed.data.id)) throw new BoardError("Invalid or duplicate saved element ID");
+    seen.add(parsed.data.id);
+    // Keep the original object reference to avoid cloning raw scene elements and extensions.
+    return element as BoardElement;
   });
 }
 
 export function readBoardState(elements: unknown, blocks: unknown, snapshots: unknown): BoardState {
-  if (snapshots !== undefined && !Array.isArray(snapshots)) throw new BoardError("Expected saved snapshots");
+  if (snapshots !== undefined && !unknownArraySchema.safeParse(snapshots).success)
+    throw new BoardError("Expected saved snapshots");
   const names = new Set<string>();
   return {
     elements: readSavedElements(elements),
     blocks: readBlocks(blocks),
-    snapshots: (snapshots ?? []).map((entry: unknown) => {
-      if (!entry || typeof entry !== "object") throw new BoardError("Expected a saved snapshot object");
-      const snap = entry as Partial<Snapshot>;
-      const { name, createdAt } = snap;
-      if (typeof name !== "string" || !name || names.has(name) || typeof createdAt !== "string")
-        throw new BoardError("Invalid or duplicate saved snapshot");
+    snapshots: ((snapshots ?? []) as unknown[]).map((entry: unknown) => {
+      const parsed = savedSnapshotSchema.safeParse(entry);
+      if (!parsed.success) {
+        const field = parsed.error.issues[0]?.path[0];
+        if (field === "name" || field === "createdAt") throw new BoardError("Invalid or duplicate saved snapshot");
+        throw new BoardError("Expected a saved snapshot object");
+      }
+      const { name, createdAt, elements: snapElements, blocks: snapRawBlocks } = parsed.data;
+      if (names.has(name)) throw new BoardError("Invalid or duplicate saved snapshot");
       names.add(name);
-      const snapBlocks = readBlocks(snap.blocks);
+      const snapBlocks = readBlocks(snapRawBlocks);
       return {
         name,
         createdAt,
-        elements: readSavedElements(snap.elements),
+        elements: readSavedElements(snapElements),
         ...(snapBlocks.length ? { blocks: snapBlocks } : {}),
       };
     }),
@@ -413,8 +414,8 @@ export class Board {
 
   /** Creates many at once; `replace` swaps the whole scene, validated before anything is dropped. */
   batch(bodies: unknown, replace = false, blockData?: unknown): BoardElement[] {
-    if (!Array.isArray(bodies)) throw new BoardError("Expected an array of elements");
-    const created = bodies.map((b) => this.fresh(b as Record<string, unknown>));
+    if (!unknownArraySchema.safeParse(bodies).success) throw new BoardError("Expected an array of elements");
+    const created = (bodies as unknown[]).map((b) => this.fresh(b as Record<string, unknown>));
     this.assertNew(created, replace);
     const blocks = readBlocks(blockData);
     for (const block of blocks) {
@@ -640,7 +641,7 @@ export class Board {
   }
 
   private fresh(body: Record<string, unknown>): BoardElement {
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new BoardError("Expected an element object");
+    if (!plainObjectSchema.safeParse(body).success) throw new BoardError("Expected an element object");
     check(body, true);
     const t = now();
     return {

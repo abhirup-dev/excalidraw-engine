@@ -3,6 +3,7 @@
 
 import { convertMermaid } from "./mermaid-convert.ts";
 import { serializeError, TEST_HOOKS_FLAG, type WorkerReply } from "./render-pool.ts";
+import { renderJobSchema, renderReplySchema } from "./render-schema.ts";
 import { getDomWindow, loadExcalidrawNode } from "./upstream/core/render/excalidraw-node/dom.js";
 import { prepareScene } from "./upstream/core/render/excalidraw-node/index.js";
 import { type RenderOptions, renderScene } from "./upstream/core/render/index.js";
@@ -42,14 +43,14 @@ if (process.argv.includes(TEST_HOOKS_FLAG)) {
   });
 }
 
-const reply = (message: WorkerReply) => postMessage(message);
+const reply = (message: WorkerReply) => postMessage(renderReplySchema.parse(message));
 
-self.onmessage = async ({ data }: MessageEvent<{ id: number; kind: string; args: never[] }>) => {
-  const { id, kind, args } = data;
+self.onmessage = async ({ data }: MessageEvent<unknown>) => {
+  const { id, kind, args } = renderJobSchema.parse(data);
   try {
     const handler = jobs[kind];
     if (!handler) throw new Error(`Unknown render job: ${kind}`);
-    reply({ type: "done", id, value: await handler(...args) });
+    reply({ type: "done", id, value: await handler(...(args as never[])) });
   } catch (error) {
     reply({ type: "failed", id, error: serializeError(error) });
   }

@@ -1,7 +1,8 @@
+import { z } from "zod";
 import { acceptsGzip } from "./encoding.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { restAuthor } from "../board/http.ts";
-import { blockId, type BlockAction, editBlock, failure, readBody, screenshot } from "../board/domain.ts";
+import { blockId, editBlock, failure, readBody, screenshot } from "../board/domain.ts";
 import { applyPatch, type Patch, portableElements } from "../board/operations.ts";
 import { readView } from "../board/shorthand.ts";
 import { type Board, type BoardElement, BoardError, searchElements } from "../board/store.ts";
@@ -11,32 +12,18 @@ import { withoutAgentFile } from "../core/media.ts";
 import { type Op, opsProblem } from "../protocol/ops.ts";
 import { MAX_MESSAGE_BYTES } from "../protocol/v2.ts";
 import { BUILD } from "../version.ts";
+import { actions } from "./action-schema.ts";
 import { commandSchema } from "./command-schema.ts";
+import { parseQuery } from "./query-schema.ts";
 import type { Registry } from "./boards.ts";
 
 type Body = Record<string, unknown>;
-function object(value: unknown): Body {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new BoardError("Expected a JSON object");
-  return value as Body;
-}
-function name(v: unknown) {
-  if (typeof v !== "string" || !v.trim()) throw new BoardError("Expected a nonempty identifier");
-  return v;
-}
-function integer(s: string | null) {
-  if (s === null || !/^\d+$/.test(s) || !Number.isSafeInteger(Number(s)))
-    throw new BoardError("Expected a nonnegative integer");
-  return Number(s);
-}
+const schemaMessage = (e: { issues: { path: PropertyKey[]; message: string }[] }) => {
+  const issue = e.issues[0];
+  return issue ? [...issue.path, issue.message].join(" ") : "Invalid request";
+};
 const error = (status: number, code: string, message: string, extra: Body = {}) =>
   Response.json({ code, message, ...extra }, { status });
-
-const BLOCK_ACTIONS: readonly BlockAction[] = ["put", "move", "detach", "remove"];
-function blockAction(v: unknown): BlockAction {
-  if (v === undefined) return "put";
-  if (typeof v === "string" && BLOCK_ACTIONS.includes(v as BlockAction)) return v as BlockAction;
-  throw new BoardError("Unknown block operation", 404);
-}
 
 const customData = (element?: Body) => element?.customData as Body | undefined;
 const hasAgentFile = (data?: Body) => !!data && Object.hasOwn(data, "agentFile");
@@ -87,20 +74,20 @@ function editPatch(draft: Board, patch: Patch, images: object[]) {
 async function edit(draft: Board, action: string, b: Body, images: object[], view: Body): Promise<void> {
   switch (action) {
     case "add": {
-      const list = b.elements === undefined ? [b.element] : b.elements;
-      if (!Array.isArray(list) || !list.length || (b.elements !== undefined && b.element !== undefined))
-        throw new BoardError("Supply either element or a nonempty elements array");
-      applyPatch(draft, { create: list.map(object) });
+      const { element, elements } = actions.add.parse(b);
+      applyPatch(draft, { create: elements ?? [element!] });
       break;
     }
     case "image":
-      applyPatch(draft, { create: [object(b.element)] });
+      applyPatch(draft, { create: [actions.image.parse(b).element] });
       break;
-    case "update":
-      applyPatch(draft, { update: [{ id: name(b.target), set: object(b.fields) }] });
+    case "update": {
+      const { target, fields } = actions.update.parse(b);
+      applyPatch(draft, { update: [{ id: target, set: fields }] });
       break;
+    }
     case "delete":
-      applyPatch(draft, { delete: [name(b.target)] });
+      applyPatch(draft, { delete: [actions.delete.parse(b).target] });
       break;
     case "patch": {
       const { created, updated } = editPatch(draft, b as Patch, images);
@@ -111,13 +98,7 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       break;
     }
     case "arrange": {
-      if (!Array.isArray(b.moves) || !b.moves.length) throw new BoardError("Expected moves");
-      const update = b.moves.map((move) => {
-        const { id, x, y } = object(move);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) throw new BoardError("Expected finite coordinates");
-        return { id: name(id), x, y };
-      });
-      applyPatch(draft, { update });
+      applyPatch(draft, { update: actions.arrange.parse(b).moves });
       break;
     }
     case "clear":
@@ -131,7 +112,7 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       const created = draft.batch(
         attached.map(withoutAgentFile),
         action !== "append",
-        b.blocks ?? (b.herdrDraw === undefined ? undefined : object(b.herdrDraw).blocks),
+        b.blocks ?? actions.scene.parse(b).herdrDraw?.blocks,
       );
       if (action === "append" && b.shorthand === true) view.created = created.map(readView);
       break;
@@ -142,15 +123,19 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       break;
     }
     case "restore-snapshot": {
-      const snap = draft.snapshot(name(b.name));
+      const snap = draft.snapshot(actions.restore.parse(b).name);
       images.push(...snap.elements.filter((el) => el.type === "image"));
       draft.batch(snap.elements.map(withoutAgentFile), true, snap.blocks);
       view.snapshot = { name: snap.name, elementCount: snap.elements.length, createdAt: snap.createdAt };
       break;
     }
     case "block": {
-      const target = blockId(name(b.target));
-      Object.assign(view, await editBlock(draft, { action: blockAction(b.action), id: target }, b));
+      const parsed = actions.block.safeParse(b);
+      if (!parsed.success) {
+        if (parsed.error.issues[0]?.path[0] === "action") throw new BoardError("Unknown block operation", 404);
+        throw parsed.error;
+      }
+      Object.assign(view, await editBlock(draft, { action: parsed.data.action, id: blockId(parsed.data.target) }, b));
       break;
     }
     default:
@@ -198,10 +183,14 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           }
           return new Response(payload, { headers });
         }
-        case "export":
-          return Response.json({ ...meta, ...board.agentState(undefined, q.get("portable") === "1") });
-        case "get":
-          return Response.json({ ...meta, element: readView(board.shorthandElement(name(q.get("id")))) });
+        case "export": {
+          const query = parseQuery("export", q);
+          return Response.json({ ...meta, ...board.agentState(undefined, query.portable === "1") });
+        }
+        case "get": {
+          const { id: target } = parseQuery("get", q);
+          return Response.json({ ...meta, element: readView(board.shorthandElement(target)) });
+        }
         case "describe":
           return Response.json({
             ...meta,
@@ -212,10 +201,10 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           });
         case "changes":
         case "wait": {
-          const since = integer(q.get("since"));
-          const timeout = integer(q.get("timeout") ?? "30000");
+          const query = action === "wait" ? parseQuery("wait", q) : { ...parseQuery("changes", q), timeout: 30000 };
+          const { since, timeout } = query;
           if (timeout > 60000) throw new BoardError("timeout exceeds 60000 ms");
-          if (since < row.gcRev || since > row.rev || (q.has("epoch") && q.get("epoch") !== row.epoch))
+          if (since < row.gcRev || since > row.rev || (query.epoch !== undefined && query.epoch !== row.epoch))
             return error(409, "resync_required", "Read a fresh export", meta);
           if (action === "wait") {
             const end = Date.now() + timeout;
@@ -235,15 +224,19 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           });
         }
         case "search": {
+          parseQuery("search", q);
           const elements = searchElements(board.shorthandElements(), q).map((el) => readView(board.withImage(el)));
           return Response.json({ ...meta, elements, count: elements.length });
         }
-        case "blocks":
-          return q.has("target")
-            ? Response.json({ ...meta, block: board.block(blockId(q.get("target") ?? "")) })
+        case "blocks": {
+          const { target } = parseQuery("blocks", q);
+          return target !== undefined
+            ? Response.json({ ...meta, block: board.block(blockId(target)) })
             : Response.json({ ...meta, blocks: board.blocks() });
+        }
         case "snapshots": {
-          if (q.has("name")) return Response.json({ ...meta, snapshot: board.snapshot(q.get("name") ?? "") });
+          const { name: snapshotName } = parseQuery("snapshots", q);
+          if (snapshotName !== undefined) return Response.json({ ...meta, snapshot: board.snapshot(snapshotName) });
           const snapshots = board.snapshotList();
           return Response.json({ ...meta, snapshots, count: snapshots.length });
         }
@@ -287,19 +280,15 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       }
       chunks.push(value);
     }
-    const parsed = commandSchema.safeParse(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
-    if (!parsed.success) {
-      const issue = parsed.error.issues[0];
-      if (!issue) return error(400, "invalid", "Invalid command");
-      return error(400, "invalid", [...issue.path, issue.message].join(" "));
-    }
-    const b = parsed.data;
+    const raw: unknown = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+    const candidate = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Body) : undefined;
     if (
       ["clear", "replace", "import", "restore-snapshot"].includes(action) &&
-      (b.ifRev === undefined || b.ifEpoch === undefined) &&
-      b.force !== true
+      (!candidate || candidate.ifRev === undefined || candidate.ifEpoch === undefined) &&
+      candidate?.force !== true
     )
       return error(409, "precondition_required", "Supply both ifEpoch and ifRev, or force", meta);
+    const b = commandSchema.parse(raw);
     const ops = action === "tx" ? b.ops : [];
     if (action === "tx") {
       const problem = opsProblem(ops);
@@ -382,6 +371,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     });
   } catch (e) {
     if (e instanceof SyntaxError) return error(400, "invalid", "Expected JSON");
+    if (e instanceof z.ZodError) return error(400, "invalid", schemaMessage(e));
     if (e instanceof BoardError)
       return error(e.status, e.status === 404 ? "not_found" : e.status === 409 ? "conflict" : "invalid", e.message);
     throw e;

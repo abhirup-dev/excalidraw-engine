@@ -4,6 +4,7 @@
 
 import { BoardError } from "./store.ts";
 import { RenderError } from "./upstream/core/render/index.js";
+import { renderReplySchema } from "./render-schema.ts";
 
 /** Base class for failures of the worker machinery rather than of the job's input. */
 export class RenderPoolError extends Error {
@@ -136,8 +137,16 @@ export class RenderPool {
     this.worker = worker;
     this.ready = false;
     this.starts++;
-    worker.addEventListener("message", (event: MessageEvent<WorkerReply>) => {
-      if (worker === this.worker) this.onReply(event.data);
+    worker.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (worker !== this.worker) return;
+      const parsed = renderReplySchema.safeParse(event.data);
+      if (!parsed.success) {
+        this.fail(
+          new RenderWorkerError(`Invalid render worker reply: ${parsed.error.issues[0]?.message ?? "invalid message"}`),
+        );
+        return;
+      }
+      this.onReply(parsed.data as WorkerReply);
     });
     worker.addEventListener("error", (event: Event) => {
       if (worker !== this.worker) return;

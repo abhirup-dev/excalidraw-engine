@@ -606,6 +606,15 @@ test("camera and screenshot report errors without changing the board", async () 
 
 test("HTTP commands reject malformed envelopes before edits and preserve element extensions", async () => {
   const board = await create();
+  expect(await ask("POST", `${base(board)}/clear`, { shorthand: "yes" })).toMatchObject({
+    http: 409,
+    code: "precondition_required",
+  });
+  expect(await ask("POST", `${base(board)}/clear`, { force: true, shorthand: "yes" })).toMatchObject({
+    http: 400,
+    code: "invalid",
+    message: "shorthand must be boolean",
+  });
   for (const action of ["tx", "add"]) {
     for (const invalid of [
       { id: "  " },

@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { DiscussionChange } from "../core/comments.ts";
-import { MAX_OPS, MAX_REVIEW } from "../protocol/ops.ts";
+import { type DiscussionMessage, discussionMessageSchema } from "../core/comments-schema.ts";
+import { MAX_REVIEW } from "../protocol/ops.ts";
 import { acceptsGzip } from "./encoding.ts";
 
 /** True when the request comes from a browser navigation rather than an API client. */
@@ -110,42 +110,7 @@ ${rows ? `<ul>\n${rows}\n</ul>` : "<p>No boards yet. Create one with <code>excal
   return new Response(html, { headers: headers(host, "text/html; charset=utf-8") });
 }
 
-type DiscussionMessage = DiscussionChange & {
-  readonly requestId: string;
-  readonly epoch?: string;
-};
-
 export function parseDiscussion(data: string): DiscussionMessage {
-  const msg = JSON.parse(data) as {
-    epoch?: unknown;
-    version?: unknown;
-    ops?: unknown;
-    labels?: unknown;
-    requestId?: unknown;
-  };
-  if (
-    !msg ||
-    typeof msg !== "object" ||
-    "kind" in msg ||
-    "token" in msg ||
-    (msg.epoch !== undefined && (typeof msg.epoch !== "string" || !msg.epoch)) ||
-    !Array.isArray(msg.ops) ||
-    msg.ops.length > MAX_OPS ||
-    data.length > MAX_REVIEW ||
-    typeof msg.version !== "number" ||
-    !Number.isSafeInteger(msg.version) ||
-    !msg.labels ||
-    typeof msg.labels !== "object" ||
-    typeof msg.requestId !== "string" ||
-    msg.requestId.length > 100
-  ) {
-    throw new Error("Invalid discussion");
-  }
-  return {
-    ...(msg.epoch === undefined ? {} : { epoch: msg.epoch }),
-    version: msg.version,
-    ops: msg.ops,
-    labels: msg.labels as Record<string, string>,
-    requestId: msg.requestId,
-  };
+  if (data.length > MAX_REVIEW) throw new Error("Invalid discussion");
+  return discussionMessageSchema.parse(JSON.parse(data));
 }

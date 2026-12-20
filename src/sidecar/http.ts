@@ -1,3 +1,4 @@
+import { auditQuery } from "./query-schema.ts";
 import type { Server } from "bun";
 import { SIDECAR_SERVICE } from "../board/http.ts";
 import { BoardError } from "../board/store.ts";
@@ -197,17 +198,10 @@ export function sidecarFetch(
     if (audit?.[1] && req.method === "GET") {
       const board = audit[1],
         q = new URL(req.url).searchParams;
-      const after = Number(q.get("after") ?? 0),
-        limit = Number(q.get("limit") ?? 100);
-      if (
-        !isLocalBoardId(board) ||
-        !Number.isSafeInteger(after) ||
-        after < 0 ||
-        !Number.isInteger(limit) ||
-        limit < 1 ||
-        limit > 1000
-      )
+      const parsed = auditQuery.safeParse(Object.fromEntries(q));
+      if (!isLocalBoardId(board) || !parsed.success)
         return reject("Expected a valid board, after >= 0 and limit 1..1000", 400);
+      const { after, limit } = parsed.data;
       const entries = boards.audit(board, after, limit);
       return entries ? Response.json({ board, entries }) : reject("Board not found", 404);
     }

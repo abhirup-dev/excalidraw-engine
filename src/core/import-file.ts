@@ -5,6 +5,7 @@
 import { type CanonicalElement, elementProblems, isBoardId } from "../protocol/index.ts";
 import type { BlobStore } from "./blobs.ts";
 import { detachMedia } from "./media.ts";
+import { importSceneEnvelopeSchema } from "./scene-schema.ts";
 import type { Store } from "./store.ts";
 import { type Ack, applyChunked, type Op, type TxOptions } from "./tx.ts";
 
@@ -40,16 +41,20 @@ function problemsOf(elements: readonly unknown[]): string[] {
 
 /** The scene's live canonical elements and its `files`, or an ImportError naming every offending element. */
 function readScene(scene: unknown): { live: CanonicalElement[]; files: unknown } {
-  if (!isRecord(scene) || !Array.isArray(scene.elements))
+  const envelope = importSceneEnvelopeSchema.safeParse(scene);
+  if (!envelope.success) {
+    if (envelope.error.issues[0]?.path[0] === "type" && isRecord(scene))
+      throw new ImportError(`Not an Excalidraw scene: type is ${JSON.stringify(scene.type)}`);
     throw new ImportError("Not an Excalidraw scene: expected an `elements` array");
-  if (scene.type !== undefined && scene.type !== "excalidraw")
-    throw new ImportError(`Not an Excalidraw scene: type is ${JSON.stringify(scene.type)}`);
-  const bad = problemsOf(scene.elements);
+  }
+  // Read from the original input so scene elements and files are not copied.
+  const original = scene as { elements: unknown[]; files?: unknown };
+  const bad = problemsOf(original.elements);
   if (bad.length) {
     const more = bad.length > 20 ? `\n  …and ${bad.length - 20} more` : "";
     throw new ImportError(`${plural(bad.length, "element")} not canonical:\n  ${bad.slice(0, 20).join("\n  ")}${more}`);
   }
-  return { live: (scene.elements as CanonicalElement[]).filter((e) => !e.isDeleted), files: scene.files };
+  return { live: (original.elements as CanonicalElement[]).filter((e) => !e.isDeleted), files: original.files };
 }
 
 /**

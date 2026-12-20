@@ -9,6 +9,7 @@ import { type Registry, WriteTooLarge } from "./boards.ts";
 import { isBoardId } from "../protocol/index.ts";
 import { BlobError, type BlobStore, isFileId } from "../core/blobs.ts";
 import { decodeDataURL } from "../core/media.ts";
+import { uploadJsonSchema } from "../core/media-schema.ts";
 
 export const FILE_DOWNLOAD = /^\/b\/([^/]+)\/files\/([^/]+)$/;
 export const FILE_UPLOAD = /^\/b\/([^/]+)\/files\/?$/;
@@ -120,13 +121,14 @@ async function readUpload(
   // base64 is 4/3 the size; leave room for the JSON around it.
   const body = await readCapped(req, Math.ceil((max * 4) / 3) + 4096);
   if (!body) throw tooBig;
-  let json: { dataURL?: unknown; fileId?: unknown } | null;
+  let raw: unknown;
   try {
-    json = JSON.parse(new TextDecoder().decode(body));
+    raw = JSON.parse(new TextDecoder().decode(body));
   } catch {
     throw new BlobError("Body is not valid JSON", 400);
   }
-  if (typeof json?.dataURL !== "string") throw new BlobError("Expected {dataURL}", 400);
-  const fileId = query ?? (typeof json.fileId === "string" ? json.fileId : undefined);
-  return { ...decodeDataURL(json.dataURL), fileId };
+  const parsed = uploadJsonSchema.safeParse(raw);
+  if (!parsed.success) throw new BlobError(parsed.error.issues[0]?.message ?? "Expected {dataURL}", 400);
+  const fileId = query ?? parsed.data.fileId;
+  return { ...decodeDataURL(parsed.data.dataURL), fileId };
 }

@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { attachFiles, collectFiles } from "../core/media.ts";
+import { savedSceneEnvelopeSchema } from "../core/scene-schema.ts";
 import { sceneFile } from "../board/scene-file.ts";
 import {
   type BoardElement,
@@ -92,18 +93,20 @@ export class BoardSaver {
     const file = this.#file(board);
     try {
       if (!this.#existing(file)) return;
-      const data = JSON.parse(fs.readFileSync(file, "utf8")) as {
-        type?: unknown;
-        version?: unknown;
-        elements?: unknown;
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+      const envelope = savedSceneEnvelopeSchema.safeParse(parsed);
+      if (!envelope.success) {
+        if (envelope.error.issues[0]?.path[0] === "herdrDraw") throw new Error("Invalid herdrDraw scene metadata");
+        throw new Error("Expected an Excalidraw scene (version 2)");
+      }
+      // Read from the parsed JSON value directly so scene elements and files are not copied.
+      const data = parsed as {
+        elements: unknown[];
         appState?: unknown;
         files?: unknown;
         herdrDraw?: { rawElements?: unknown; blocks?: unknown; snapshots?: unknown };
-      } | null;
-      if (data?.type !== "excalidraw" || data.version !== 2 || !Array.isArray(data.elements))
-        throw new Error("Expected an Excalidraw scene (version 2)");
+      };
       const state = data.herdrDraw;
-      if (state !== undefined && !isRecord(state)) throw new Error("Invalid herdrDraw scene metadata");
       let raw = state?.rawElements === undefined ? data.elements : state.rawElements;
       if (rejected && Array.isArray(raw)) {
         const seen = new Set<string>();

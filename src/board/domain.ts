@@ -6,6 +6,7 @@ import { compileMermaidBlock } from "./mermaid-block.ts";
 import { render } from "./render.ts";
 import { type Board, type BoardElement, BoardError, type DiagramBlock, isBlockId } from "./store.ts";
 import { RenderError } from "./upstream/core/render/index.js";
+import { blockPositionOptionsSchema, screenshotOptionsSchema } from "./render-schema.ts";
 
 type Body = Record<string, unknown>;
 
@@ -40,10 +41,10 @@ export function blockId(value: string): string {
 }
 
 export function blockPosition(o: Body): { x: number; y: number } | undefined {
-  if (o.x === undefined && o.y === undefined) return;
-  if (typeof o.x !== "number" || typeof o.y !== "number" || !Number.isFinite(o.x) || !Number.isFinite(o.y))
-    throw new BoardError("Block position needs finite x and y coordinates");
-  return { x: o.x, y: o.y };
+  const parsed = blockPositionOptionsSchema.safeParse(o);
+  if (!parsed.success) throw new BoardError(parsed.error.issues[0]?.message ?? "Invalid block position");
+  if (parsed.data.x === undefined && parsed.data.y === undefined) return;
+  return { x: parsed.data.x as number, y: parsed.data.y as number };
 }
 
 function defaultPosition(elements: readonly BoardElement[]): { x: number; y: number } {
@@ -133,26 +134,12 @@ export interface Image {
 
 /** Headless only: there is no browser tab, so renderer "browser" is refused. Options the renderer does not get right are left at their defaults. */
 export async function screenshot(elements: readonly BoardElement[], o: Body): Promise<Image> {
-  if (o.format !== "png" && o.format !== "svg") throw new BoardError('format must be "png" or "svg"');
-  if (o.renderer === "browser") throw new BoardError("renderer browser is not available: boards render headless");
-  const pick = <T>(k: string, ok: (v: unknown) => boolean): Record<string, T> =>
-    o[k] !== undefined && ok(o[k]) ? { [k]: o[k] as T } : {};
-  const isNum = (v: unknown) => typeof v === "number";
-  const isBool = (v: unknown) => typeof v === "boolean";
-  const r = await render(
-    elements,
-    {
-      format: o.format,
-      ...pick<boolean>("background", isBool),
-      ...pick<boolean>("dark", isBool),
-      ...pick<boolean>("embedFonts", isBool),
-      ...pick<number>("scale", isNum),
-      ...pick<number>("padding", isNum),
-      ...pick<string[]>("elementIds", Array.isArray),
-      ...pick<string>("frameId", (v) => typeof v === "string"),
-    },
-    collectFiles(elements),
-  );
+  const parsed = screenshotOptionsSchema.safeParse(o);
+  if (!parsed.success) throw new BoardError(parsed.error.issues[0]?.message ?? "Invalid screenshot options");
+  if (parsed.data.renderer === "browser")
+    throw new BoardError("renderer browser is not available: boards render headless");
+  const { renderer, ...options } = parsed.data;
+  const r = await render(elements, options, collectFiles(elements));
   return {
     format: r.format,
     data: r.data,
