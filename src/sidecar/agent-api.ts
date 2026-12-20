@@ -8,9 +8,10 @@ import { type Board, type BoardElement, BoardError, searchElements } from "../bo
 import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 
 import { withoutAgentFile } from "../core/media.ts";
-import { opsProblem } from "../protocol/ops.ts";
-import { type ClientMessage, clientMessageProblems, MAX_MESSAGE_BYTES } from "../protocol/v2.ts";
+import { type Op, opsProblem } from "../protocol/ops.ts";
+import { MAX_MESSAGE_BYTES } from "../protocol/v2.ts";
 import { BUILD } from "../version.ts";
+import { commandSchema } from "./command-schema.ts";
 import type { Registry } from "./boards.ts";
 
 type Body = Record<string, unknown>;
@@ -286,25 +287,24 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       }
       chunks.push(value);
     }
-    const b = object(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
-    for (const key of ["force", "dryRun", "shorthand"])
-      if (b[key] !== undefined && typeof b[key] !== "boolean") throw new BoardError(key + " must be boolean");
+    const parsed = commandSchema.safeParse(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      if (!issue) return error(400, "invalid", "Invalid command");
+      return error(400, "invalid", [...issue.path, issue.message].join(" "));
+    }
+    const b = parsed.data;
     if (
       ["clear", "replace", "import", "restore-snapshot"].includes(action) &&
       (b.ifRev === undefined || b.ifEpoch === undefined) &&
       b.force !== true
     )
       return error(409, "precondition_required", "Supply both ifEpoch and ifRev, or force", meta);
-    const tx = { type: "tx", board: id, id: b.id, ops: action === "tx" ? b.ops : [], ifRev: b.ifRev };
-    if (action !== "tx") {
-      if (name(b.id).length > 128) throw new BoardError("Transaction id exceeds 128 characters");
-      if (b.ifRev !== undefined && (!Number.isSafeInteger(b.ifRev) || Number(b.ifRev) < 0))
-        throw new BoardError("Expected a nonnegative ifRev");
+    const ops = action === "tx" ? b.ops : [];
+    if (action === "tx") {
+      const problem = opsProblem(ops);
+      if (problem) throw new BoardError(problem);
     }
-    const problem = action === "tx" ? (clientMessageProblems(tx)[0] ?? opsProblem(b.ops)) : null;
-    if (problem) throw new BoardError(problem);
-    if (b.ifEpoch !== undefined && (typeof b.ifEpoch !== "string" || !b.ifEpoch))
-      throw new BoardError("Expected a nonempty ifEpoch");
     const view: Body = {};
     // Existing image data is needed only for the shorthand patch response.
     const inlineImages =
@@ -314,7 +314,13 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     // Acquire the board queue after the request body has been read.
     const result = await boards.agentTx(
       restAuthor(req, peer),
-      tx as Extract<ClientMessage, { type: "tx" }>,
+      {
+        type: "tx",
+        board: id,
+        id: b.id,
+        ops: ops as readonly Op[],
+        ...(b.ifRev === undefined ? {} : { ifRev: b.ifRev }),
+      },
       b.dryRun === true,
       action === "tx" ? undefined : (d, images) => edit(d, action, b, images, view),
       b.ifEpoch ?? row.epoch,

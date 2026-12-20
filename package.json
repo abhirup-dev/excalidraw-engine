@@ -70,7 +70,8 @@
     "@toon-format/toon": "^4.4.0",
     "jsdom": "26.1.0",
     "path-data-parser": "0.1.0",
-    "roughjs": "4.6.6"
+    "roughjs": "4.6.6",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.4",

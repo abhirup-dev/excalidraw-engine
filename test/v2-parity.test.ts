@@ -603,3 +603,35 @@ test("camera and screenshot report errors without changing the board", async () 
   }
   expect((await post(board, "screenshot", { format: "svg" })).data).toStartWith("<svg");
 });
+
+test("HTTP commands reject malformed envelopes before edits and preserve element extensions", async () => {
+  const board = await create();
+  for (const action of ["tx", "add"]) {
+    for (const invalid of [
+      { id: "  " },
+      { id: "x".repeat(129) },
+      { id: 1 },
+      { ifRev: "0" },
+      { ifRev: -1 },
+      { ifRev: 0.5 },
+      { ifRev: Number.MAX_SAFE_INTEGER + 1 },
+      { ifEpoch: "" },
+      { ifEpoch: null },
+      { force: "false" },
+      { shorthand: null },
+      { dryRun: 0 },
+    ]) {
+      const response = await post(board, action, {
+        element: rect("e"),
+        ops: [{ type: "delete", id: "e" }],
+        ...invalid,
+      });
+      expect(response).toMatchObject({ http: 400, code: "invalid" });
+      expect(response.message).toContain(Object.keys(invalid).join(""));
+    }
+  }
+  expect(await rev(board)).toBe(0);
+  const customData = { plugin: { enabled: false, points: [1, 2] } };
+  expect(await post(board, "add", { element: rect("e", 0, { customData }), ifRev: 0 })).toMatchObject({ http: 200 });
+  expect(await get(board, "get?id=e")).toMatchObject({ element: { customData } });
+});
