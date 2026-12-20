@@ -194,7 +194,7 @@ function launch(raw: string) {
       if (!window.agentComments && currentReview) ensureComments(reviewScope);
       else window.dispatchEvent(new Event("review-changed"));
     }
-    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, onDiscussionSocket, onControl, reviewStatus, loading, report);
+    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, onDiscussionSocket, onControl, reviewStatus, loading, report, offsets);
   }
   function comment(id?: string) {
     if (!api || globals.agentBoardSync?.status.phase === "blocked") return;

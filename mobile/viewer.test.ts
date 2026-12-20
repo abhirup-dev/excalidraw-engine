@@ -855,3 +855,109 @@ test("embedded Mac board keeps its URL and routes native menu toggles to the liv
     await rm(scratch, { recursive: true, force: true });
   }
 }, 20000);
+
+test("desktop load, reload, toolbar/CLI fit, Library and Comments keep drawings and More tools clear", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "viewer-fit-occlusion-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  const page = await browser.newPage({ viewport: { width: 1309, height: 1055 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(5000);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  try {
+    await fetch(engine.base + "/v2/boards/fit-layout", { method: "POST" });
+    const url = engine.base + "/b/fit-layout";
+    const seed = Bun.spawn(
+      [
+        process.execPath,
+        "cli/board.ts",
+        "add",
+        JSON.stringify([
+          { id: "banner", type: "rectangle", x: 0, y: 0, width: 1200, height: 90, text: "Top banner" },
+          { id: "client", type: "rectangle", x: 0, y: 940, width: 250, height: 60, text: "Client" },
+          { id: "gateway", type: "rectangle", x: 450, y: 940, width: 250, height: 60, text: "Gateway" },
+        ]),
+        "--target",
+        url,
+      ],
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(await seed.exited).toBe(0);
+
+    const bounds = () =>
+      page.evaluate(() => {
+        const s = (window as any).reviewEditor.getAppState();
+        const x = (p: number) => s.offsetLeft + (p + s.scrollX) * s.zoom.value;
+        const y = (p: number) => s.offsetTop + (p + s.scrollY) * s.zoom.value;
+        const rects = (selector: string) =>
+          [...document.querySelectorAll(selector)].map((el) => el.getBoundingClientRect()).filter((r) => r.width && r.height);
+        const top = Math.max(...rects(".App-toolbar, .HintViewer, .HintViewer *").map((r) => r.bottom));
+        const bottom = Math.min(...rects('.zoom-actions, .undo-redo-buttons, [aria-label="Zoom out"]').map((r) => r.top));
+        const sidebar = rects(".sidebar")[0];
+        const shadow = [...document.body.children].map((c) => c.shadowRoot?.querySelector(".comments")).find((el) => el && el.getClientRects().length);
+        const comments = shadow?.getBoundingClientRect();
+        return {
+          top,
+          bottom,
+          start: y(0),
+          end: y(1000),
+          left: x(0),
+          right: x(1200),
+          sidebarLeft: sidebar?.left ?? null,
+          commentsLeft: comments?.left ?? null,
+          zoom: s.zoom.value,
+        };
+      });
+
+    const expectClear = async (label: string, extra?: (b: Awaited<ReturnType<typeof bounds>>) => boolean) => {
+      await eventually(
+        label,
+        bounds,
+        (b) =>
+          b.zoom < 1 &&
+          Number.isFinite(b.top) &&
+          Number.isFinite(b.bottom) &&
+          b.start >= b.top &&
+          b.end <= b.bottom &&
+          (!extra || extra(b)),
+      );
+    };
+
+    await page.goto(url);
+    await page.locator("#status[data-live=true]").waitFor();
+    await expectClear("initial load clears hint and zoom controls");
+
+    await page.reload();
+    await page.locator("#status[data-live=true]").waitFor();
+    await expectClear("reload clears hint and zoom controls");
+
+    await button("Fit drawing").click();
+    await expectClear("toolbar fit clears hint and zoom controls");
+
+    await button("Library").click();
+    await button("Library actions").waitFor();
+    await expectClear("Library fit clears hint, zoom controls and sidebar", (b) => b.sidebarLeft !== null && b.right <= b.sidebarLeft);
+    await page.locator(".sidebar").getByRole("button", { name: "Close", exact: true }).click();
+    await button("Library actions").waitFor({ state: "hidden" });
+
+    const cliFit = Bun.spawn(
+      [process.execPath, "cli/board.ts", "camera", JSON.stringify({ action: "fit", padding: 84, duration: 0 }), "--target", url],
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(await cliFit.exited).toBe(0);
+    await expectClear("CLI camera fit clears hint and zoom controls");
+
+    await button("Comments").click();
+    await page.getByText("No comments yet").waitFor();
+    await page.locator(".App-toolbar__extra-tools-trigger").click();
+    await page.getByText("Frame tool", { exact: false }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByText("Frame tool", { exact: false }).waitFor({ state: "hidden" });
+    await page.getByText("No comments yet").waitFor();
+
+    await button("Fit drawing").click();
+    await expectClear("fit with Comments open clears drawer, hint and zoom controls", (b) => b.commentsLeft !== null && b.right <= b.commentsLeft);
+  } finally {
+    await page.close();
+    await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 30000);

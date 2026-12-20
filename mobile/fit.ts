@@ -52,14 +52,32 @@ export function fitOffsets(
 // panel, which the client mounts in a shadow root of its own.
 const FLOATING = ".phone-dock, .comments";
 
+function isVisible(el: Element) {
+  return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+}
+
 /** How far the editor's top UI reaches down, counting what hangs below it, such as the toolbar's hint line. */
 function topUI(editor: HTMLElement) {
   const top = editor.getBoundingClientRect().top;
   let bottom = top;
   for (const node of editor.querySelectorAll('[data-viewport-ui="top"]')) {
-    if (!node.getClientRects().length) continue;
+    if (!isVisible(node)) continue;
     for (const el of [node, ...node.querySelectorAll("*")])
-      if (el.getClientRects().length) bottom = Math.max(bottom, el.getBoundingClientRect().bottom);
+      if (isVisible(el)) bottom = Math.max(bottom, el.getBoundingClientRect().bottom);
+  }
+  return bottom - top;
+}
+
+/** How far the desktop bottom footer controls (zoom, undo/redo, help) reach up into the canvas. */
+function bottomUI(editor: HTMLElement) {
+  const bottom = editor.getBoundingClientRect().bottom;
+  let top = bottom;
+  for (const node of editor.querySelectorAll(
+    ".layer-ui__wrapper__footer-left, .layer-ui__wrapper__footer-right, .footer-center",
+  )) {
+    if (!isVisible(node)) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height > 0 && rect.width > 0) top = Math.min(top, rect.top);
   }
   return bottom - top;
 }
@@ -79,8 +97,13 @@ export function visibleOffsets(api: ExcalidrawImperativeAPI, editor: HTMLElement
     const r = node.getBoundingClientRect();
     return { left: r.left - base.left, top: r.top - base.top, right: r.right - base.left, bottom: r.bottom - base.top };
   };
+  const sane = (value: number | undefined, limit: number) => (value && value > 0 && value < limit ? value : 0);
   return fitOffsets(
-    { ...ui, top: Math.max(ui.top ?? 0, topUI(editor)) },
+    {
+      ...ui,
+      top: Math.max(sane(ui.top, height), topUI(editor)),
+      bottom: Math.max(sane(ui.bottom, height), bottomUI(editor)),
+    },
     { width, height },
     floating(editor.ownerDocument).map(inside),
   );

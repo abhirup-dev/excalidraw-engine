@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { cameraShot } from "../src/board/shot.ts";
-import { frameShot, interpolateCamera, toWorld } from "../src/canvas/camera.ts";
+import { frameShot, interpolateCamera, toScreen, toWorld } from "../src/canvas/camera.ts";
 import { DEFAULT_STYLE, newElement } from "../src/canvas/edit.ts";
 import { Registry } from "../src/sidecar/boards.ts";
 
@@ -40,4 +40,35 @@ test("region focus uses the same viewport math without a synthetic element", () 
   expect(cameraShot(region, new Map())).toEqual(cameraShot({ action: "focus", ids: ["a"], padding: 100 }, scene));
   expect(() => cameraShot({ ...region, ids: ["a"] }, scene)).toThrow("without ids");
   expect(() => cameraShot({ ...region, height: 0 }, scene)).toThrow();
+});
+
+test("frameShot respects visible UI insets for fit and focus without breaking default framing", () => {
+  const tall = {
+    banner: { ...newElement("rectangle", 0, 0, DEFAULT_STYLE, "banner", 1), width: 1200, height: 90 },
+    client: { ...newElement("rectangle", 0, 940, DEFAULT_STYLE, "client", 1), width: 250, height: 60 },
+  };
+  const board = new Map(Object.entries(tall));
+  const shot = cameraShot({ action: "fit", padding: 84, duration: 0 }, board);
+  const insets = { top: 120, bottom: 72, left: 20, right: 20 };
+  const goal = frameShot(start, 1309, 990, shot, insets);
+  const [, topY] = toScreen(goal, [0, 0]);
+  const [, bottomY] = toScreen(goal, [0, 1000]);
+  expect(topY).toBeGreaterThanOrEqual(insets.top - 1e-6);
+  expect(bottomY).toBeLessThanOrEqual(990 - 84 + 1e-6);
+
+  // Even with zero explicit padding or an open side drawer, UI insets stay clear.
+  const tight = cameraShot({ action: "fit", padding: 0, duration: 0 }, board);
+  const drawer = { top: 120, bottom: 72, left: 20, right: 314 };
+  const withDrawer = frameShot(start, 1309, 990, tight, drawer);
+  const [leftX, drawerTop] = toScreen(withDrawer, [0, 0]);
+  const [rightX, drawerBottom] = toScreen(withDrawer, [1200, 1000]);
+  expect(leftX).toBeGreaterThanOrEqual(drawer.left - 1e-6);
+  expect(rightX).toBeLessThanOrEqual(1309 - drawer.right + 1e-6);
+  expect(drawerTop).toBeGreaterThanOrEqual(drawer.top - 1e-6);
+  expect(drawerBottom).toBeLessThanOrEqual(990 - drawer.bottom + 1e-6);
+
+  // Extreme insets exceeding viewport size fall back safely without invalid zoom.
+  const narrow = frameShot(start, 300, 300, shot, { top: 200, bottom: 200, left: 200, right: 200 });
+  expect(Number.isFinite(narrow.zoom)).toBe(true);
+  expect(narrow.zoom).toBeGreaterThan(0);
 });

@@ -42,28 +42,37 @@ const uid = randomId;
 function mount(file: string, api: Editor) {
   const key = "agentboards:review:v1:" + file;
   const current = () => window.currentReview ? window.currentReview() : localStorage.getItem(key);
-  const host = document.createElement("div");
-  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:9999;overflow:hidden";
-  document.body.append(host);
-  const root = host.attachShadow({ mode: "open" });
-  const style = document.createElement("style");
-  style.textContent = `
+  // Keep the canvas selection overlay above the interactive canvas (z: 2) and below
+  // Excalidraw's floating controls (z: 4), so toolbar controls like More tools stay clickable.
+  const overlayHost = document.createElement("div");
+  overlayHost.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:3;overflow:hidden";
+  document.body.append(overlayHost);
+  const overlayRoot = overlayHost.attachShadow({ mode: "open" });
+  const overlayStyle = document.createElement("style");
+  overlayStyle.textContent = `
  .ab-stage,.ab-marks{position:absolute;inset:0;overflow:hidden;touch-action:none}
  .ab-marks{pointer-events:none}
  .ab-outline{position:absolute;box-sizing:border-box;border:1.5px solid #8076ed;border-radius:6px;background:#8076ed18}
  .ab-pin{position:absolute;transform:translate(-35%,-70%);border:2px solid white;border-radius:50% 50% 50% 3px;background:#6055ce;color:white;box-shadow:0 1px 6px #15112e33;height:27px;min-width:27px;cursor:pointer;pointer-events:auto;font:600 13px system-ui}
  .ab-pin::after{content:"";position:absolute;inset:-10px;border-radius:50%}
- .ab-pin:hover,.ab-pin[aria-pressed=true]{background:#4231ae;box-shadow:0 0 0 4px #978cff66}
- .ab-note{position:absolute;left:32%;bottom:38px;transform:translateX(-50%);font:var(--ab-label, 500 14px/20px system-ui);color:var(--ab-bg,white);background:var(--ab-ink,#343149);border-radius:20px;padding:10px 16px;text-align:center;width:max-content;max-width:46%}
- .ab-note:empty{display:none}`;
+ .ab-pin:hover,.ab-pin[aria-pressed=true]{background:#4231ae;box-shadow:0 0 0 4px #978cff66}`;
   const stage = document.createElement("div"),
-    marks = document.createElement("div"),
-    note = document.createElement("div");
+    marks = document.createElement("div");
   stage.className = "ab-stage";
   marks.className = "ab-marks";
+  overlayRoot.append(overlayStyle, stage, marks);
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:999;overflow:hidden";
+  document.body.append(host);
+  const root = host.attachShadow({ mode: "open" });
+  const style = document.createElement("style");
+  style.textContent = `
+ .ab-note{position:absolute;left:32%;bottom:38px;transform:translateX(-50%);font:var(--ab-label, 500 14px/20px system-ui);color:var(--ab-bg,white);background:var(--ab-ink,#343149);border-radius:20px;padding:10px 16px;text-align:center;width:max-content;max-width:46%}
+ .ab-note:empty{display:none}`;
+  const note = document.createElement("div");
   note.className = "ab-note";
   note.role = "status";
-  root.append(style, stage, marks, note);
+  root.append(style, note);
   let visible = false,
     layer = true,
     composing = false,
@@ -151,7 +160,26 @@ function mount(file: string, api: Editor) {
     const v = api.getAppState(),
       z = v.zoom.value;
     host.hidden = !!v.openDialog;
+    overlayHost.hidden = !!v.openDialog;
     host.classList.toggle("dark", v.theme === "dark" || !!document.querySelector(".excalidraw.theme--dark"));
+    // Keep the desktop comments drawer clear of the top toolbar and bottom footer controls.
+    let panelTop = v.offsetTop + 12;
+    let panelBottom = 16;
+    const editor = document.querySelector("#editor .excalidraw") ?? document.querySelector(".excalidraw");
+    if (editor) {
+      for (const node of editor.querySelectorAll(".App-toolbar, .default-sidebar-trigger, .main-menu-trigger")) {
+        if (!node.getClientRects().length || getComputedStyle(node).visibility === "hidden") continue;
+        const r = node.getBoundingClientRect();
+        if (r.height > 0 && r.width > 0) panelTop = Math.max(panelTop, Math.ceil(r.bottom) + 8);
+      }
+      for (const node of editor.querySelectorAll(".layer-ui__wrapper__footer-right, .layer-ui__wrapper__footer-left")) {
+        if (!node.getClientRects().length || getComputedStyle(node).visibility === "hidden") continue;
+        const r = node.getBoundingClientRect();
+        if (r.height > 0 && r.width > 0) panelBottom = Math.max(panelBottom, Math.ceil(window.innerHeight - r.top) + 8);
+      }
+    }
+    host.style.setProperty("--comments-top", panelTop + "px");
+    host.style.setProperty("--comments-bottom", panelBottom + "px");
     // The canvas selection overlay must not intercept the app bar's Back button.
     if (window.reviewEditor) {
       stage.style.top = v.offsetTop + "px";
@@ -282,7 +310,7 @@ function mount(file: string, api: Editor) {
     if (panel.phone()) return [v.width, Math.max(80, v.height - panel.sheetHeight())];
     const panelWidth = matchMedia("(pointer:coarse) and (max-width:1100px)").matches
       ? Math.min(384, innerWidth * 0.44)
-      : 422;
+      : 392;
     return [Math.max(100, v.width - panelWidth), v.height];
   }
   function openPanel(fit = true) {
@@ -606,7 +634,9 @@ function mount(file: string, api: Editor) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!visible || e.composedPath().includes(root)) return;
+      if (!visible || host.hidden || e.composedPath().includes(root)) return;
+      // Let the editor's active menu handle navigation and Escape before the drawer.
+      if (document.querySelector('[role="menu"][data-state="open"]')) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -699,6 +729,7 @@ function mount(file: string, api: Editor) {
       events.abort();
       cancelAnimationFrame(frame);
       clearTimeout(timer);
+      overlayHost.remove();
       host.remove();
       delete window.agentComments;
     },

@@ -14,10 +14,10 @@
   --press: color-mix(in srgb, var(--ink) 10%, transparent);
   --ring: color-mix(in srgb, var(--accent) 60%, transparent);
   position: absolute;
-  right: 58px;
-  top: 62px;
-  bottom: 32px;
-  width: min(360px, calc(100% - 70px));
+  right: 16px;
+  top: var(--comments-top, 68px);
+  bottom: var(--comments-bottom, 60px);
+  width: min(360px, calc(100% - 32px));
   pointer-events: auto;
   display: flex;
   flex-direction: column;

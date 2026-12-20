@@ -261,6 +261,26 @@ test("manual movement cancels an already queued fit", () => {
   control.stop();
 });
 
+test("desktop bottom footer controls stay clear on fit and when Library opens", () => {
+  const desktop = { width: 1309, height: 990 };
+  const footer = 52;
+  const board = { width: 1200, height: 1000 };
+  const offsets = fitOffsets({ top: hint, bottom: footer }, desktop);
+  expect(offsets).toEqual({
+    top: hint + FIT_PADDING,
+    right: FIT_PADDING,
+    bottom: footer + FIT_PADDING,
+    left: FIT_PADDING,
+  });
+  const initial = lands(desktop, board, offsets);
+  expect(initial.top).toBeGreaterThanOrEqual(hint + FIT_PADDING - 1e-6);
+  expect(initial.bottom).toBeLessThanOrEqual(desktop.height - footer - FIT_PADDING + 1e-6);
+  // Opening Library shifts the drawing left over the zoom/undo column while keeping it above the footer.
+  const withLibrary = lands(desktop, board, fitOffsets({ top: hint, bottom: footer, right: 294 }, desktop));
+  expect(withLibrary.right).toBeLessThanOrEqual(desktop.width - 294 - FIT_PADDING + 1e-6);
+  expect(withLibrary.bottom).toBeLessThanOrEqual(desktop.height - footer - FIT_PADDING + 1e-6);
+});
+
 test("leaving a board cancels automatic fits", () => {
   const ed = editor();
   const control = follow(ed);

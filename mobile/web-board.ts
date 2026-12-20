@@ -7,6 +7,7 @@ import { restoreElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from "../client/excalidraw-binding";
 import { MAX_PRESENCE_IDS } from "../src/protocol/v2";
+import type { CameraInsets } from "../src/canvas/camera";
 import { browserCamera } from "../client/browser-camera.js";
 
 // Start validation while React mounts the editor. The session still
@@ -28,6 +29,7 @@ export function connectBoard(
   reviewStatus: (connecting: boolean) => void,
   loading: ReturnType<typeof loadSnapshot>,
   report: (status: SessionStatus) => void,
+  offsets?: () => CameraInsets,
 ) {
   const url = new URL("/v2", socketUrl).href;
   let stopped = false;
@@ -53,7 +55,7 @@ export function connectBoard(
     },
     onError: (error) => notice(String(error)),
   });
-  const camera = browserCamera(api);
+  const camera = browserCamera(api, "web", offsets);
   function discussion() {
     const ws = new WebSocket(socketUrl);
     reviews = ws;
