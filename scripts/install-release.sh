@@ -13,7 +13,9 @@ case "$1" in
   install)
     dir=$(cd "$(dirname "$0")" && pwd)
     archive="agent-boards-$tag.tar.gz"
-    (cd "$dir" && awk -v name="$archive" '$2==name' SHA256SUMS | shasum -a 256 -c -)
+    checksum=(sha256sum)
+    if ! command -v sha256sum >/dev/null; then checksum=(shasum -a 256); fi
+    (cd "$dir" && awk -v name="$archive" '$2==name' SHA256SUMS | "${checksum[@]}" -c -)
     [[ ! -e "$dest" ]] || { echo "Already installed. Use rollback $tag" >&2; exit 1; }
     mkdir "$stage/package"
     tar -xzf "$dir/$archive" -C "$stage/package"

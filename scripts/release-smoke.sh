@@ -15,12 +15,12 @@ stop_engine() {
 trap 'stop_engine; rm -rf "$home"' EXIT
 # The bridge ships beside the archive under the same manifest, which rejects a corrupt copy, and
 # the packaged file passes the Mac bridge regression instead of a fresh build.
-(cd "$dir" && shasum -a 256 -c SHA256SUMS)
+(cd "$dir" && sha256sum -c SHA256SUMS)
 [[ -n $(awk '$2=="agent-boards-bridge.js"' "$dir/SHA256SUMS") ]]
 corrupt=$(mktemp -d "$home/corrupt.XXXXXXXX")
 cp "$dir"/* "$corrupt/"
 echo >> "$corrupt/agent-boards-bridge.js"
-if (cd "$corrupt" && shasum -a 256 -c --status SHA256SUMS); then echo "Accepted corrupt bridge" >&2; exit 1; fi
+if (cd "$corrupt" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then echo "Accepted corrupt bridge" >&2; exit 1; fi
 (cd "$root" && MAC_BRIDGE_FILE="$dir/agent-boards-bridge.js" bun test mobile/mac-bridge.test.ts)
 "$(dirname "$0")/release.sh" "$other" "$home/other"
 cd "$home"

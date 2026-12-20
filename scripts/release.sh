@@ -20,4 +20,4 @@ echo "$tag" > "$stage/RELEASE"
 (cd "$stage" && bun -e 'const p=await Bun.file("package.json").json();p.version=process.argv[1];await Bun.write("package.json",JSON.stringify(p,null,2))' "${tag#v}")
 tar -C "$stage" -czf "$out/agent-boards-$tag.tar.gz" .
 cp scripts/install-release.sh "$out/"
-(cd "$out" && shasum -a 256 "agent-boards-$tag.tar.gz" install-release.sh agent-boards-bridge.js > SHA256SUMS)
+(cd "$out" && sha256sum "agent-boards-$tag.tar.gz" install-release.sh agent-boards-bridge.js > SHA256SUMS)
