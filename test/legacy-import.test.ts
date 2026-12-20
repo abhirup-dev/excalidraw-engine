@@ -4,11 +4,11 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BlobStore } from "../src/core/blobs.ts";
-import { convertRawElements, importSavedBoard, type LegacyBoard, verifyImport } from "../src/legacy/convert.ts";
 import { openDatabase } from "../src/core/schema.ts";
-import { applyTx, MAX_OPS } from "../src/core/tx.ts";
 import { SqliteStore } from "../src/core/store.ts";
-import { enginePrepare as prepare, legacyBoards, runImport } from "../src/legacy-import.ts";
+import { applyTx, MAX_OPS } from "../src/core/tx.ts";
+import { convertRawElements, importSavedBoard, type LegacyBoard, verifyImport } from "../src/legacy/convert.ts";
+import { legacyBoards, enginePrepare as prepare, runImport } from "../src/legacy-import.ts";
 import { type CanonicalElement, elementProblems, SHORTHAND_FIELDS } from "../src/protocol/index.ts";
 import { BoardSaver } from "../src/sidecar/save.ts";
 
@@ -280,7 +280,7 @@ test("a big board commits in MAX_OPS chunks; a failure after the first chunk lea
   expect(store.db.query("SELECT count(*) AS n FROM tx WHERE board = 'big'").get()).toEqual({ n: 2 });
 }, 60_000);
 
-test("an image whose data the store can't hold is imported but fails verification", async () => {
+test("unsupported images abort the board import", async () => {
   const src = tempDir();
   write(
     src,
@@ -289,10 +289,30 @@ test("an image whose data the store can't hold is imported but fails verificatio
   );
   const { store, blobs } = target();
   const saved = load(src, "svg");
-  await importSavedBoard({ store, blobs }, "svg", saved, prepare);
-  const check = await verifyImport(store, "svg", saved, prepare, blobs);
-  expect(check.ok).toBe(false);
-  expect(check.problems).toEqual(["pic: image file svg-file is not in the blob store"]);
+  await expect(importSavedBoard({ store, blobs }, "svg", saved, prepare)).rejects.toThrow("unsupported");
+  expect(store.board("svg")).toBeNull();
+}, 30_000);
+
+test("a broken snapshot cannot borrow live bytes with the same file id", async () => {
+  const src = tempDir();
+  write(
+    src,
+    "photo",
+    scene({
+      rawElements: [image("now", "same")],
+      snapshots: [
+        {
+          name: "past",
+          createdAt: "2026-01-01",
+          elements: [image("then", "same", "data:image/svg+xml;base64,PHN2Zy8+")],
+        },
+      ],
+    }),
+  );
+  const { store, blobs } = target();
+  await expect(importSavedBoard({ store, blobs }, "photo", load(src, "photo"), prepare)).rejects.toThrow("unsupported");
+  expect(store.board("photo")).toBeNull();
+  expect(blobs.snapshotFile("photo", "past", "same")).toBeNull();
 }, 30_000);
 
 test("runImport: every board in a directory, malformed files reported, sources byte-identical", async () => {
@@ -413,7 +433,7 @@ test("ordinary import saves rejected image bytes and reason", async () => {
     JSON.stringify({ type: "excalidraw", version: 2, elements: [image("pic", "file", dataURL)] }),
   );
   const result = await runImport({ from, replace: false, dryRun: false, json: false }, { boardsDir: from, storeDir });
-  expect(result.boards[0]?.dropped).toEqual(["file"]);
+  expect(result.boards[0]?.ok).toBe(false);
   expect(await Bun.file(join(storeDir, "rejected", "photo.json")).json()).toMatchObject({
     rejected: [{ fileId: "file", file: { dataURL }, reason: expect.stringContaining("base64") }],
   });

@@ -1,10 +1,11 @@
 // Supervisor units for the board engine: a systemd user service on Linux, a launchd agent on macOS. Clients never
 // spawn the engine; they ask the supervisor (`excalidraw daemon start`) and fail with the install command otherwise.
-import { serviceEnvironment } from "../config.ts";
+
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { serviceEnvironment } from "../config.ts";
 
 export const SERVICE = "agent-boards";
 export const LAUNCHD_LABEL = "dev.abhirup.agent-boards";
@@ -51,7 +52,8 @@ const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 export function launchdPlist(spec: UnitSpec, logDir: string): string {
   assertAbsolute(spec);
-  const env = Object.entries(spec.env ?? {})
+  // launchd omits Homebrew and the Tailscale app's CLI shim from its default search path.
+  const env = Object.entries({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin", ...spec.env })
     .map(([k, v]) => `      <key>${xml(k)}</key><string>${xml(v)}</string>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>

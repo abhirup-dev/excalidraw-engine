@@ -6,7 +6,7 @@
 import { Board, type BoardState, type Snapshot } from "../board/store.ts";
 import { BlobError, type BlobStore } from "../core/blobs.ts";
 import { ingest, type PrepareFn, type Raw } from "../core/ingest.ts";
-import { detachMedia, inlineFilesOf, withoutAgentFile } from "../core/media.ts";
+import { detachMedia, inlineFilesOf } from "../core/media.ts";
 import type { Store } from "../core/store.ts";
 import { type Actor, applyChunked, type Op } from "../core/tx.ts";
 import {
@@ -126,8 +126,8 @@ const fileCount = (blobs: BlobStore | undefined, board: string, elements: readon
  * Explicit offline import. All element, block and snapshot writes for the board happen
  * inside ONE `store.atomic`, chunked into transactions of at most MAX_OPS ops (applyChunked; actor
  * `{kind: "import"}`, client "import"), so a failure leaves the store as it was. A board that already has live
- * elements is `skipped` unless `replace`. Images move into `blobs`; one whose data the blob store refuses is imported
- * without it and listed in `dropped` (verifyImport then reports the missing file). Without `blobs` images stay inline.
+ * elements is `skipped` unless `replace`. Images move into `blobs`; an invalid attachment aborts the entire board.
+ * Without `blobs` images stay inline.
  */
 export async function importSavedBoard(
   target: { readonly store: Store; readonly blobs?: BlobStore | undefined },
@@ -139,18 +139,18 @@ export async function importSavedBoard(
   if (!isBoardId(board)) throw new Error(`Invalid board id ${JSON.stringify(board)}`);
   const { store, blobs } = target;
   const now = opts.now ?? Date.now;
-  const dropped = new Set<string>();
-  const failures: { fileId: string; reason: string; file: unknown }[] = [];
   const detach = (e: CanonicalElement, files: Record<string, unknown>): CanonicalElement => {
     if (!blobs) return e;
     try {
-      return detachMedia(e, blobs, board, { files });
+      // A supplied attachment must stand on its own, even if a live file has the same id.
+      if (e.type === "image" && typeof e.fileId === "string" && Object.hasOwn(files, e.fileId))
+        blobs.detach(board, e.fileId);
+      return detachMedia(e, blobs, board, { files, strict: true });
     } catch (error) {
       if (!(error instanceof BlobError)) throw error;
       const fileId = String((e as Media).fileId);
-      dropped.add(fileId);
-      failures.push({ fileId, reason: error.message, file: files[fileId] });
-      return withoutAgentFile(e);
+      opts.report?.([{ fileId, reason: error.message, file: files[fileId] }]);
+      throw error;
     }
   };
   const summary = (status: ImportStatus): LegacyImport => {
@@ -162,7 +162,7 @@ export async function importSavedBoard(
       blocks: store.blocks(board).length,
       snapshots: store.snapshots(board).length,
       files: fileCount(blobs, board, live),
-      dropped: [...dropped],
+      dropped: [],
       status,
       rev: store.board(board)?.rev ?? 0,
     };
@@ -207,12 +207,12 @@ export async function importSavedBoard(
       if (blobs)
         blobs.withSnapshotFiles(
           board,
-          content.flatMap((e) => (typeof e.fileId === "string" ? [e.fileId] : [])),
+          content.flatMap((e) => (e.type === "image" && typeof e.fileId === "string" ? [e.fileId] : [])),
           save,
         );
       else save();
     }
-    opts.report?.(failures);
+    opts.report?.([]);
   });
   return summary(existing.length ? "replaced" : "imported");
 }

@@ -22,6 +22,9 @@ test("launchd plist keeps the engine alive with absolute paths and escaped value
   expect(plist).toContain("<string>dev.abhirup.agent-boards</string>");
   expect(plist).toContain("<string>/opt/bun/1.5.0/bin/bun</string>");
   expect(plist).toContain("<string>/srv/agent-boards/src/sidecar/main.ts</string>");
+  expect(plist).toContain(
+    "<key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin</string>",
+  );
   expect(plist).toContain("<key>KeepAlive</key>");
   expect(plist).toContain("<key>RunAtLoad</key><true/>");
   expect(plist).toContain("<string>x&amp;y</string>");

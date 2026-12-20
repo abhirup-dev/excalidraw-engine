@@ -25,7 +25,7 @@ What it does per board:
    recomputed, z-order kept).
 3. Moves inline images (`customData.agentFile` or the scene's `files`) into content-addressed blobs. No stored
    element keeps `customData.agentFile`. An image whose data the blob store refuses (corrupt, over 16 MiB) is
-   imported without its bytes and listed as `dropped`; verification then reports its missing file.
+   recorded in the rejection report and aborts the whole board transaction, including snapshots.
 4. Commits the elements and `block.put` ops in transactions of at most 2000 ops (actor `{kind: "import"}`, client
    `import`), and stores each snapshot (converted the same way, its original `createdAt` kept, `rev` = the board's
    revision after the import). All of a board's writes happen in ONE SQLite transaction: a failure leaves nothing.
