@@ -728,3 +728,39 @@ test("the local board list opens an editor whose section follows the viewport", 
     await rm(scratch, { recursive: true, force: true });
   }
 }, 30000);
+
+test("desktop menu, Help, Library and untargeted comments expose usable controls", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "viewer-controls-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  try {
+    await fetch(engine.base + "/v2/boards/desktop", { method: "POST" });
+    await page.goto(engine.base + "/b/desktop");
+    await page.locator("#status[data-live=true]").waitFor();
+    await button("Canvas menu").click();
+    await page.getByRole("menuitem", { name: "Help" }).click();
+    const close = page.getByRole("dialog", { name: "Help" }).getByRole("button", { name: "Close" });
+    await close.waitFor();
+    await eventually("Help focus", () => close.evaluate(e => e === document.activeElement), Boolean);
+    await close.click();
+    await close.waitFor({ state: "hidden" });
+    const library = button("Library");
+    await library.click();
+    await button("Library actions").waitFor();
+    // macOS accessibility targets the outer button instead of its nested icon.
+    await library.dispatchEvent("pointerdown", { bubbles: true });
+    await library.evaluate(el => (el as HTMLButtonElement).click());
+    await button("Library actions").waitFor({ state: "hidden" });
+    await button("Comments").click();
+    await button("New comment").click();
+    await page.getByText(/Click a shape on the canvas to attach/).waitFor();
+    expect(await button("Link a canvas element").count()).toBe(0);
+    expect(await button("Comment").isDisabled()).toBe(true);
+  } finally {
+    await page.close();
+    await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 30000);

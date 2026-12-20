@@ -251,3 +251,13 @@ form.launch input[aria-invalid="true"] {
   border-radius: 8px;
   color: inherit;
 }
+
+.excalidraw .HelpDialog .Dialog__title .Dialog__close {
+  position: static;
+  float: right;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--color-primary);
+  border-radius: 6px;
+}

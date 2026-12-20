@@ -5,6 +5,7 @@ import {commentDiff} from "../src/protocol/comments";
 import {readReview} from "../client/annotations/model";
 import {randomId} from "../client/id";
 import "./boot";
+import { BoardMenu, EditorControls } from "./EditorControls";
 import { Contents } from "./Contents";
 import React from "react";
 import { SyncStatus } from "./SyncStatus";
@@ -220,7 +221,10 @@ function launch(raw: string) {
             }}
             theme={theme}
             handleKeyboardGlobally={true}
-          />
+          >
+            <BoardMenu />
+          </Excalidraw>
+          {ready && <EditorControls api={api} />}
         </div>
         {ready && <PhoneDock registerBack={nav.register} api={api} fit={fitAll} comment={comment} />}
       </React.Fragment>
