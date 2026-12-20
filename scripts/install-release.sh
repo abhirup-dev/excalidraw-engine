@@ -41,7 +41,9 @@ integration_links() {
     for (const [path,rel] of links) {
       const target = resolve(root,"current",rel);
       const parent = dirname(path);
-      const blocked = existsSync(parent) && !statSync(parent).isDirectory();
+      const blocked = [dirname(parent),parent].some(dir =>
+        lstatSync(dir,{throwIfNoEntry:false}) && !statSync(dir,{throwIfNoEntry:false})?.isDirectory()
+      );
       const info = !blocked && lstatSync(path,{throwIfNoEntry:false});
       if (info && info.isSymbolicLink() && readlinkSync(path) === target) continue;
       if (info || blocked) {
@@ -64,6 +66,12 @@ root=$(cd "$root" && pwd)
 dest="$root/versions/$tag"
 stage=$(mktemp -d "$root/.stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
+if [[ $integrate == 1 && -L "$root/current" && $(readlink "$root/current") == "$dest" ]]; then
+  test -x "$dest/cli/board.ts"
+  test -f "$dest/skills/excalidraw-live/SKILL.md"
+  integration_links install
+  exit 0
+fi
 case "$action" in
   install)
     dir=$(cd "$(dirname "$0")" && pwd)

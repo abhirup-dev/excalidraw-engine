@@ -75,3 +75,21 @@ test("board can open a link and reply as the selected agent without overwriting 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("invalid session metadata still permits CLI discovery and an unavailable launcher suggests a link", async () => {
+  const engine = startEngine();
+  try {
+    for (const args of [["list"], ["open", "--board", "001"]]) {
+      const child = Bun.spawn([process.execPath, "cli/board.ts", ...args, "--target", engine.origin, "--json"], {
+        env: { ...process.env, PATH: "/nonexistent", AGENT_BOARDS_ACTOR: "   ", CODEX_THREAD_ID: "é".repeat(150) },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const text = await new Response(child.stdout).text();
+      expect(await child.exited, text).toBe(args[0] === "list" ? 0 : 1);
+      if (args[0] === "open") expect(JSON.parse(text).message).toContain("board link");
+    }
+  } finally {
+    engine.stop();
+  }
+});

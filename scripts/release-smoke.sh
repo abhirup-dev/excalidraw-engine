@@ -72,6 +72,16 @@ assert_conflict_refused() {
   [[ $(readlink "$app") == "$home/app/versions/$other" ]]
 }
 mkdir -p "$home/.local/bin" "$home/.agents/skills" "$home/.claude/skills" "$home/.codex"
+rmdir "$home/.local/bin"
+ln -s "$home/missing-dir" "$home/.local/bin"
+assert_conflict_refused "dangling bin directory"
+rm "$home/.local/bin"
+mv "$home/.local" "$home/local-saved"
+echo keep >"$home/.local"
+assert_conflict_refused "non-directory grandparent"
+rm "$home/.local"
+mv "$home/local-saved" "$home/.local"
+mkdir "$home/.local/bin"
 echo "keep" >"$home/.local/bin/board"
 assert_conflict_refused "regular board file"
 [[ $(cat "$home/.local/bin/board") == "keep" ]]
@@ -103,6 +113,9 @@ ln -s "$app/cli/board.ts" "$home/.local/bin/board"
 [[ $("$home/.local/bin/board" --version) == "${tag#v}" ]]
 test -s "$home/.agents/skills/excalidraw-live/SKILL.md"
 test -s "$home/.claude/skills/excalidraw-live/SKILL.md"
+rm "$home/.local/bin/board"
+"$dir/install-release.sh" install --integrate "$tag"
+[[ $(readlink "$home/.local/bin/board") == "$app/cli/board.ts" ]]
 start_engine "$tag"
 # Give the consumer its own package scope even when TMPDIR is inside the checkout.
 mkdir -p consumer/node_modules/@abhirup-dev

@@ -120,7 +120,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
   ) {
     return compatibility(args);
   }
-  let json = args.includes("--json");
+  let json = args.slice(0, args.includes("--") ? args.indexOf("--") : args.length).includes("--json");
   const print = (data: unknown) => console.log(json ? JSON.stringify(data) : encode(data));
   let hint = "board --help";
   let cmd = args.find((a) => Object.hasOwn(commands, a)) ?? "home";
@@ -165,8 +165,9 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
     if (cmd === "link" || cmd === "open") {
       if (cmd === "open") {
         const launcher = process.platform === "darwin" ? "open" : "xdg-open";
-        const result = Bun.spawnSync([launcher, host + "/b/" + board], { stdout: "ignore", stderr: "ignore" });
-        if (!result.success) throw Error("Could not launch a browser. Use board link" + scope);
+        const binary = Bun.which(launcher);
+        const result = binary && Bun.spawnSync([binary, host + "/b/" + board], { stdout: "ignore", stderr: "ignore" });
+        if (!result || !result.success) throw Error("Could not launch a browser. Use board link" + scope);
       }
       const localShare = cmd === "link" && !o.target && !settings.target;
       const origin = localShare ? boardOrigin(runtimeConfig().port, runtimeConfig().publicOrigin, tailnet()) : host;

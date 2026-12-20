@@ -67,12 +67,17 @@ function normalized(env: Env) {
 }
 // Capture one environment per process. Explicit inputs to loadConfig remain independent for tests and tools.
 const runtime = normalized(process.env);
+function sessionActor(provider: string, id?: string) {
+  if (!id) return undefined;
+  const name = provider + "-" + id;
+  return /^[\x21-\x7e]{1,128}$/.test(name) ? name : provider;
+}
 export const settings = {
   board: runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
   actorName:
-    runtime.AGENT_BOARDS_ACTOR ||
-    (runtime.CODEX_THREAD_ID && "codex-" + runtime.CODEX_THREAD_ID) ||
-    (runtime.CLAUDE_CODE_SESSION_ID && "claude-" + runtime.CLAUDE_CODE_SESSION_ID) ||
+    runtime.AGENT_BOARDS_ACTOR?.trim() ||
+    sessionActor("codex", runtime.CODEX_THREAD_ID) ||
+    sessionActor("claude", runtime.CLAUDE_CODE_SESSION_ID) ||
     "board-cli",
   selectedBoard: runtime.BOARD || runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
   target: runtime.AGENT_BOARDS_TARGET,
