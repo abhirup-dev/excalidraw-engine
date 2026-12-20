@@ -3,6 +3,12 @@ export interface ExcalidrawSvgOptions {
     viewBackgroundColor: string;
     dark: boolean;
     padding: number;
+    region?: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
     exportingFrame?: Record<string, any> | null;
 }
 export declare function prepareScene(elements: Record<string, any>[]): Promise<Record<string, any>[]>;

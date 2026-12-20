@@ -38,7 +38,8 @@ test.each([
   [["reply", "thread", "hi", "--full"], "Unknown --full for reply"],
   [["--target=http://localhost", "doctor"], "Unknown --target for doctor"],
   [["--board=demo", "list"], "Unknown --board for list"],
-  [["block", "get", "flow", "-"], "Allowed choices are put"],
+  [["block", "unknown", "flow"], "Allowed choices are list, get, source, put, move, detach, remove"],
+  [["block", "get", "flow", "-"], "Expected block get ID"],
   [["no-such-command"], "Unknown command no-such-command"],
 ] as const)("rejects invalid argv %p", (args, message) => {
   expect(() => parse([...args])).toThrow(Usage);

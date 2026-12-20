@@ -21,7 +21,7 @@ For a new task, choose a unique ID, set BOARD in the shell and run `board create
 
 Use `board open` to launch the web editor on the current machine. Share the URL from `board link --target http://host:3077 --board design` using the engine host reachable by the recipient. Loopback links only work on the engine machine.
 
-For review, run `board comments` and read the selected thread with `board comments --full`. Reply with `board reply THREAD "Done" --if-epoch E` using the thread ID and epoch from that read. For text starting with a dash, use `board reply --if-epoch E -- THREAD "- Done"`. Check the thread before retrying an interrupted reply. The agent name comes from `AGENT_BOARDS_ACTOR`, a detected Codex or Claude session, or `board-cli`. Use `board wait --epoch E --since 2` with the latest revision to follow further comments and edits.
+Start a thread with `board comment api "Check the label" --if-epoch E`. For review, run `board comments` and read the selected thread with `board comments --full`. Reply with `board reply THREAD "Done" --if-epoch E` using the thread ID and epoch from that read. For text starting with a dash, use `board reply --if-epoch E -- THREAD "- Done"`. Check the thread before retrying an interrupted reply. The agent name comes from `AGENT_BOARDS_ACTOR`, a detected Codex or Claude session, or `board-cli`. Use `board wait --epoch E --since 2` with the latest revision to follow further comments and edits.
 
 For a bound arrow, use `board add '{"id":"flow","type":"arrow","x":0,"y":0,"start":{"id":"api"},"end":{"id":"db"}}' --dry-run` with two existing shape IDs. Check startBinding and endBinding in the preview before committing.
 
@@ -29,4 +29,14 @@ Save a checkpoint with `board snapshot before` ahead of large changes. Restore w
 
 ## Formats
 
-Use `board block put flow 'flowchart LR; A-->B'` (or `-` for stdin) for editable Mermaid, including `flowchart`, `sequence`, `gantt`, `sankey`, `pie`, `xychart`, and `mindmap`. See [structured formats](references/visual-formats-structured.md) for stdin diagram and chart examples. For screenshot annotations, run `board upload capture.png --json` on the target board. Use the returned fileId in `board image '{"id":"shot","type":"image","fileId":"FILE_ID","x":0,"y":0,"width":1440,"height":900}'` (also accepts a file or `-` for stdin). Preserve the screenshot aspect ratio. Add editable callouts after placing the image. Scale pixel coordinates by the displayed width divided by the original width, then add the image origin. Check the result with `board screenshot --format png --out review.png` or in the viewer. Upload and placement are separate writes (upload advances the revision), so refresh the revision before a guarded placement. Use `board export --json` for a portable scene with image data. The public `board` CLI has no standalone offline Mermaid conversion or local `.excalidraw` render command yet.
+Use `board block put flow 'flowchart LR; A-->B'` (or `-` for stdin) for editable Mermaid, including `flowchart`, `sequence`, `state`, `gantt`, `sankey`, `pie`, `xychart`, and `mindmap`. See [structured formats](references/visual-formats-structured.md) for stdin diagram and chart examples. Use `board block list` to discover diagrams and `board block source flow` for their source. Use `board link --share` to obtain the engine’s advertised address. With no engine, use `board mermaid flow.mmd --out flow.excalidraw` and `board render flow.excalidraw --out flow.png`.
+
+## Annotate screenshots
+
+Choose the board first, for example `export BOARD=review`. Preserve the screenshot aspect ratio. Scale screenshot pixel coordinates by displayed width divided by original width. Overlay positions are relative to the image, so omit the image origin. Preview, then repeat without `--dry-run` using the same epoch and revision.
+
+```bash
+board annotate capture.png '{"id":"shot","x":100,"y":80,"width":800,"height":600,"overlays":[{"id":"ring","type":"ellipse","x":25,"y":40,"width":90,"height":50,"strokeColor":"#e03131"}]}' --if-epoch E --if-rev 2 --dry-run
+```
+
+Image and overlays commit together. Use `board camera '{"action":"focus","x":100,"y":80,"width":800,"height":600}'` to frame the review for connected viewers. Check a dark crop with `board screenshot --region 100,80,800,600 --theme dark --scale 2 --out review.png`. Use `board export --json` for a portable scene including image data. When using `board upload` separately, refresh the revision before placing the image.

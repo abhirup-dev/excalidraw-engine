@@ -1,11 +1,15 @@
 import {
+  blockStatusSchema,
   boardListSchema,
   receiptSchema,
   cameraSchema,
+  diagramBlocksSchema,
   imageSchema,
   boardStatusSchema,
   boardElementsSchema,
 } from "../src/board/response-schema.ts";
+import { parseScreenshotRegion, SCREENSHOT_MAX_SCALE } from "../src/board/render-schema.ts";
+import { diagramBlockSchema } from "../src/protocol/blocks.ts";
 import { boardOrigin, tailnet } from "../src/sidecar/tailnet.ts";
 import { homedir } from "node:os";
 import { encode } from "@toon-format/toon";
@@ -15,7 +19,7 @@ import { isBoardId as isLocalBoardId } from "../src/protocol/elements.ts";
 import { runtimeConfig, settings } from "../src/config.ts";
 import { z } from "zod";
 import { nonnegativeIntegerText, transactionId, epoch } from "../src/protocol/fields-schema.ts";
-import { engineOrigin, jsonFields } from "./input.ts";
+import { blockRequestBody, engineOrigin, jsonFields } from "./input.ts";
 import { check, commands, help, local, parse, unscoped, Usage } from "./grammar.ts";
 import { threadSchema } from "../src/protocol/comments.ts";
 import { graphSummary } from "./graph.ts";
@@ -46,11 +50,7 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
       o.force || (b.ifRev !== undefined && b.ifEpoch),
       "Supply --if-rev N and --if-epoch E from board describe, or --force",
     );
-  if (cmd === "block") {
-    check(pos[0] === "put", "Expected block put ID SOURCE");
-    b.target = pos[1];
-    b.source = pos[2] === "-" ? await Bun.stdin.text() : pos[2];
-  }
+  if (cmd === "block") Object.assign(b, await blockRequestBody(pos, o));
   if (["snapshot", "restore"].includes(cmd)) b.name = pos[0];
   if (["delete", "update"].includes(cmd)) b.target = pos[0];
   if (commands[cmd]!.args.includes("JSON")) {
@@ -60,7 +60,8 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
     } catch {
       throw new Usage("Expected JSON, a readable JSON file or - for stdin");
     }
-    const fields = jsonFields(cmd, data);
+    const fields =
+      cmd === "annotate" ? await (await import("./annotate.ts")).annotation(pos[0]!, data) : jsonFields(cmd, data);
     if (cmd === "camera") return fields;
     for (const [key, value] of Object.entries(fields)) b[key] ??= value;
   }
@@ -72,6 +73,23 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
   if (cmd === "screenshot") {
     b.format = o.format ?? "png";
     check(["png", "svg"].includes(String(b.format)), "Use --format png or svg");
+    if (o.theme !== undefined) {
+      check(o.theme === "light" || o.theme === "dark", "Use --theme light or dark");
+      b.theme = o.theme;
+    }
+    if (o.region !== undefined) {
+      const region = parseScreenshotRegion(o.region);
+      check(region, "Use --region x,y,w,h with finite coordinates and positive width and height");
+      b.region = region;
+    }
+    if (o.scale !== undefined) {
+      const scale = o.scale.trim() ? Number(o.scale) : Number.NaN;
+      check(
+        Number.isFinite(scale) && scale >= 1 && scale <= SCREENSHOT_MAX_SCALE,
+        `Use --scale between 1 and ${SCREENSHOT_MAX_SCALE}`,
+      );
+      b.scale = scale;
+    }
   }
   if (commands[cmd]!.flags.includes("tx-id")) {
     b.id = o["tx-id"] ?? b.id ?? crypto.randomUUID();
@@ -134,6 +152,12 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       print(help(cmd));
       return 0;
     }
+    if (cmd === "mermaid" || cmd === "render") {
+      check(o.out, "Supply --out FILE or --out -");
+      check(!(o.json && o.out === "-"), "Use a file output with --json");
+      await (await import("./file-cli.ts")).runFile(cmd, pos[0]!, o, print);
+      return 0;
+    }
     if (local.has(cmd)) {
       const data = await operate(cmd, pos[0]);
       print(data);
@@ -167,7 +191,9 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       check(number(o.timeout, "timeout") <= 60000, "--timeout maximum is 60000");
       query.set("timeout", o.timeout);
     }
+    const blockRead = cmd === "block" && ["list", "get", "source"].includes(pos[0]!);
     if (cmd === "get") query.set("id", pos[0]!);
+    if (blockRead && pos[0] !== "list") query.set("target", pos[1]!);
     if (cmd === "link" || cmd === "open") {
       if (cmd === "open") {
         const launcher = process.platform === "darwin" ? "open" : "xdg-open";
@@ -175,19 +201,31 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         const result = binary && Bun.spawnSync([binary, host + "/b/" + board], { stdout: "ignore", stderr: "ignore" });
         if (!result || !result.success) throw Error("Could not launch a browser. Use board link" + scope);
       }
+      if (o.share && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+        const health = await fetch(host + "/v2/health", { signal: AbortSignal.timeout(4000) });
+        const advertised = z.object({ shareOrigin: engineOrigin }).safeParse(await health.json());
+        if (!health.ok || !advertised.success) throw Error("Engine has no shareable address. Check board doctor.");
+        print({ board, url: advertised.data.shareOrigin.origin + "/b/" + board });
+        return 0;
+      }
       const localShare = cmd === "link" && !o.target && !settings.target;
       const origin = localShare ? boardOrigin(runtimeConfig().port, runtimeConfig().publicOrigin, tailnet()) : host;
       print({ board, url: origin + "/b/" + board });
       return 0;
     }
     if (cmd === "export") query.set("portable", "1");
-    const route =
-      (
-        { apply: "tx", restore: "restore-snapshot", unarchive: "restore", create: "", archive: "" } as Record<
-          string,
-          string
-        >
-      )[cmd] ?? cmd;
+    const route = blockRead
+      ? "blocks"
+      : ((
+          {
+            annotate: "append",
+            apply: "tx",
+            restore: "restore-snapshot",
+            unarchive: "restore",
+            create: "",
+            archive: "",
+          } as Record<string, string>
+        )[cmd] ?? cmd);
     const upload = cmd === "upload" ? Bun.file(pos[0]!) : undefined;
     if (upload) {
       check(await upload.exists(), "Image file does not exist");
@@ -199,7 +237,8 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
     const method =
       cmd === "archive"
         ? "DELETE"
-        : ["home", "list", "status", "describe", "comments", "get", "export", "changes", "wait", "log"].includes(cmd)
+        : blockRead ||
+            ["home", "list", "status", "describe", "comments", "get", "export", "changes", "wait", "log"].includes(cmd)
           ? "GET"
           : "POST";
     const body: Data | undefined = method === "POST" && !upload ? await payload(cmd, pos, o) : undefined;
@@ -244,7 +283,11 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
     const data = response.data;
     if (!res.ok) {
       if (res.status === 404) hint = "board list --target " + host;
-      if (res.status === 409) hint = "board describe" + scope;
+      if (res.status === 409)
+        hint =
+          cmd === "block" && data.code === "conflict" && pos[1]
+            ? "board block get " + pos[1] + scope
+            : "board describe" + scope;
       print({
         code: data.code ?? "request_failed",
         message: data.message ?? data.error ?? res.statusText,
@@ -303,7 +346,8 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
     } else if (method === "GET" || cmd === "reply" || cmd === "comment") {
       if (!boardStatusSchema.safeParse(data).success || data.board !== board) throw invalid();
     }
-    if (cmd === "comment" && (!z.uuid().safeParse(data.thread).success || !z.uuid().safeParse(data.message).success)) throw invalid();
+    if (cmd === "comment" && (!z.uuid().safeParse(data.thread).success || !z.uuid().safeParse(data.message).success))
+      throw invalid();
     if (cmd === "reply" && (data.thread !== pos[0] || !z.uuid().safeParse(data.message).success)) throw invalid();
     if (cmd === "camera" && !cameraSchema.safeParse(data).success) throw invalid();
     if (cmd === "create" && (data.id !== board || !boardStatusSchema.safeParse({ ...data, board: data.id }).success))
@@ -325,8 +369,21 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
     if (cmd === "screenshot" && o.out) {
       const bytes = data.format === "svg" ? String(data.data) : Buffer.from(String(data.data), "base64");
       await Bun.write(o.out, bytes);
-      print({ file: o.out, width: data.width, height: data.height });
+      const warnings = Array.isArray(data.warnings) && data.warnings.length ? { warnings: data.warnings } : {};
+      print({ file: o.out, width: data.width, height: data.height, ...warnings });
       return 0;
+    }
+    if (cmd === "block" && !blockRead && !data.duplicate) {
+      if (pos[0] === "put") {
+        if (!blockStatusSchema.safeParse(data.status).success) throw invalid();
+        const block = diagramBlockSchema.safeParse(data.block);
+        if (!block.success || block.data.id !== pos[1]) throw invalid();
+      } else if (pos[0] === "move") {
+        const block = diagramBlockSchema.safeParse(data.block);
+        if (!block.success || block.data.id !== pos[1]) throw invalid();
+      } else if (!z.literal(pos[0] === "detach").safeParse(data.detached).success) {
+        throw invalid();
+      }
     }
     if (body?.id !== undefined && !data.dryRun) {
       print({
@@ -337,6 +394,13 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         touched: data.touched,
         duplicate: data.duplicate ?? false,
         warnings: data.warnings,
+        ...(cmd === "block"
+          ? {
+              ...(data.status !== undefined ? { status: data.status } : {}),
+              ...(data.block !== undefined ? { block: data.block } : {}),
+              ...(data.detached !== undefined ? { detached: data.detached } : {}),
+            }
+          : {}),
       });
       return 0;
     }
@@ -348,6 +412,41 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         ...(o.epoch ? ["--epoch", o.epoch] : []),
         ...(o.since ? ["--since", o.since] : []),
       ].join(" ") + scope;
+    if (blockRead) {
+      if (pos[0] === "list") {
+        const parsed = diagramBlocksSchema.safeParse(data.blocks);
+        if (!parsed.success) throw invalid();
+        if (o.json || o.full) {
+          print(data);
+          return 0;
+        }
+        const blocks = parsed.data;
+        print({
+          board,
+          rev: data.rev,
+          epoch: data.epoch,
+          total: blocks.length,
+          blocks: blocks.map((b) => ({ id: b.id, x: b.x, y: b.y, elements: b.members.length })),
+          help: blocks.length
+            ? [rerun + " --full", "board block get <id>" + scope, "board block source <id>" + scope]
+            : ["No blocks on this board"],
+        });
+        return 0;
+      }
+      const parsed = diagramBlockSchema.safeParse(data.block);
+      if (!parsed.success || parsed.data.id !== pos[1]) throw invalid();
+      if (pos[0] === "source") {
+        if (o.json) print({ board, rev: data.rev, epoch: data.epoch, id: parsed.data.id, source: parsed.data.source });
+        else process.stdout.write(parsed.data.source);
+        return 0;
+      }
+      print(o.json || o.full ? data : preview(data, rerun));
+      return 0;
+    }
+    if (cmd === "block") {
+      print(data);
+      return 0;
+    }
     if (cmd === "comments") {
       const parsed = z.array(threadSchema).safeParse(data.comments);
       if (!parsed.success) throw invalid();
@@ -370,6 +469,43 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         help: threads.length
           ? [rerun + " --full", "board reply <thread> <text> --if-epoch " + data.epoch + scope]
           : ["No comments on this board", "board comment <id> <text> --if-epoch " + data.epoch + scope],
+      });
+      return 0;
+    }
+    if (!o.json && !o.full && (cmd === "changes" || cmd === "wait")) {
+      const change = z
+        .object({
+          elements: z.array(z.object({ id: z.string(), type: z.string(), isDeleted: z.boolean().optional() })),
+          blocks: z.array(z.unknown()),
+          comments: z.array(z.unknown()),
+          files: z.record(z.string(), z.unknown()),
+        })
+        .safeParse(data);
+      if (!change.success) throw invalid();
+      const { elements, blocks, files, comments } = change.data;
+      print({
+        board,
+        rev: data.rev,
+        epoch: data.epoch,
+        timedOut: data.timedOut,
+        changed: elements.length,
+        blocks: blocks.length,
+        files: Object.keys(files).length,
+        comments: comments.length,
+        elements: elements.slice(0, 50).map((e) => ({ id: e.id, type: e.type, deleted: !!e.isDeleted })),
+        help: [rerun + " --full"],
+      });
+      return 0;
+    }
+    if (cmd === "log" && !o.json && !o.full) {
+      const entries = z.array(z.looseObject({ summary: z.unknown() })).parse(data.entries);
+      print({
+        board,
+        total: entries.length,
+        entries: entries
+          .slice(0, 50)
+          .map((e) => ({ ...e, actor: JSON.stringify(e.actor), summary: JSON.stringify(e.summary) })),
+        help: [rerun + " --full"],
       });
       return 0;
     }

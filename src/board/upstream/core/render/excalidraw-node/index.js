@@ -24,11 +24,78 @@ export async function prepareScene(elements) {
     const mod = await loadExcalidrawNode();
     return placeArrowLabels(alignContainerLabels(mod.prepareServerScene(elements.map(withDeterministicSeeds)), elements));
 }
+function regionMarker(preparedElements, region, markerLink) {
+    const ids = new Set(preparedElements.map((el) => el.id));
+    let id = '__region_crop_marker__';
+    while (ids.has(id))
+        id = `__region_crop_marker_${Math.random().toString(36).slice(2)}__`;
+    return {
+        id,
+        type: 'rectangle',
+        x: region.x,
+        y: region.y,
+        width: region.width,
+        height: region.height,
+        angle: 0,
+        strokeColor: 'transparent',
+        backgroundColor: 'transparent',
+        fillStyle: 'solid',
+        strokeWidth: 0,
+        strokeStyle: 'solid',
+        roughness: 0,
+        opacity: 0,
+        groupIds: [],
+        frameId: null,
+        roundness: null,
+        seed: 1,
+        version: 1,
+        versionNonce: 1,
+        isDeleted: false,
+        boundElements: null,
+        updated: 1,
+        link: markerLink,
+        locked: false,
+    };
+}
+function cropSvgToRegion(svg, region, markerLink, background) {
+    const anchor = [...svg.querySelectorAll('a')].findLast((node) => node.getAttribute('href') === markerLink);
+    const transform = anchor?.firstElementChild?.getAttribute('transform') ?? '';
+    const match = transform.match(/translate\(\s*([^\s,)]+)[\s,]+([^\s,)]+)\s*\)/);
+    if (!anchor || !match)
+        throw new Error('Failed to locate screenshot region in exported SVG');
+    const vx = Number(match[1]);
+    const vy = Number(match[2]);
+    if (!Number.isFinite(vx) || !Number.isFinite(vy))
+        throw new Error('Failed to resolve screenshot region coordinates');
+    anchor.remove();
+    if (background) {
+        const bg = [...svg.children].find(
+            (child) =>
+                child.tagName.toLowerCase() === 'rect' &&
+                child.getAttribute('x') === '0' &&
+                child.getAttribute('y') === '0' &&
+                !child.hasAttribute('transform'),
+        );
+        if (bg) {
+            bg.setAttribute('x', `${vx}`);
+            bg.setAttribute('y', `${vy}`);
+            bg.setAttribute('width', `${region.width}`);
+            bg.setAttribute('height', `${region.height}`);
+        }
+    }
+    svg.setAttribute('viewBox', `${vx} ${vy} ${region.width} ${region.height}`);
+    svg.setAttribute('width', `${region.width}`);
+    svg.setAttribute('height', `${region.height}`);
+}
 export async function renderSvgWithExcalidraw(preparedElements, files, options) {
     const mod = await loadExcalidrawNode();
     const win = getDomWindow();
+    const region = options.region;
+    const markerLink = region ? `https://region-crop.excalidraw.invalid/${crypto.randomUUID()}` : null;
+    const baseElements = labelsForSvg(preparedElements);
+    const elements = region && markerLink ? [...baseElements, regionMarker(baseElements, region, markerLink)] : baseElements;
     const svg = await mod.exportToSvg({
-        elements: labelsForSvg(preparedElements),
+        elements,
         appState: {
             exportBackground: options.background,
             viewBackgroundColor: options.viewBackgroundColor,
@@ -39,11 +106,14 @@ export async function renderSvgWithExcalidraw(preparedElements, files, options) 
             frameRendering: { enabled: true, name: true, outline: true, clip: true }
         },
         files,
-        exportPadding: options.padding,
+        exportPadding: region ? 0 : options.padding,
         exportingFrame: options.exportingFrame ?? null,
         skipInliningFonts: true,
         renderEmbeddables: false
     });
+    if (region && markerLink) {
+        cropSvgToRegion(svg, region, markerLink, options.background);
+    }
     // Excalidraw sets an explicit xmlns attribute; jsdom's serializer also emits
     // the namespace declaration, producing a duplicate attribute that XML
     // parsers reject. Browsers dedupe it, so drop the explicit one here.

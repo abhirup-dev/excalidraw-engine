@@ -5,19 +5,97 @@ import { startEngine } from "./support/v2-engine.ts";
 
 test("V2 contracts match the v0.2.0 baseline", async () => {
   const baseline = await Bun.file(new URL("./fixtures/v2-0.2.0.json", import.meta.url)).json();
-  // The upload command uses the existing board files endpoint. Keep every released signature frozen.
-  expect(baseline.cli).not.toHaveProperty("upload");
+  // Explicit CLI additions. HTTP and socket contracts still match the original fixture.
+  expect(parse(["block", "put", "demo", "flowchart LR; A-->B"]).pos).toEqual(["put", "demo", "flowchart LR; A-->B"]);
   expect(contract()).toEqual({
     ...baseline,
     cli: {
       ...baseline.cli,
+
+      mermaid: {
+        usage: "board mermaid [options] <FILE>",
+        flags: [
+          "--elbow",
+          "--font-size <N>",
+          "--format <TYPE>",
+          "--json",
+          "--out <FILE>",
+          "--padding <N>",
+          "--scale <N>",
+          "--theme <THEME>",
+          "--transparent",
+          "-h, --help",
+        ],
+      },
+      render: {
+        usage: "board render [options] <FILE>",
+        flags: [
+          "--all-frames",
+          "--format <TYPE>",
+          "--frame-id <ID>",
+          "--json",
+          "--out <FILE>",
+          "--padding <N>",
+          "--scale <N>",
+          "--theme <THEME>",
+          "--transparent",
+          "-h, --help",
+        ],
+      },
+      link: {
+        usage: "board link [options]",
+        flags: ["--board <ID>", "--json", "--share", "--target <URL>", "-h, --help"],
+      },
       comment: {
         usage: "board comment [options] <ID> <TEXT>",
         flags: ["--board <ID>", "--if-epoch <ID>", "--json", "--target <URL>", "-h, --help"],
       },
+      annotate: {
+        usage: "board annotate [options] <FILE> <JSON>",
+        flags: [
+          "--board <ID>",
+          "--dry-run",
+          "--if-epoch <ID>",
+          "--if-rev <N>",
+          "--json",
+          "--target <URL>",
+          "--tx-id <ID>",
+          "-h, --help",
+        ],
+      },
       upload: {
         usage: "board upload [options] <FILE>",
         flags: ["--board <ID>", "--json", "--target <URL>", "-h, --help"],
+      },
+      block: {
+        usage: "board block [options] <OP> [ID] [SOURCE]",
+        flags: [
+          "--at <X,Y>",
+          "--board <ID>",
+          "--dry-run",
+          "--expect-source <SOURCE>",
+          "--full",
+          "--if-epoch <ID>",
+          "--if-rev <N>",
+          "--json",
+          "--target <URL>",
+          "--tx-id <ID>",
+          "-h, --help",
+        ],
+      },
+      screenshot: {
+        usage: "board screenshot [options]",
+        flags: [
+          "--board <ID>",
+          "--format <TYPE>",
+          "--json",
+          "--out <FILE>",
+          "--region <X,Y,W,H>",
+          "--scale <N>",
+          "--target <URL>",
+          "--theme <THEME>",
+          "-h, --help",
+        ],
       },
     },
   });

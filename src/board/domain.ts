@@ -131,9 +131,14 @@ export interface Image {
 export async function screenshot(elements: readonly BoardElement[], o: Body): Promise<Image> {
   const parsed = screenshotOptionsSchema.safeParse(o);
   if (!parsed.success) throw new BoardError(parsed.error.issues[0]?.message ?? "Invalid screenshot options");
-  const { renderer, ...options } = parsed.data;
+  const { renderer, theme, ...options } = parsed.data;
   if (renderer === "browser") throw new BoardError("renderer browser is not available: boards render headless");
-  const r = await render(elements, options, collectFiles(elements));
+  const dark = theme !== undefined ? theme === "dark" : options.dark;
+  const r = await render(
+    elements,
+    { ...options, ...(dark === undefined ? {} : { dark }) },
+    collectFiles(elements),
+  );
   return {
     format: r.format,
     data: r.data,

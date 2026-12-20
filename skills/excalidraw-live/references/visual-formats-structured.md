@@ -64,18 +64,16 @@ For Sankey, check input totals. Add native value labels if each ribbon needs a n
 Only `flowchart`, `swimlane`, `sequence`, `class`, `state`, `sankey`, and `mindmap` emit stable
 `:anchor:` node IDs across regenerations; `pie`, `xychart`, and `gantt` emit ephemeral `:part:` IDs.
 
-## Current offline limits
+## Offline conversion
 
-The public `board` CLI requires a running engine and does not yet expose standalone offline Mermaid
-conversion or local `.excalidraw` rendering (unlike `herdr-draw mermaid convert` and `herdr-draw render`).
-To render or export via `board`, place the diagram on a board and use `board screenshot --format png|svg --out FILE`
-or `board export --json`.
+Use `board mermaid input.mmd --out diagram.excalidraw` for editable shapes and `board render diagram.excalidraw --out diagram.svg` for an image. Use live blocks when the source needs to stay attached. Read `board block source release > current.mmd`, edit a copy and use `board block put release revised.mmd --expect-source current.mmd`.
+
 ## Choose the edit by what changes
 
 | Request | Approach |
 |---|---|
 | Change the flow, message order, task dependencies, or quantities | Edit the affected block source with a guarded `put`. |
-| Move an entire diagram | POST to `/v2/boards/<id>/block` with a unique transaction ID, target, action `move`, x and y. Move separate annotations or borders alongside it as needed. |
+| Move an entire diagram | Use `board block move release --at 100,200`. Move separate annotations or borders alongside it as needed. |
 | Bend an arrow, adjust a label visually, or restyle one shape | Use [native element edits](canvas.md#elements) on the current ID. Keep the block attached for occasional touch-ups. |
 | Add notes, borders, or links between blocks | Create independent native elements with their own IDs. Bind arrows to node IDs found via `describe`. |
 
@@ -101,4 +99,4 @@ and rebind replaced endpoints. Screenshot the whole scene to check spacing, labe
 
 ## Hand off a block to native edits
 
-Save a checkpoint first. POST to `/v2/boards/<id>/block` with a unique transaction ID, target and action `detach`. Inspect the surviving IDs with `board describe` before editing any shapes or bindings. See the [HTTP contract](../../../docs/HTTP-v2.md).
+Save a checkpoint first. Run `board block detach release` to keep the shapes. Use `board block remove release` to delete them. Inspect the surviving IDs with `board describe` before editing any shapes or bindings.

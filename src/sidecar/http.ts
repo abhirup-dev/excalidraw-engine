@@ -106,6 +106,7 @@ export function sidecarFetch(
         return Response.json({
           service: SIDECAR_SERVICE,
           status: "healthy",
+          shareOrigin: LOOPBACK_HOSTS.includes(new URL(req.url).hostname) ? opts.shareOrigin?.() : undefined,
           ...BUILD,
           engine: BUILD,
           agentApi: 1, // Shorthand write receipts are independent of the socket protocol.

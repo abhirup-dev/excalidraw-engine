@@ -19,6 +19,7 @@ type Graph = {
   board: string;
   rev: number;
   epoch?: string;
+  canonicalCount?: number;
   elements: Node[];
   comments: Thread[];
   blocks: { id: string; members: string[] }[];
@@ -36,6 +37,7 @@ export function graphSummary(graph: Graph, command: string) {
     rev,
     epoch: graph.epoch,
     total: elements.length,
+    canonicalIncludingLabels: graph.canonicalCount,
     ...(lastHumanEdit ? { lastHumanEdit } : {}),
     elements: elements.slice(0, 50).map((e) => ({
       id: e.id,

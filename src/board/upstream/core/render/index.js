@@ -12,13 +12,55 @@ export class RenderError extends Error {
 export const MAX_SCALE = 4;
 export const DEFAULT_PADDING = 10;
 export const DEFAULT_MAX_DIMENSION = 8192;
+export const DEFAULT_MAX_PIXELS = 33_554_432;
 export function maxDimension() {
     const raw = settings.renderMaxDim;
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_DIMENSION;
 }
+export function maxPixels(limit = maxDimension()) {
+    return Math.min(DEFAULT_MAX_PIXELS, limit * limit);
+}
+function validateRegion(region) {
+    if (region === undefined)
+        return undefined;
+    if (!region || typeof region !== 'object' || Array.isArray(region)) {
+        throw new RenderError('region must have finite x, y and positive width, height');
+    }
+    const { x, y, width, height } = region;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        throw new RenderError('region must have finite x, y and positive width, height');
+    }
+    return { x, y, width, height };
+}
+function checkRegionBounds(region, format, scale) {
+    const limit = maxDimension();
+    if (region.width > limit || region.height > limit) {
+        throw new RenderError(`region (${Math.ceil(region.width)}x${Math.ceil(region.height)}) exceeds maximum dimension ${limit}px`);
+    }
+    if (format !== 'png')
+        return;
+    const outWidth = Math.ceil(region.width * scale);
+    const outHeight = Math.ceil(region.height * scale);
+    if (Math.round(region.width * scale) < 1 || Math.round(region.height * scale) < 1) {
+        throw new RenderError('region output must be at least 1x1 pixels');
+    }
+    if (outWidth > limit || outHeight > limit) {
+        throw new RenderError(`screenshot output (${outWidth}x${outHeight}) exceeds maximum dimension ${limit}px; use a smaller region or lower scale`);
+    }
+    const pixelLimit = maxPixels(limit);
+    if (outWidth * outHeight > pixelLimit) {
+        throw new RenderError(`screenshot output (${outWidth}x${outHeight}) exceeds maximum pixel budget (${pixelLimit}); use a smaller region or lower scale`);
+    }
+}
 export function validateRenderOptions(options) {
     if (options.format !== 'png' && options.format !== 'svg') {
         throw new RenderError('format must be "png" or "svg"');
+    }
+    if (options.theme !== undefined && options.theme !== 'light' && options.theme !== 'dark') {
+        throw new RenderError('theme must be "light" or "dark"');
+    }
+    if (options.dark !== undefined && options.theme !== undefined && options.dark !== (options.theme === 'dark')) {
+        throw new RenderError('theme and dark disagree');
     }
     const scale = options.scale ?? 1;
     if (!Number.isFinite(scale) || scale < 1 || scale > MAX_SCALE) {
@@ -31,17 +73,26 @@ export function validateRenderOptions(options) {
     if (options.elementIds && options.frameId) {
         throw new RenderError('elementIds and frameId are mutually exclusive');
     }
+    const region = validateRegion(options.region);
+    if (region && options.frameId) {
+        throw new RenderError('region and frameId are mutually exclusive');
+    }
     if (options.elementIds && (!Array.isArray(options.elementIds) || options.elementIds.length === 0)) {
         throw new RenderError('elementIds must be a non-empty array of element ids');
     }
+    if (region) {
+        checkRegionBounds(region, options.format, scale);
+    }
+    const dark = options.theme !== undefined ? options.theme === 'dark' : (options.dark ?? false);
     return {
         format: options.format,
         background: options.background ?? true,
         viewBackgroundColor: options.viewBackgroundColor ?? '#ffffff',
-        dark: options.dark ?? false,
+        dark,
         scale,
         padding,
         embedFonts: options.embedFonts ?? true,
+        region,
         elementIds: options.elementIds,
         frameId: options.frameId,
         systemFonts: options.systemFonts
@@ -70,8 +121,8 @@ export function findFrame(elements, frameId) {
 }
 function svgDimensions(svg) {
     const root = svg.match(/^<svg[^>]*>/)?.[0] ?? '';
-    const width = Number(root.match(/\swidth="([\d.]+)"/)?.[1]);
-    const height = Number(root.match(/\sheight="([\d.]+)"/)?.[1]);
+    const width = Number(root.match(/\swidth="([^"]+)"/)?.[1]);
+    const height = Number(root.match(/\sheight="([^"]+)"/)?.[1]);
     return { width: Number.isFinite(width) ? width : 0, height: Number.isFinite(height) ? height : 0 };
 }
 export async function renderScene(scene, rawOptions) {
@@ -85,6 +136,7 @@ export async function renderScene(scene, rawOptions) {
         viewBackgroundColor: options.viewBackgroundColor,
         dark: options.dark,
         padding: options.padding,
+        region: options.region,
         exportingFrame
     });
     const fontEntries = collectFontEntriesFromSvg(svg);
@@ -100,11 +152,29 @@ export async function renderScene(scene, rawOptions) {
     let scale = options.scale;
     const largest = Math.max(width, height);
     const limit = maxDimension();
-    if (largest > 0 && largest * scale > limit) {
+    const pixelLimit = maxPixels(limit);
+    const area = width * height;
+    const edgeScale = largest > 0 && largest * scale > limit ? limit / largest : scale;
+    const pixelScale = area > 0 && area * scale * scale > pixelLimit ? Math.sqrt(pixelLimit / area) : scale;
+    const capped = Math.min(scale, edgeScale, pixelScale);
+    if (capped < scale) {
+        if (options.region) {
+            throw new RenderError(`screenshot output (${Math.ceil(width * scale)}x${Math.ceil(height * scale)}) exceeds safe render limits (${limit}px max edge, ${pixelLimit} max pixels); use a smaller region or lower scale`);
+        }
         // May go below 1 when the scene itself is larger than the limit; the cap
         // exists to bound memory, so the image shrinks rather than failing.
-        scale = Math.max(0.1, Math.floor((limit / largest) * 1000) / 1000);
-        warnings.push(`scale reduced to ${scale} so the image stays within ${limit}px`);
+        scale = Math.floor(capped * 1000) / 1000;
+        if (scale <= 0 || Math.round(width * scale) < 1 || Math.round(height * scale) < 1) {
+            throw new RenderError(`scene dimensions (${Math.ceil(width)}x${Math.ceil(height)}) cannot fit within ${limit}px; pass a region to render part of the board`);
+        }
+        warnings.push(
+            pixelScale < edgeScale
+                ? `scale reduced to ${scale} so the image stays within ${pixelLimit} pixels`
+                : `scale reduced to ${scale} so the image stays within ${limit}px`,
+        );
+    }
+    if (Math.round(width * scale) < 1 || Math.round(height * scale) < 1) {
+        throw new RenderError('screenshot output must be at least 1x1 pixels');
     }
     const loadSystemFonts = options.systemFonts ?? needsSystemFonts(elements);
     if (loadSystemFonts && options.systemFonts === undefined) {

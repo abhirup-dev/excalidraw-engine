@@ -22,11 +22,16 @@ export function cameraShot(body: Record<string, unknown>, scene: ReadonlyMap<str
     y: xy ? (parsed.data.y ?? 0) : 0,
   };
   if (zoom !== undefined) shot.zoom = zoom;
+  const { x, y, width, height } = parsed.data;
+  if (action === "focus" && x !== undefined && y !== undefined && width !== undefined && height !== undefined) {
+    shot.bounds = { minX: x, minY: y, maxX: x + width, maxY: y + height };
+    return shot;
+  }
   if (action === "focus" || action === "fit") {
     let order = [...scene.values()];
     if (action === "focus") {
       if (!ids?.length || ids.some((id) => !scene.has(id)))
-        throw new BoardError("Focus requires existing element IDs. Use canvas describe.");
+        throw new BoardError("Focus requires existing element IDs. Use board describe.");
       order = ids.map((id) => scene.get(id)!);
     }
     const bounds = sceneBounds(order);

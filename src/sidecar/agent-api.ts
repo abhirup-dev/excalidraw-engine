@@ -202,6 +202,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           return Response.json({
             ...meta,
             elements: elements.map(readView),
+            canonicalCount: boards.info(id).elements,
             warnings: layoutWarnings(elements),
             blocks: board.blocks(),
             lastHumanEdit: boards.lastHumanEdit(id),
@@ -366,20 +367,20 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
         .read(id)
         .agentState()
         .elements.filter((e) => !touched.includes(e.id));
-      for (const e of result.elements)
-        if (
-          !e.isDeleted &&
-          e.type !== "text" &&
-          other.some(
-            (o) =>
-              o.type !== "text" &&
-              e.x < o.x + o.width &&
-              o.x < e.x + e.width &&
-              e.y < o.y + o.height &&
-              o.y < e.y + e.height,
-          )
-        )
-          warnings.push(e.id + " overlaps an existing element");
+      for (const e of result.elements) {
+        if (e.isDeleted || e.type === "text") continue;
+        const collision = other.find(
+          (o) =>
+            o.type !== "text" &&
+            !(o.type === "image" && customData(e)?.annotationOf === o.id) &&
+            !(e.type === "image" && customData(o)?.annotationOf === e.id) &&
+            e.x < o.x + o.width &&
+            o.x < e.x + e.width &&
+            e.y < o.y + o.height &&
+            o.y < e.y + e.height,
+        );
+        if (collision) warnings.push(e.id + " overlaps " + collision.type + " " + collision.id);
+      }
     }
     // `view` is empty unless this request ran the edit: a replayed receipt never reports later state as its result.
     return Response.json({

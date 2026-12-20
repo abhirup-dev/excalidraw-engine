@@ -1,27 +1,12 @@
 // Browserless file commands. They share the live board's converter and renderer.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
-import { compileMermaidBlock } from "./mermaid-block.ts";
-import { prepare, render } from "./render.ts";
-import { sceneFile } from "./scene-file.ts";
+import { Usage as UsageError } from "./grammar.ts";
+import { compileMermaidBlock } from "../src/board/mermaid-block.ts";
+import { prepare, render } from "../src/board/render.ts";
+import { sceneFile } from "../src/board/scene-file.ts";
 
-const flags = {
-  help: { type: "boolean", short: "h" },
-  out: { type: "string" },
-  format: { type: "string" },
-  padding: { type: "string" },
-  scale: { type: "string" },
-  theme: { type: "string" },
-  transparent: { type: "boolean" },
-  elbow: { type: "boolean" },
-  "font-size": { type: "string" },
-  "frame-id": { type: "string" },
-  "all-frames": { type: "boolean" },
-} as const;
-
-class UsageError extends Error {}
-
+type Options = Record<string, string>;
 function read(path: string): string {
   return readFileSync(path === "-" ? 0 : path, "utf8");
 }
@@ -29,10 +14,6 @@ function read(path: string): string {
 function write(path: string, data: string | Buffer): void {
   if (path === "-") process.stdout.write(data);
   else writeFileSync(path, data);
-}
-
-function summary(out: string, fields: Record<string, unknown>): void {
-  if (out !== "-") process.stdout.write(`${JSON.stringify({ file: resolve(out), ...fields })}\n`);
 }
 
 function numeric(value: string | undefined, fallback: number, name: string): number {
@@ -53,15 +34,6 @@ function inferFormat(out: string, mermaid: boolean): string {
   return mermaid ? "excalidraw" : "png";
 }
 
-function parseOptions(args: string[]) {
-  try {
-    return parseArgs({ args, allowPositionals: true, options: flags });
-  } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
-  }
-}
-
-type Options = ReturnType<typeof parseOptions>["values"];
 type Scene = {
   elements: Record<string, unknown>[];
   files: Record<string, unknown>;
@@ -97,7 +69,16 @@ async function readScene(input: string, mermaid: boolean, values: Options): Prom
   return { elements: scene.elements, files: object(scene.files), appState: object(scene.appState) };
 }
 
-async function writeImages(out: string, format: "svg" | "png", scene: Scene, values: Options): Promise<void> {
+async function writeImages(
+  out: string,
+  format: "svg" | "png",
+  scene: Scene,
+  values: Options,
+  print: (data: unknown) => void,
+): Promise<void> {
+  const summary = (fields: Record<string, unknown>) => {
+    if (out !== "-") print({ file: resolve(out), ...fields });
+  };
   const { appState, elements, files } = scene;
   const theme = values.theme;
   if (theme !== undefined && theme !== "light" && theme !== "dark")
@@ -116,7 +97,7 @@ async function writeImages(out: string, format: "svg" | "png", scene: Scene, val
     write(file, format === "svg" ? result.data : Buffer.from(result.data, "base64"));
     return { width: result.width, height: result.height };
   };
-  if (!values["all-frames"]) return summary(out, { format, ...(await image(out, values["frame-id"])) });
+  if (!values["all-frames"]) return summary({ format, ...(await image(out, values["frame-id"])) });
   const frames = elements.filter(
     (element) => (element.type === "frame" || element.type === "magicframe") && !element.isDeleted,
   );
@@ -135,36 +116,16 @@ async function writeImages(out: string, format: "svg" | "png", scene: Scene, val
     await image(file, frame.id);
     outputs.push(resolve(file));
   }
-  summary(out, { format, files: outputs });
+  summary({ format, files: outputs });
 }
 
-async function run(command: string | undefined, args: string[]): Promise<void> {
+export async function runFile(command: string, input: string, values: Options, print: (data: unknown) => void) {
   const mermaid = command === "mermaid";
-  const { values, positionals } = parseOptions(args);
-  if (values.help || args[0] === "help") {
-    process.stdout.write(
-      `Usage: herdr-draw ${command} <file|-> --out <file|->\n` +
-        `  --format ${mermaid ? "excalidraw|png|svg" : "png|svg"}, inferred from output\n` +
-        "  --padding <pixels> --scale <1–4> --theme light|dark --transparent\n" +
-        (mermaid ? "  --elbow --font-size <pixels>\n" : "  --frame-id <id> | --all-frames\n"),
-    );
-    return;
-  }
-  const [input] = positionals;
-  const out = values.out;
-  if (!input || positionals.length !== 1 || !out) throw new UsageError("Specify one input and --out <file|->");
+  const out = values.out!;
   const format = fileFormat(mermaid, out, values);
   const scene = await readScene(input, mermaid, values);
-  if (format !== "excalidraw") return writeImages(out, format, scene, values);
+  if (format !== "excalidraw") return writeImages(out, format, scene, values, print);
   const exported = sceneFile(await prepare(scene.elements));
-  write(out, `${JSON.stringify(exported, null, 2)}\n`);
-  summary(out, { format, elements: exported.elements.length });
-}
-
-const [command, ...args] = process.argv.slice(2);
-try {
-  await run(command, args);
-} catch (error) {
-  process.stderr.write(`herdr-draw ${command}: ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = error instanceof UsageError ? 2 : 1;
+  write(out, JSON.stringify(exported, null, 2) + "\n");
+  if (out !== "-") print({ file: resolve(out), format, elements: exported.elements.length });
 }

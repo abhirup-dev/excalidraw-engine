@@ -1,4 +1,5 @@
 import { Argument, Command, Option } from "commander";
+import { isBlockId } from "../src/protocol/blocks.ts";
 
 type Spec = { summary: string; args: string; flags: string; example: string };
 
@@ -8,6 +9,16 @@ function spec(summary: string, details: Partial<Omit<Spec, "summary">> = {}): Sp
 
 const changes = "if-rev if-epoch dry-run tx-id";
 const destructive = `${changes} force`;
+const blockActions = ["list", "get", "source", "put", "move", "detach", "remove"] as const;
+const blockAllowedFlags: Record<(typeof blockActions)[number], readonly string[]> = {
+  list: ["help", "json", "target", "board", "full"],
+  get: ["help", "json", "target", "board", "full"],
+  source: ["help", "json", "target", "board"],
+  put: ["help", "json", "target", "board", "if-rev", "if-epoch", "dry-run", "tx-id", "at", "expect-source"],
+  move: ["help", "json", "target", "board", "if-rev", "if-epoch", "dry-run", "tx-id", "at"],
+  detach: ["help", "json", "target", "board", "if-rev", "if-epoch", "dry-run", "tx-id"],
+  remove: ["help", "json", "target", "board", "if-rev", "if-epoch", "dry-run", "tx-id"],
+};
 const replace = spec("Replace the scene", {
   args: "JSON",
   flags: destructive,
@@ -15,6 +26,16 @@ const replace = spec("Replace the scene", {
 });
 
 export const commands: Record<string, Spec> = {
+  mermaid: spec("Convert a local Mermaid file or stdin to an editable scene, PNG or SVG offline", {
+    args: "FILE",
+    flags: "out format theme scale padding transparent elbow font-size",
+    example: "diagram.mmd --out diagram.excalidraw",
+  }),
+  render: spec("Render a local Excalidraw scene or stdin offline", {
+    args: "FILE",
+    flags: "out format theme scale padding transparent frame-id all-frames",
+    example: "scene.excalidraw --out scene.png",
+  }),
   home: spec("Show engine identity and live boards"),
   list: spec("List boards", { flags: "fields", example: "--fields id,viewers" }),
   create: spec("Create a board"),
@@ -24,7 +45,7 @@ export const commands: Record<string, Spec> = {
   describe: spec("Read the graph and open comments", { flags: "full" }),
   get: spec("Read an element", { args: "ID", flags: "full", example: "box" }),
   export: spec("Export the complete scene"),
-  link: spec("Print the viewer address"),
+  link: spec("Print the viewer address", { flags: "share" }),
   open: spec("Open the board in a browser"),
   comments: spec("List comment threads", { flags: "full", example: "--full" }),
   comment: spec("Start a thread on an element", {
@@ -45,6 +66,14 @@ export const commands: Record<string, Spec> = {
     flags: changes,
     example: `'{"id":"box","type":"rectangle","x":0,"y":0}'`,
   }),
+  annotate: spec(
+    "Place a screenshot and editable overlays together. Overlay coordinates are relative to the displayed image origin in board units.",
+    {
+      args: "FILE JSON",
+      flags: changes,
+      example: `capture.png '{"id":"shot","x":0,"y":0,"width":800,"height":600,"overlays":[{"type":"ellipse","x":20,"y":30,"width":90,"height":60}]}'`,
+    },
+  ),
   upload: spec("Upload an image and return its fileId for board image", { args: "FILE", example: "capture.png" }),
   image: spec("Place an uploaded image", {
     args: "JSON",
@@ -58,9 +87,9 @@ export const commands: Record<string, Spec> = {
     flags: changes,
     example: `'[{"id":"box","x":10,"y":10}]'`,
   }),
-  block: spec("Put a Mermaid block", {
-    args: "put ID SOURCE",
-    flags: changes,
+  block: spec("Manage Mermaid blocks", {
+    args: "OP [ID] [SOURCE]",
+    flags: `${changes} at expect-source full`,
     example: `put flow 'flowchart LR; A-->B'`,
   }),
   apply: spec("Apply a canonical transaction", { args: "JSON", flags: changes, example: "tx.json" }),
@@ -73,8 +102,14 @@ export const commands: Record<string, Spec> = {
   clear: spec("Clear the board", { flags: destructive, example: "--if-rev 2 --if-epoch E" }),
   import: replace,
   replace,
-  camera: spec("Move attached viewers", { args: "JSON", example: `'{"action":"fit"}'` }),
-  screenshot: spec("Render without a viewer", { flags: "format out", example: "--format svg --out view.svg" }),
+  camera: spec("Move attached viewers. Focus with ids or x, y, width, height", {
+    args: "JSON",
+    example: `'{"action":"fit"}'`,
+  }),
+  screenshot: spec("Render without a viewer", {
+    flags: "format out theme region scale",
+    example: "--format png --theme dark --region 0,0,400,300 --scale 2 --out view.png",
+  }),
   doctor: spec("Diagnose the local service"),
   daemon: spec("Manage the local service", { args: "ACTION", example: "status" }),
   backup: spec("Back up local state", { args: "FILE", example: "boards.tar.gz" }),
@@ -84,7 +119,7 @@ export class Usage extends Error {}
 export function check(value: unknown, message: string): asserts value {
   if (!value) throw new Usage(message);
 }
-export const local = new Set(["doctor", "daemon", "backup"]);
+export const local = new Set(["mermaid", "render", "doctor", "daemon", "backup"]);
 export const unscoped = new Set(["home", "list", ...local]);
 
 const options: Record<string, [syntax: string, description: string]> = {
@@ -92,6 +127,7 @@ const options: Record<string, [syntax: string, description: string]> = {
   json: ["--json", "Print JSON instead of TOON"],
   target: ["--target <URL>", "Engine origin or full board link, overriding BOARD_URL and the local default"],
   board: ["--board <ID>", "Select a board or override BOARD"],
+  share: ["--share", "Use the running engine’s advertised address for a loopback target"],
   fields: ["--fields <NAMES>", "Comma-separated list of fields (id,elements,viewers)"],
   full: ["--full", "Show the full response without truncation"],
   since: ["--since <N>", "Read changes after revision N"],
@@ -102,15 +138,26 @@ const options: Record<string, [syntax: string, description: string]> = {
   "dry-run": ["--dry-run", "Preview the transaction without saving it"],
   "tx-id": ["--tx-id <ID>", "Set the transaction ID (default is a fresh UUID)"],
   force: ["--force", "Replace board state without a revision guard"],
-  format: ["--format <TYPE>", "Screenshot format (png by default, or svg)"],
-  out: ["--out <FILE>", "Write the screenshot to a file"],
+  at: ["--at <X,Y>", "Place or move a Mermaid block at x,y"],
+  "expect-source": ["--expect-source <SOURCE>", "Update only if the block source matches text, a file, or - for stdin"],
+  theme: ["--theme <THEME>", "Light or dark"],
+  region: ["--region <X,Y,W,H>", "Crop to canvas coordinates x,y,w,h"],
+  scale: ["--scale <N>", "Output scale"],
+  padding: ["--padding <N>", "Padding in pixels"],
+  transparent: ["--transparent", "Omit the background"],
+  elbow: ["--elbow", "Use elbow connectors"],
+  "font-size": ["--font-size <N>", "Mermaid text size"],
+  "frame-id": ["--frame-id <ID>", "Render a single frame"],
+  "all-frames": ["--all-frames", "Render each frame into the output directory"],
+  format: ["--format <TYPE>", "Output format (png, svg, or excalidraw for mermaid)"],
+  out: ["--out <FILE>", "Write output to a file"],
 };
 
 const argumentsHelp: Record<string, string> = {
   ID: "Element or block ID",
   JSON: "Inline JSON, a JSON file, or - for stdin",
-  put: "The block action",
-  SOURCE: "Inline Mermaid source or - for stdin",
+  OP: "Block action (list, get, source, put, move, detach or remove)",
+  SOURCE: "Inline Mermaid source, a file path, or - for stdin",
   NAME: "Checkpoint name",
   ACTION: "Service action (start, stop, restart or status)",
   FILE: "Local file path",
@@ -160,17 +207,44 @@ function option(key: string) {
 
 function leaf(cmd: string, spec: Spec) {
   const leaf = command(cmd === "home" ? "board" : `board ${cmd}`).description(spec.summary);
-  for (const name of words(spec.args)) {
-    const argument = new Argument(`<${name}>`, argumentsHelp[name]).argParser((value: string) => {
-      check(value.trim(), `Expected ${name}`);
-      return value;
-    });
-    if (name === "put") argument.choices(["put"]);
+  for (const token of words(spec.args)) {
+    const optional = token.startsWith("[") && token.endsWith("]");
+    const name = optional ? token.slice(1, -1) : token;
+    const argument = new Argument(optional ? `[${name}]` : `<${name}>`, argumentsHelp[name]).argParser(
+      (value: string) => {
+        check(value.trim(), `Expected ${name}`);
+        return value;
+      },
+    );
+    if (name === "OP") argument.choices([...blockActions]);
     leaf.addArgument(argument);
   }
   for (const key of allowed(cmd, spec)) leaf.addOption(option(key));
   if (cmd === "home") leaf.usage("[command] [options]");
   return leaf;
+}
+
+function validateBlock(pos: string[], opts: Record<string, string>) {
+  const action = pos[0] as (typeof blockActions)[number];
+  const valid = blockAllowedFlags[action];
+  for (const key of Object.keys(opts))
+    check(
+      valid.includes(key),
+      `Unknown --${key} for block ${action}. Valid options ${valid.map((f) => `--${f}`).join(" ")}`,
+    );
+  if (action === "list") {
+    check(pos.length === 1, "Too many arguments for block list");
+    return;
+  }
+  if (action === "put") {
+    check(pos.length === 3, "Expected block put ID SOURCE");
+    check(isBlockId(pos[1]), "Use a block ID of up to 64 letters, digits, hyphens or underscores");
+    check(!(pos[2] === "-" && opts["expect-source"] === "-"), "Cannot read both SOURCE and --expect-source from stdin");
+    return;
+  }
+  check(pos.length === 2, `Expected block ${action} ID`);
+  check(isBlockId(pos[1]), "Use a block ID of up to 64 letters, digits, hyphens or underscores");
+  if (action === "move") check(opts.at !== undefined, "Expected --at x,y for block move");
 }
 
 export function help(cmd: string) {
@@ -201,7 +275,9 @@ export function help(cmd: string) {
       !unscoped.has(cmd) && "Select a board with --board ID or BOARD.",
       spec.args.includes("JSON") && "JSON accepts inline data, a file or - for stdin.",
       cmd === "wait" && "--timeout defaults to 30000 milliseconds.",
-      cmd === "screenshot" && "--format defaults to png.",
+      cmd === "screenshot" && "--format defaults to png, --theme defaults to light, --scale defaults to 1.",
+      cmd === "block" &&
+        "block list/get/source read blocks; put/move/detach/remove write. SOURCE and --expect-source accept inline Mermaid, a file or - for stdin. block source prints raw Mermaid by default.",
       spec.flags.includes("if-rev") &&
         "--if-rev N requires --if-epoch E from the same read. --dry-run previews without saving. --tx-id ID defaults to a fresh UUID.",
     ].filter(Boolean),
@@ -237,6 +313,9 @@ export function parse(args: string[]) {
     check(!pos.length, "Expected board help [command]");
     opts.help = "true";
   }
-  if (!opts.help) leaf(cmd, spec).parse(["--", ...pos], { from: "user" });
+  if (!opts.help) {
+    leaf(cmd, spec).parse(["--", ...pos], { from: "user" });
+    if (cmd === "block") validateBlock(pos, opts);
+  }
   return { cmd, pos, opts };
 }

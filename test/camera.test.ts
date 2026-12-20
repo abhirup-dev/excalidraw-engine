@@ -34,3 +34,10 @@ test("board camera broadcasts only to subscribers and creates no history or patc
   expect(messages.map((s) => JSON.parse(s).type)).toEqual(["camera"]);
   expect(registry.revision("test")!.rev).toBe(before);
 });
+
+test("region focus uses the same viewport math without a synthetic element", () => {
+  const region = { action: "focus", x: 1200, y: -300, width: 200, height: 100, padding: 100 };
+  expect(cameraShot(region, new Map())).toEqual(cameraShot({ action: "focus", ids: ["a"], padding: 100 }, scene));
+  expect(() => cameraShot({ ...region, ids: ["a"] }, scene)).toThrow("without ids");
+  expect(() => cameraShot({ ...region, height: 0 }, scene)).toThrow();
+});

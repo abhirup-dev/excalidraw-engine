@@ -18,7 +18,11 @@ function bounds(e: BoardElement) {
     height <= 0
   )
     return [];
-  return [{ id: e.id, x, y, right: x + width, bottom: y + height }];
+  const annotationOf =
+    e.customData && typeof e.customData === "object" && "annotationOf" in e.customData
+      ? e.customData.annotationOf
+      : undefined;
+  return [{ id: e.id, type: e.type, annotationOf, x, y, right: x + width, bottom: y + height }];
 }
 
 export function layoutWarnings(elements: readonly BoardElement[]) {
@@ -35,7 +39,14 @@ export function layoutWarnings(elements: readonly BoardElement[]) {
         b.y,
         b.right,
         b.bottom,
-        (j, x, y, right, bottom) => i !== j && b.x < right && b.right > x && b.y < bottom && b.bottom > y,
+        (j, x, y, right, bottom) =>
+          i !== j &&
+          !(b.type === "image" && boxes[j]!.annotationOf === b.id) &&
+          !(boxes[j]!.type === "image" && b.annotationOf === boxes[j]!.id) &&
+          b.x < right &&
+          b.right > x &&
+          b.y < bottom &&
+          b.bottom > y,
       )
     )
       warnings.push(b.id + " has overlapping bounds");
