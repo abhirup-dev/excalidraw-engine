@@ -135,18 +135,16 @@ test("gc sweeps interrupted writes and rowless blob files, and leaves other file
   expect(blobs.get(hash)).toEqual(PNG);
 });
 
-const app = () =>
-  blobRoutes(
-    blobs,
-    new Registry(
-      async () => [],
-      () => {},
-      undefined,
-      undefined,
-      undefined,
-      { store: new SqliteStore(db), blobs },
-    ),
+const registry = () =>
+  new Registry(
+    async () => [],
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    { store: new SqliteStore(db), blobs },
   );
+const app = () => blobRoutes(blobs, registry());
 const req = (path: string, init?: RequestInit) => new Request(`http://localhost${path}`, init);
 
 test("download returns the bytes with their type and the hash as ETag; only a hash-keyed URL is immutable", async () => {
@@ -235,6 +233,174 @@ test("the sidecar serves the routes only when given them", async () => {
     body: GIF,
   });
   expect((await sidecarFetch(boards, "", () => {}, { blobs: app() })(upload, server))?.status).toBe(200);
+});
+
+function bundledEngine() {
+  const boards = registry();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: sidecarFetch(boards, "", () => {}, {
+      blobs: blobRoutes(blobs, boards),
+      hosts: () => ["engine.example.test"],
+      identity: async () => undefined,
+    }),
+    websocket: { message() {} },
+  });
+  const host = `engine.example.test:${server.port}`;
+  const snapshot = "/v2/boards/alpha/snapshot";
+  const files = "/b/alpha/files";
+  const request = (path: string, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    if (!headers.has("Host")) headers.set("Host", host);
+    return fetch(new URL(path, server.url), { ...init, headers });
+  };
+  const preflight = (path: string, origin: string, method: string, options?: { headers?: string; host?: string }) =>
+    request(path, {
+      method: "OPTIONS",
+      headers: {
+        Host: options?.host ?? host,
+        Origin: origin,
+        "Access-Control-Request-Method": method,
+        ...(options?.headers ? { "Access-Control-Request-Headers": options.headers } : {}),
+      },
+    });
+  const postImage = (origin: string, fileId: string) =>
+    request(files, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ fileId, dataURL: logoFile.dataURL }),
+    });
+  const allowOrigin = "access-control-allow-origin";
+  const preflightVary = ["Origin", "Access-Control-Request-Method", "Access-Control-Request-Headers"];
+  const expectVary = (res: Response, ...fields: string[]) =>
+    expect(res.headers.get("vary")?.split(/,\s*/)).toEqual(expect.arrayContaining(fields));
+
+  return { server, host, snapshot, files, request, preflight, postImage, allowOrigin, preflightVary, expectVary };
+}
+
+test.each(["http://localhost", "https://localhost"])(
+  "bundled origin %s can bootstrap conditionally and round-trip a PNG",
+  async (origin) => {
+    const { server, snapshot, files, request, preflight, postImage, allowOrigin, preflightVary, expectVary } =
+      bundledEngine();
+    const fileId = "mobile-logo";
+    try {
+      const initial = await request(snapshot, { headers: { Origin: origin, "Accept-Encoding": "gzip" } });
+      expect(initial.status).toBe(200);
+      expect(initial.headers.get(allowOrigin)).toBe(origin);
+      expect(initial.headers.get("content-encoding")).toBe("gzip");
+      expectVary(initial, "Accept-Encoding", "Origin");
+      const { epoch, rev } = (await initial.json()) as { epoch: string; rev: number };
+      const validator = `W/"${epoch}:${rev}"`;
+      expect(initial.headers.get("etag")).toBe(validator);
+      const validate = await preflight(snapshot, origin, "GET", { headers: "if-none-match" });
+      expect(validate.status).toBe(204);
+      expect(validate.headers.get(allowOrigin)).toBe(origin);
+      expect(validate.headers.get("access-control-allow-methods")).toBe("GET");
+      expect(validate.headers.get("access-control-allow-headers")).toBe("If-None-Match");
+      expectVary(validate, ...preflightVary);
+      const unchanged = await request(snapshot, { headers: { Origin: origin, "If-None-Match": validator } });
+      expect(unchanged.status).toBe(304);
+      expect(unchanged.headers.get(allowOrigin)).toBe(origin);
+      expect(unchanged.headers.get("etag")).toBe(validator);
+      expectVary(unchanged, "Accept-Encoding", "Origin");
+
+      const upload = await preflight(files, origin, "POST", { headers: "content-type" });
+      expect(upload.status).toBe(204);
+      expect(upload.headers.get(allowOrigin)).toBe(origin);
+      expect(upload.headers.get("access-control-allow-methods")).toBe("POST");
+      expect(upload.headers.get("access-control-allow-headers")).toBe("Content-Type");
+      expectVary(upload, ...preflightVary);
+      const uploaded = await postImage(origin, fileId);
+      expect(uploaded.status).toBe(200);
+      expect(uploaded.headers.get(allowOrigin)).toBe(origin);
+      expectVary(uploaded, "Origin");
+      const receipt = (await uploaded.json()) as { hash: string };
+      expect(receipt).toMatchObject({ fileId, mime: "image/png", size: PNG.byteLength });
+      const downloaded = await request(`${files}/${fileId}?v=${receipt.hash}`, { headers: { Origin: origin } });
+      expect(downloaded.status).toBe(200);
+      expect(downloaded.headers.get(allowOrigin)).toBe(origin);
+      expect(downloaded.headers.get("content-type")).toBe("image/png");
+      expect(downloaded.headers.get("cache-control")).toContain("immutable");
+      expectVary(downloaded, "Origin");
+      expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(PNG);
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
+test("bundled CORS rejects other methods, headers, hosts, origins and routes", async () => {
+  const { server, host, snapshot, files, request, preflight, postImage, allowOrigin, preflightVary, expectVary } =
+    bundledEngine();
+  blobs.attach("alpha", "logo", blobs.put(PNG, "image/png").hash);
+  const picture = `${files}/logo`;
+  try {
+    const origin = "https://localhost";
+    for (const [path, method, headers] of [
+      [snapshot, "POST", "if-none-match"],
+      [snapshot, "GET", "if-none-match, x-extra"],
+      [files, "PUT", "content-type"],
+      [files, "POST", "content-type, authorization"],
+      [picture, "POST", "content-type"],
+      [picture, "GET", "if-none-match"],
+    ] as const) {
+      const rejected = await preflight(path, origin, method, { headers });
+      expect(rejected.status).toBe(405);
+      expect(rejected.headers.has(allowOrigin)).toBe(false);
+      expectVary(rejected, ...preflightVary);
+    }
+
+    for (const other of [
+      "https://unrelated.example",
+      "https://localhost:8443",
+      "null",
+      "http://localhost.example.com",
+      "https://127.0.0.1.evil.com",
+    ]) {
+      const rejected = await preflight(snapshot, other, "GET", { headers: "if-none-match" });
+      expect(rejected.status).toBe(405);
+      expect(rejected.headers.has(allowOrigin)).toBe(false);
+      expectVary(rejected, ...preflightVary);
+      for (const path of [snapshot, picture]) {
+        const read = await request(path, { headers: { Origin: other } });
+        expect(read.status).toBe(200);
+        expect(read.headers.has(allowOrigin)).toBe(false);
+        expectVary(read, "Origin");
+      }
+    }
+    const foreignUpload = await postImage("https://unrelated.example", "blocked");
+    expect(foreignUpload.status).toBe(403);
+    expect(foreignUpload.headers.has(allowOrigin)).toBe(false);
+    expect(blobs.file("alpha", "blocked")).toBeNull();
+
+    const unknownHost = `unknown.example.test:${server.port}`;
+    for (const res of [
+      await preflight(snapshot, origin, "GET", { headers: "if-none-match", host: unknownHost }),
+      await request(snapshot, { headers: { Host: unknownHost, Origin: origin } }),
+    ]) {
+      expect(res.status).toBe(403);
+      expect(res.headers.has(allowOrigin)).toBe(false);
+    }
+
+    const head = await request(picture, { method: "HEAD", headers: { Origin: origin } });
+    expect(head.status).toBe(200);
+    expect(head.headers.has(allowOrigin)).toBe(false);
+
+    const unrelated = "/v2/boards/alpha/status";
+    expect((await preflight(unrelated, origin, "GET", { headers: "if-none-match" })).headers.has(allowOrigin)).toBe(
+      false,
+    );
+    const normalRead = await request(unrelated, { headers: { Origin: origin } });
+    expect(normalRead.status).toBe(200);
+    expect(normalRead.headers.has(allowOrigin)).toBe(false);
+    const sameOrigin = await postImage(`http://${host}`, "web-logo");
+    expect(sameOrigin.status).toBe(200);
+    expect(sameOrigin.headers.has(allowOrigin)).toBe(false);
+  } finally {
+    server.stop(true);
+  }
 });
 
 test("detachMedia moves inline images into blobs; attachMedia brings them back", () => {

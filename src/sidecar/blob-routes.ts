@@ -10,8 +10,8 @@ import { isBoardId } from "../protocol/index.ts";
 import { BlobError, type BlobStore, isFileId } from "../core/blobs.ts";
 import { decodeDataURL } from "../core/media.ts";
 
-const FILE = /^\/b\/([^/]+)\/files\/([^/]+)$/;
-const FILES = /^\/b\/([^/]+)\/files\/?$/;
+export const FILE_DOWNLOAD = /^\/b\/([^/]+)\/files\/([^/]+)$/;
+export const FILE_UPLOAD = /^\/b\/([^/]+)\/files\/?$/;
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const REVALIDATE = "no-cache";
 
@@ -89,7 +89,7 @@ export function blobRoutes(
 
   return async (req, tailscale) => {
     const { pathname } = new URL(req.url);
-    const match = FILE.exec(pathname) ?? FILES.exec(pathname);
+    const match = FILE_DOWNLOAD.exec(pathname) ?? FILE_UPLOAD.exec(pathname);
     if (!match) return null;
     const board = decode(match[1] as string);
     if (board === undefined || !isBoardId(board)) return fail("Not a valid board id", 400);

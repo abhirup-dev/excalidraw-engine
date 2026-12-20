@@ -1,6 +1,7 @@
 import { SCHEMA_VERSION } from "../core/schema.ts";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../protocol/v2.ts";
 import { agentApi } from "./agent-api.ts";
+import { FILE_DOWNLOAD, FILE_UPLOAD } from "./blob-routes.ts";
 import { Registry } from "./boards.ts";
 import { BoardError } from "../board/store.ts";
 import { peerLookup } from "./identity.ts";
@@ -13,6 +14,8 @@ import { boardList, boardPage, retiredLink, viewerAsset, wantsHtml } from "./vie
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/;
+const BUNDLED_ORIGINS = new Set(["http://localhost", "https://localhost"]);
+const PREFLIGHT_VARY = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers";
 
 /** What a websocket carries: a v1 mod/agent socket on /, a v2 session on /v2, or a web viewer bound to one board. */
 export type SocketData =
@@ -50,6 +53,20 @@ const reject = (error: string, status: number) => Response.json({ success: false
 const BOARD_PAGE = /^\/b\/([^/]+)\/?$/;
 const DISCUSSION_SOCKET = /^\/v2\/boards\/([^/]+)\/discussion$/;
 const VIEWER_SOCKET = /^\/b\/([^/]+)\/socket$/;
+const BOARD_API = /^\/v2\/boards\/([^/]+)\/([^/]+)$/;
+
+function bundledPreflight(req: Request, origin: string, method: string, header: string): Response | undefined {
+  if (req.headers.get("access-control-request-method") !== method) return;
+  const requested = req.headers.get("access-control-request-headers")?.trim().toLowerCase();
+  if (requested && requested !== header.toLowerCase()) return;
+  const headers = new Headers({
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": method,
+    Vary: PREFLIGHT_VARY,
+  });
+  if (requested) headers.set("Access-Control-Allow-Headers", header);
+  return new Response(null, { status: 204, headers });
+}
 
 export function sidecarFetch(
   boards: Boards,
@@ -125,29 +142,44 @@ export function sidecarFetch(
         throw e;
       }
     }
+    const origin = req.headers.get("origin");
+    const bundled = origin !== null && BUNDLED_ORIGINS.has(origin);
+    const api = BOARD_API.exec(pathname);
+    const snapshot = boards instanceof Registry && api?.[2] === "snapshot";
+    const download = !!opts.blobs && FILE_DOWNLOAD.test(pathname);
+    const upload = !!opts.blobs && FILE_UPLOAD.test(pathname);
+    const preflight = req.method === "OPTIONS";
+    if (bundled && preflight) {
+      let cors: Response | undefined;
+      if (snapshot) cors = bundledPreflight(req, origin, "GET", "If-None-Match");
+      if (upload) cors = bundledPreflight(req, origin, "POST", "Content-Type");
+      if (cors) return cors;
+    }
+
     // Board files take raw image bodies, so they go before the JSON-only rule.
     // The Mac webview runs on a different loopback port. Only expose the image routes.
-    const origin = req.headers.get("origin");
     const localFiles =
-      origin &&
+      !bundled &&
+      origin !== null &&
       LOOPBACK_ORIGIN.test(origin) &&
       LOOPBACK_HOSTS.some((name) => host === `${name}:${server.port}`) &&
-      /^\/b\/[^/]+\/files(?:\/[^/]*)?$/.test(pathname);
-    if (localFiles && req.method === "OPTIONS" && opts.blobs) {
+      (download || upload);
+    if (localFiles && preflight) {
       return new Response(null, {
         status: 204,
         headers: {
           "Access-Control-Allow-Origin": origin,
           "Access-Control-Allow-Methods": "GET, POST",
           "Access-Control-Allow-Headers": "Content-Type",
-          Vary: "Origin",
+          Vary: PREFLIGHT_VARY,
         },
       });
     }
     const file = await opts.blobs?.(req, tailscale);
     if (file) {
-      file.headers.append("Vary", "Origin");
-      if (localFiles) file.headers.set("Access-Control-Allow-Origin", origin);
+      file.headers.append("Vary", preflight && (download || upload) ? PREFLIGHT_VARY : "Origin");
+      if (localFiles || (bundled && ((download && req.method === "GET") || (upload && req.method === "POST"))))
+        file.headers.set("Access-Control-Allow-Origin", origin);
       return file;
     }
 
@@ -187,7 +219,6 @@ export function sidecarFetch(
       const entries = boards.audit(board, after, limit);
       return entries ? Response.json({ board, entries }) : reject("Board not found", 404);
     }
-    const api = /^\/v2\/boards\/([^/]+)\/([^/]+)$/.exec(pathname);
     const render =
       req.method === "POST" && (api?.[2] === "screenshot" || /^\/b\/[^/]+\/api\/export\/image$/.test(pathname));
     let res: Response;
@@ -195,8 +226,14 @@ export function sidecarFetch(
       // The engine bounds long polls at 60 seconds. Bun's shorter idle
       // timeout otherwise drops quiet waits before they can return JSON.
       if (req.method === "GET" && api?.[2] === "wait") server.timeout(req, 65);
-      if (api?.[1] && api[2] && boards instanceof Registry)
-        return await agentApi(boards, req, api[1], api[2], tailscale);
+      if (api?.[1] && api[2] && boards instanceof Registry) {
+        const response = await agentApi(boards, req, api[1], api[2], tailscale);
+        if (snapshot && (preflight || req.method === "GET")) {
+          response.headers.append("Vary", preflight ? PREFLIGHT_VARY : "Origin");
+          if (bundled && req.method === "GET") response.headers.set("Access-Control-Allow-Origin", origin);
+        }
+        return response;
+      }
       res = await handle(boards, req, tailscale);
     } finally {
       if (render && boards instanceof Registry) {
