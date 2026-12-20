@@ -76,6 +76,13 @@ test("doctor checks registry versions, store, protocol and the identity behind t
     publicListener: { origin: "http://test.invalid", instance: "local" },
   };
   expect(failing(input)).toEqual([]);
+  const registration = (lastSeen: number) => ({
+    ...input,
+    health: { ...input.health, startedAt: new Date(1000).toISOString() },
+    storage: { ...input.storage, clients: [{ id: "old", kind: "web", version: "0.0", lastSeen }] },
+  });
+  expect(failing(registration(999))).toEqual([]);
+  expect(failing(registration(1000))).toEqual(["client version"]);
   for (const instance of [null, "other"])
     expect(failing({ ...input, publicListener: { ...input.publicListener, instance } })).toEqual(["shared listener"]);
   expect(

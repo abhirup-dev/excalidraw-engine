@@ -15,7 +15,11 @@ import { SERVICE, unitPath } from "./service.ts";
 
 export interface DoctorInputs {
   readonly publicListener?: { origin: string; instance: string | null };
-  readonly storage?: { integrity: string; free: number; clients: { id: string; kind: string; version: string }[] };
+  readonly storage?: {
+    integrity: string;
+    free: number;
+    clients: { id: string; kind: string; version: string; lastSeen?: number }[];
+  };
   readonly platform: NodeJS.Platform;
   readonly port: number;
   readonly cli: { readonly version: string; readonly git: string };
@@ -29,6 +33,7 @@ export interface DoctorInputs {
   /** GET /v2/health on 127.0.0.1:<port>, or null if nothing answered. */
   readonly health: {
     readonly instance?: string;
+    readonly startedAt?: string;
     readonly protocol?: { min: number; max: number };
     readonly schema?: number;
     readonly service?: string;
@@ -134,13 +139,17 @@ export function diagnose(i: DoctorInputs): Check[] {
         i.health?.schema === SCHEMA_VERSION,
       detail: "protocol " + (protocol?.max ?? "unknown") + ", schema " + (i.health?.schema ?? "unknown"),
     });
-    for (const c of clients)
+    // The registration table outlives the service. Previous runs cannot describe this build.
+    const started = Date.parse(i.health?.startedAt ?? "");
+    for (const c of clients) {
+      if (c.lastSeen !== undefined && c.lastSeen < started) continue;
       checks.push({
         name: "client version",
         ok: c.version === i.health?.version,
         info: !c.version,
         detail: c.kind + " " + c.id + ": " + (c.version || "unreported"),
       });
+    }
   }
   checks.push({ name: "herdr package", ok: true, info: true, detail: i.herdr ?? "not installed" });
   return checks;
@@ -203,7 +212,7 @@ export function inspectStorage(dir: string): NonNullable<DoctorInputs["storage"]
     try {
       storage.integrity = (db.query("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check;
       storage.clients = db
-        .query("SELECT id,kind,version FROM clients ORDER BY last_seen DESC")
+        .query("SELECT id,kind,version,last_seen AS lastSeen FROM clients ORDER BY last_seen DESC")
         .all() as typeof storage.clients;
     } finally {
       db.close();
