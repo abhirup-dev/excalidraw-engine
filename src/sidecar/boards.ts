@@ -137,29 +137,17 @@ const covering = (tx: string, acks: readonly Ack[]): Ack => {
   };
 };
 
-class Live {
-  lastUsed = Date.now();
-  private jobs = 0;
-  get busy() {
-    return !!(this.jobs || this.reviewers.size || this.v2.size);
-  }
-  readonly reviewers = new Set<{ close(code: number, reason: string): void; send(data: string): unknown }>();
-  /** Every change of this board runs here, one at a time. */
-  private queue: Promise<unknown> = Promise.resolve();
-  /** The canonical store this board commits to. */
+/** Reads canonical state without acquiring a board queue or retaining state between commands. */
+class BoardView {
   readonly canon: Store;
-  private readonly blobs: BlobStore | undefined;
+  protected readonly blobs: BlobStore | undefined;
 
   constructor(
     readonly id: string,
-    private readonly convert: Convert,
-    private readonly log: Log,
-    private readonly core: Core,
-    private readonly metrics: Metrics,
+    protected readonly core: Core,
   ) {
     this.canon = core.store;
     this.blobs = core.blobs;
-    this.undo = new BoardUndo(this.canon, id);
   }
 
   private inline(e: CanonicalElement | BoardElement, snapshot?: string): BoardElement {
@@ -175,7 +163,7 @@ class Live {
     }
   }
 
-  private canonicalElements(): Map<string, CanonicalElement> {
+  protected canonicalElements(): Map<string, CanonicalElement> {
     const elements = new Map<string, CanonicalElement>();
     for (const element of this.canon.liveElements(this.id)) elements.set(element.id, element);
     return elements;
@@ -212,7 +200,7 @@ class Live {
     return block;
   }
 
-  private readSnapshot(name: string): Snapshot | undefined {
+  protected readSnapshot(name: string): Snapshot | undefined {
     const row = this.canon.snapshot(this.id, name);
     if (!row) return;
     return {
@@ -239,6 +227,79 @@ class Live {
     }));
   }
 
+  /**
+   * File infos for the image elements in `elements` plus every file re-pointed after revision `since` (all of the
+   * board's files when `elements` is omitted).
+   */
+  protected filesFor(elements?: readonly CanonicalElement[], since?: number): Record<string, FileInfo> {
+    const out: Record<string, FileInfo> = {};
+    const blobs = this.blobs;
+    if (!blobs) return out;
+    if (!elements || since !== undefined)
+      for (const f of blobs.files(this.id, since)) out[f.fileId] = { hash: f.hash, mime: f.mime, size: f.size };
+    if (!elements) return out;
+    for (const e of elements) {
+      const fileId = (e as { fileId?: unknown }).fileId;
+      if (e.type !== "image" || typeof fileId !== "string" || out[fileId]) continue;
+      const f = blobs.file(this.id, fileId);
+      if (f) out[fileId] = { hash: f.hash, mime: f.mime, size: f.size };
+    }
+    return out;
+  }
+
+  agentState(since?: number, portable = false) {
+    const row = this.canon.board(this.id);
+    if (!row) throw new BoardError("No board", 404);
+    const elements = this.canon
+      .elements(this.id, since === undefined ? {} : { since, includeDeleted: true })
+      .map((r) => r.element);
+    return {
+      rev: row.rev,
+      epoch: row.epoch,
+      elements,
+      blocks: since === undefined ? this.blocks() : this.canon.blocksSince(this.id, since),
+      files: portable && this.blobs ? filesOf(elements, this.blobs, this.id) : this.filesFor(elements, since),
+      comments: since === undefined ? this.comments() : (this.core.comments?.since(this.id, since) ?? []),
+    };
+  }
+}
+
+type Reviewer = { close(code: number, reason: string): void; send(data: string): unknown };
+const UNDO_IDLE_MS = 15 * 60_000;
+
+interface UndoHistory {
+  readonly undo: BoardUndo;
+  expiresAt?: number;
+}
+
+class Live extends BoardView {
+  private jobs = 0;
+  private retired = false;
+  get busy() {
+    return !!(this.jobs || this.reviewers.size || this.v2.size);
+  }
+  readonly reviewers = new Set<Reviewer>();
+  /** Every change of this board runs here, one at a time. */
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    id: string,
+    private readonly convert: Convert,
+    private readonly log: Log,
+    core: Core,
+    private readonly metrics: Metrics,
+    private readonly release: (live: Live) => void,
+    public history: UndoHistory | undefined,
+  ) {
+    super(id, core);
+  }
+
+  retire() {
+    this.retired = true;
+    this.history = undefined;
+    this.streaming = undefined;
+  }
+
   /** A commit stands even if publication or export fails. */
   private publish(ack: Ack, origin?: V2Sub): void {
     try {
@@ -260,28 +321,31 @@ class Live {
   /** Runs `job` after every change queued before it (one at a time per board). */
   private started = 0;
   run<T>(job: () => T | Promise<T>): Promise<T> {
+    if (this.retired) return Promise.reject(new BoardError("Board queue retired", 409));
+    const epoch = this.canon.board(this.id)?.epoch;
     this.jobs++;
-    const next = this.queue.then(() => {
-      this.started = performance.now();
-      if (this.canon.board(this.id)?.archived) throw new BoardError("Board archived", 404);
-      return job();
-    });
-    this.queue = next
-      .then(
-        () => {},
-        () => {},
-      )
+    const next = this.queue
+      .then(() => {
+        this.started = performance.now();
+        const row = this.canon.board(this.id);
+        if (row?.archived) throw new BoardError("Board archived", 404);
+        if (row?.epoch !== epoch) throw new BoardError("Board history changed", 409);
+        return job();
+      })
       .finally(() => {
         this.jobs--;
-        this.lastUsed = Date.now();
+        this.release(this);
       });
+    this.queue = next.then(
+      () => {},
+      () => {},
+    );
     return next;
   }
 
-  async camera(body: Record<string, unknown>) {
+  camera(body: Record<string, unknown>) {
     const subscribers = this.v2.size;
     if (!subscribers) throw new BoardError("Open the board in a viewer first", 409);
-    await this.settled();
     const scene = body.action === "focus" || body.action === "fit" ? this.canonicalElements() : new Map();
     const shot = cameraShot(body, scene as unknown as ReadonlyMap<string, CanvasElement>);
     const wire = JSON.stringify({ ...shot, board: this.id });
@@ -307,6 +371,7 @@ class Live {
   /** Sends the v2 delta and notifies the export mirror. */
   private committed(ack: Ack, origin?: V2Sub): void {
     if (ack.noop) return;
+    this.history?.undo.observe(ack);
     const duration = performance.now() - this.started;
     this.metrics.commits++;
     this.metrics.commitMs += duration;
@@ -320,7 +385,6 @@ class Live {
       duration,
       bytes: Buffer.byteLength(JSON.stringify(ack)),
     });
-    this.undo.observe(ack);
     if (this.v2.size) {
       let data: string | undefined;
       const encode = () => {
@@ -395,26 +459,6 @@ class Live {
       ack.elements.some((e) => !e.isDeleted && Buffer.byteLength(JSON.stringify(e)) > elementBudget)
     )
       return `${sizeMessage} (snapshot element)`;
-  }
-
-  /**
-   * File infos for the image elements in `elements` plus every file re-pointed after revision `since` (all of the
-   * board's files when `elements` is omitted).
-   */
-  private filesFor(elements?: readonly CanonicalElement[], since?: number): Record<string, FileInfo> {
-    const out: Record<string, FileInfo> = {};
-    const blobs = this.blobs;
-    if (!blobs) return out;
-    if (!elements || since !== undefined)
-      for (const f of blobs.files(this.id, since)) out[f.fileId] = { hash: f.hash, mime: f.mime, size: f.size };
-    if (!elements) return out;
-    for (const e of elements) {
-      const fileId = (e as { fileId?: unknown }).fileId;
-      if (e.type !== "image" || typeof fileId !== "string" || out[fileId]) continue;
-      const f = blobs.file(this.id, fileId);
-      if (f) out[fileId] = { hash: f.hash, mime: f.mime, size: f.size };
-    }
-    return out;
   }
 
   /** v2 sessions subscribed to this board. */
@@ -599,7 +643,8 @@ class Live {
         "invalid",
         `inline image data (customData.agentFile) on ${inline.join(", ")}: upload the file to /b/${this.id}/files and send only fileId`,
       );
-    const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
+    const undo = serverUndo(sub) ? (this.history?.undo ?? new BoardUndo(this.canon, this.id)) : undefined;
+    const inverse = undo?.prepare(m.ops);
     const options = (stagedFiles?: number): TxOptions => ({
       create: ifEpoch === undefined,
       ...(ifEpoch === undefined ? {} : { ifEpoch }),
@@ -661,8 +706,10 @@ class Live {
     if (!preview && out.ok && out.duplicate) this.metrics.duplicate++;
     if (!out.ok) return nack(out.code, out.message, out.rev);
     if (!preview && !out.duplicate && !out.noop) {
+      // Install history before observing the first undoable commit, including a delete.
+      if (undo && inverse?.ops.length) this.history ??= { undo };
       for (const ack of chunks) this.publish(ack, sub);
-      if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
+      if (undo && inverse) undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
     return ackMessage(out);
   }
@@ -723,19 +770,6 @@ class Live {
     }
   }
 
-  /** Per-client undo and redo stacks for v2 sessions with the `server-undo` cap. */
-  readonly undo: BoardUndo;
-
-  /** The session's undo and redo buttons. */
-  v2History(sub: V2Sub, conflict: readonly string[] = []): ServerMessageV2 {
-    return {
-      type: "history",
-      board: this.id,
-      ...this.undo.history(sub.client.id),
-      ...(conflict.length ? { conflict } : {}),
-    };
-  }
-
   /**
    * Undoes (or redoes) the session's client's last step as a new transaction from that client, published like any
    * commit (a delta to every v2 subscriber, the requester included: it has no client tx id to ack). Answers history.
@@ -746,11 +780,12 @@ class Live {
 
   private v2UndoNow(sub: V2Sub, from: "undo" | "redo"): ServerMessageV2 {
     const client = sub.client.id;
-    const taken = this.undo.take(client, from);
+    const undo = this.history?.undo;
+    const taken = undo?.take(client, from);
     const ops = taken?.ops ?? [];
     let conflict: string[] = [];
-    if (ops.length) {
-      const inverse = this.undo.prepare(ops);
+    if (undo && ops.length) {
+      const inverse = undo.prepare(ops);
       const out = applyTx(
         this.canon,
         this.id,
@@ -759,7 +794,7 @@ class Live {
       );
       if (out.ok) {
         this.publish(out);
-        this.undo.done(client, from === "undo" ? "redo" : "undo", inverse);
+        undo.done(client, from === "undo" ? "redo" : "undo", inverse);
         conflict = taken?.conflict ?? [];
         if (conflict.length)
           this.log(
@@ -767,7 +802,8 @@ class Live {
           );
       } else this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
     }
-    return this.v2History(sub, conflict);
+    if (undo?.empty) this.history = undefined;
+    return historyFrame(this.id, client, this.history?.undo, conflict);
   }
 
   private async deriveOps(model: Board, baseline: SavedState, canonical: ReadonlyMap<string, CanonicalElement>) {
@@ -923,22 +959,19 @@ class Live {
       return result!;
     });
   }
-  agentState(since?: number, portable = false) {
-    const row = this.canon.board(this.id);
-    if (!row) throw new BoardError("No board", 404);
-    const elements = this.canon
-      .elements(this.id, since === undefined ? {} : { since, includeDeleted: true })
-      .map((r) => r.element);
-    return {
-      rev: row.rev,
-      epoch: row.epoch,
-      elements,
-      blocks: since === undefined ? this.blocks() : this.canon.blocksSince(this.id, since),
-      files: portable && this.blobs ? filesOf(elements, this.blobs, this.id) : this.filesFor(elements, since),
-      comments: since === undefined ? this.comments() : (this.core.comments?.since(this.id, since) ?? []),
-    };
-  }
 }
+
+const historyFrame = (
+  board: string,
+  client: string,
+  undo?: BoardUndo,
+  conflict: readonly string[] = [],
+): ServerMessageV2 => ({
+  type: "history",
+  board,
+  ...(undo?.history(client) ?? { canUndo: false, canRedo: false }),
+  ...(conflict.length ? { conflict } : {}),
+});
 
 export interface BoardInfo {
   readonly id: string;
@@ -948,6 +981,7 @@ export interface BoardInfo {
 
 export class Registry {
   private readonly live = new Map<string, Live>();
+  private readonly idleUndo = new Map<string, UndoHistory & { expiresAt: number }>();
   private readonly core: Core;
 
   /** Without `core` the boards live in an in-memory store. */
@@ -1022,10 +1056,10 @@ export class Registry {
       return { id, epoch: row.epoch, rev: row.rev };
     }
     if (!this.exists(id)) throw new BoardError("Board not found", 404);
-    const live = this.get(id);
+    const live = this.activate(id);
     return live.run(() => {
       store.setArchived(id, true);
-      this.live.delete(id);
+      live.history = undefined;
       for (const peer of [...live.v2, ...live.reviewers]) {
         try {
           peer.close?.(4404, "Board archived");
@@ -1039,30 +1073,65 @@ export class Registry {
     });
   }
 
-  get(id: string): Live {
-    const row = this.core.store.board(id);
-    if (row?.archived) throw new BoardError("Board archived", 404);
-    let b = this.live.get(id);
-    if (!b) {
-      if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
-      b = new Live(id, this.convert, this.log, this.core, this.metrics);
-      this.live.set(id, b);
-      this.log(`board ${id} ${row ? "restored" : "created"}`);
-    }
-    b.lastUsed = Date.now();
-    return b;
+  read(id: string) {
+    return new BoardView(id, this.core);
   }
 
-  unloadIdle(now = Date.now(), timeout = 15 * 60_000) {
-    const unloaded: string[] = [];
-    for (const [id, b] of this.live) {
-      if (b.busy) b.lastUsed = now;
-      else if (now - b.lastUsed >= timeout) {
-        this.live.delete(id);
-        unloaded.push(id);
-      }
+  private activate(id: string): Live {
+    const row = this.core.store.board(id);
+    if (row?.archived) throw new BoardError("Board archived", 404);
+    const existing = this.live.get(id);
+    if (existing) return existing;
+    if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
+    const history = this.reconnectHistory(id, Date.now());
+    this.idleUndo.delete(id);
+    const live = new Live(id, this.convert, this.log, this.core, this.metrics, (b) => this.release(b), history);
+    this.live.set(id, live);
+    return live;
+  }
+
+  private release(live: Live) {
+    const { id, history } = live;
+    if (live.busy || this.live.get(id) !== live) return;
+    this.live.delete(id);
+    live.retire();
+    if (history) {
+      // An agent-only operation can observe history without extending its reconnect window.
+      const expiresAt = history.expiresAt ?? Date.now() + UNDO_IDLE_MS;
+      this.idleUndo.set(id, { undo: history.undo, expiresAt });
     }
-    return unloaded;
+  }
+
+  private reconnectHistory(id: string, now: number): UndoHistory | undefined {
+    const history = this.idleUndo.get(id);
+    if (history && now < history.expiresAt) return history;
+  }
+
+  expireUndo(now = Date.now()) {
+    for (const [id, history] of this.idleUndo) if (now >= history.expiresAt) this.idleUndo.delete(id);
+  }
+
+  reviewerSubscribe(
+    id: string,
+    reviewer: Reviewer,
+  ): { readonly reviewers: ReadonlySet<Reviewer>; changeComments: Live["changeComments"] } {
+    const live = this.activate(id);
+    live.reviewers.add(reviewer);
+    if (live.history) delete live.history.expiresAt;
+    return live;
+  }
+
+  reviewerUnsubscribe(id: string, reviewer: Reviewer) {
+    const live = this.live.get(id);
+    if (live?.reviewers.delete(reviewer)) this.release(live);
+  }
+
+  agentTx(...args: Parameters<Live["agentTx"]>) {
+    return this.activate(args[1].board).agentTx(...args);
+  }
+
+  publishFile(id: string, ...args: Parameters<Live["publishFile"]>) {
+    return this.activate(id).publishFile(...args);
   }
 
   /** Resolves when every live board has drained its queue (call before exiting). */
@@ -1070,13 +1139,18 @@ export class Registry {
     await Promise.all([...this.live.values()].map((b) => b.settled()));
   }
 
-  camera(id: string, body: Record<string, unknown>) {
-    return this.get(id).camera(body);
+  async camera(id: string, body: Record<string, unknown>) {
+    const live = this.live.get(id);
+    if (!live?.v2.size) throw new BoardError("Open the board in a viewer first", 409);
+    return live.run(() => live.camera(body));
+  }
+
+  sessions(id: string) {
+    return [...(this.live.get(id)?.v2 ?? [])].map((s) => s.client);
   }
 
   info(id: string): BoardInfo {
-    const b = this.live.get(id) ?? this.get(id);
-    return { id, elements: this.core.store.liveElementCount(id), viewers: b.v2.size };
+    return { id, elements: this.core.store.liveElementCount(id), viewers: this.live.get(id)?.v2.size ?? 0 };
   }
 
   list(): BoardInfo[] {
@@ -1091,10 +1165,19 @@ export class Registry {
   async v2Subscribe(sub: V2Sub, id: string, since?: Since, create = false): Promise<void> {
     if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
     if (!create && !this.exists(id)) throw new BoardError(`Board ${id} not found`, 404);
-    const b = this.get(id);
     if (sub.closed) return;
-    b.v2.delete(sub);
-    return b.v2Subscribe(sub, since);
+    const live = this.activate(id);
+    live.v2.delete(sub);
+    try {
+      const sent = live.v2Subscribe(sub, since);
+      if (live.v2.has(sub) && live.history) delete live.history.expiresAt;
+      await sent;
+    } catch (error) {
+      live.v2.delete(sub);
+      throw error;
+    } finally {
+      this.release(live);
+    }
   }
 
   /** Presence is session-local, never part of a snapshot or a revision. */
@@ -1120,8 +1203,14 @@ export class Registry {
   v2Unsubscribe(sub: V2Sub, id?: string): void {
     for (const b of this.live.values())
       if (id === undefined || b.id === id) {
-        this.v2Presence(sub, b.id, { left: true });
+        if (!b.v2.has(sub)) continue;
+        try {
+          this.v2Presence(sub, b.id, { left: true });
+        } catch (error) {
+          this.log(`${b.id} warning: presence delivery failed: ${String(error)}`);
+        }
         b.v2.delete(sub);
+        this.release(b);
       }
   }
 
@@ -1132,16 +1221,21 @@ export class Registry {
 
   /** A v2 transaction on a board the session is subscribed to. */
   v2Transact(sub: V2Sub, m: Extract<ClientMessageV2, { type: "tx" }>): Promise<ServerMessageV2> {
-    return this.get(m.board).v2Transact(sub, m);
+    const live = this.live.get(m.board);
+    if (!live?.v2.has(sub)) return Promise.reject(new BoardError(`Subscribe to ${m.board} first`, 409));
+    return live.v2Transact(sub, m);
   }
 
   /** Server undo or redo for a session with the `server-undo` cap; answers its history. */
   v2Undo(sub: V2Sub, id: string, from: "undo" | "redo"): Promise<ServerMessageV2> {
-    return this.get(id).v2Undo(sub, from);
+    const live = this.live.get(id);
+    if (!live?.v2.has(sub)) return Promise.reject(new BoardError(`Subscribe to ${id} first`, 409));
+    return live.v2Undo(sub, from);
   }
 
   /** The session's undo and redo buttons on a board. */
   v2History(sub: V2Sub, id: string): ServerMessageV2 {
-    return this.get(id).v2History(sub);
+    const history = this.live.get(id)?.history ?? this.reconnectHistory(id, Date.now());
+    return historyFrame(id, sub.client.id, history?.undo);
   }
 }

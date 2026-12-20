@@ -217,7 +217,7 @@ test("an appended batch stages inline image bytes within the import limit", asyn
     rev: 1,
     touched: ["pic"],
   });
-  const stored = files.boards.get(board).canon.element(board, "pic")?.element;
+  const stored = files.boards.read(board).canon.element(board, "pic")?.element;
   expect(stored).toMatchObject({ id: "pic", fileId: "f" });
   expect(JSON.stringify(stored)).not.toContain("agentFile");
   expect(blobs.file(board, "f")).toMatchObject({ mime: "image/png", size: 9 });
@@ -262,9 +262,12 @@ test("an appended batch stages inline image bytes within the import limit", asyn
 test("a patch stages image attachments without leaking bytes into receipts or v2 deltas", async () => {
   const board = "patch-pics";
   await files.boards.lifecycle(board, "create");
-  const live = files.boards.get(board);
+  const view = files.boards.read(board);
   const wire: string[] = [];
-  live.v2Subscribe({ client: { id: "observer", kind: "agent" }, actor: { kind: "agent" }, send: (s) => wire.push(s) });
+  await files.boards.v2Subscribe(
+    { client: { id: "observer", kind: "agent" }, actor: { kind: "agent" }, send: (s) => wire.push(s) },
+    board,
+  );
 
   const pngHeader = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   const file = (id: string, byte: number) => ({
@@ -302,7 +305,7 @@ test("a patch stages image attachments without leaking bytes into receipts or v2
   expect(preview).toMatchObject({ http: 200, dryRun: true, rev: 2 });
   clean(preview);
   expect(blobs.file(board, "g")).toBeNull();
-  expect(live.canon.element(board, "pic")?.element.fileId).toBe("f");
+  expect(view.canon.element(board, "pic")?.element.fileId).toBe("f");
   expect(wire).toHaveLength(3); // Snapshot and the two committed patches.
 
   expect(await patch("bad-delete", { ...update, delete: ["missing"] })).toMatchObject({
@@ -316,7 +319,7 @@ test("a patch stages image attachments without leaking bytes into receipts or v2
     }),
   ).toMatchObject({ http: 400, message: "Missing image file missing. Upload the image again before retrying." });
   expect(blobs.file(board, "g")).toBeNull();
-  expect(live.canon.element(board, "pic")?.element.fileId).toBe("f");
+  expect(view.canon.element(board, "pic")?.element.fileId).toBe("f");
 
   const discarded = await patch("discard", {
     create: [image("temporary", file("discarded", 3))],
@@ -353,7 +356,7 @@ test("a patch stages image attachments without leaking bytes into receipts or v2
   });
   const sameIdRef = blobs.file(board, "g");
   expect(sameIdRef?.hash).not.toBe(replacementRef?.hash);
-  expect(live.shorthandElement("pic")).toMatchObject({ customData: { agentFile: { dataURL: sameId.dataURL } } });
+  expect(view.shorthandElement("pic")).toMatchObject({ customData: { agentFile: { dataURL: sameId.dataURL } } });
   expect(JSON.parse(wire.at(-1) ?? "{}")).toMatchObject({ type: "delta", rev: 4, files: { g: { size: 9 } } });
   expect(await patch("move-again", { update: [{ id: "pic", x: 20 }] })).toMatchObject({ http: 200, rev: 5 });
   expect(blobs.file(board, "g")).toEqual(sameIdRef);
@@ -397,7 +400,7 @@ test("shorthand only loads image bytes needed by its response", async () => {
 test("snapshot save reports the shorthand count; list, get and restore report the persisted one", async () => {
   const board = await create();
   await post(board, "block", { target: "flow", source: SOURCE });
-  const live = engine.boards.get(board);
+  const live = engine.boards.read(board);
   const taken = await post(board, "snapshot", { name: "before" });
   expect(taken.snapshot).toEqual({ name: "before", elementCount: 3, createdAt: expect.any(String) });
   expect((taken.snapshot as { elementCount: number }).elementCount).toBe(live.shorthandElements().length);
@@ -438,7 +441,7 @@ test("snapshot save reports the shorthand count; list, get and restore report th
 
 test("block put, move, detach and remove report status and errors", async () => {
   const board = await create();
-  const live = engine.boards.get(board);
+  const live = engine.boards.read(board);
   const put = await post(board, "block", { target: "flow", source: SOURCE });
   expect(put).toMatchObject({ http: 200, rev: 1, block: { id: "flow", source: SOURCE, x: 0, y: 0 } });
   expect(put.status).toBe("created");

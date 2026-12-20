@@ -2,10 +2,10 @@
 import { appendFileSync } from "node:fs";
 import { Registry } from "../../src/sidecar/boards.ts";
 import { startEngine } from "../../src/sidecar/main.ts";
-const get = Registry.prototype.get;
+const activate = Registry.prototype["activate"];
 const seen = new WeakSet();
-Registry.prototype.get = function (id) {
-  const live = get.call(this, id);
+Registry.prototype["activate"] = function (id) {
+  const live = activate.call(this, id);
   if (!seen.has(live)) {
     seen.add(live);
     const run = live.run.bind(live);

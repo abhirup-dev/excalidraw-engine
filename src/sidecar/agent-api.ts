@@ -165,7 +165,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     const meta = { board: id, rev: row.rev, epoch: row.epoch };
     const q = new URL(req.url).searchParams;
     if (req.method === "GET") {
-      const live = boards.get(id);
+      const board = boards.read(id);
       switch (action) {
         case "status":
           return Response.json({
@@ -173,7 +173,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
             ...boards.info(id),
             ...BUILD,
             role: "owner",
-            sessions: [...live.v2].map((s) => s.client),
+            sessions: boards.sessions(id),
           });
         case "snapshot": {
           const etag = 'W/"' + row.epoch + ":" + row.rev + '"';
@@ -190,7 +190,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
               .some((value) => value.trim() === etag || value.trim() === "*")
           )
             return new Response(null, { status: 304, headers });
-          const payload = JSON.stringify({ ...meta, ...live.agentState() });
+          const payload = JSON.stringify({ ...meta, ...board.agentState() });
           if (acceptsGzip(req.headers)) {
             headers.set("content-encoding", "gzip");
             return new Response(Bun.gzipSync(payload), { headers });
@@ -198,16 +198,16 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           return new Response(payload, { headers });
         }
         case "export":
-          return Response.json({ ...meta, ...live.agentState(undefined, q.get("portable") === "1") });
+          return Response.json({ ...meta, ...board.agentState(undefined, q.get("portable") === "1") });
         case "get":
-          return Response.json({ ...meta, element: readView(live.shorthandElement(name(q.get("id")))) });
+          return Response.json({ ...meta, element: readView(board.shorthandElement(name(q.get("id")))) });
         case "describe":
           return Response.json({
             ...meta,
-            elements: live.shorthandElements().map((el) => readView(live.withImage(el))),
-            blocks: live.blocks(),
+            elements: board.shorthandElements().map((el) => readView(board.withImage(el))),
+            blocks: board.blocks(),
             lastHumanEdit: boards.lastHumanEdit(id),
-            comments: live.comments().filter((c) => !("resolved" in c) || !c.resolved),
+            comments: board.comments().filter((c) => !("resolved" in c) || !c.resolved),
           });
         case "changes":
         case "wait": {
@@ -229,21 +229,21 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
             return error(409, "resync_required", "Read a fresh export");
           return Response.json({
             board: id,
-            ...live.agentState(since),
+            ...board.agentState(since),
             timedOut: action === "wait" && since === current.rev,
           });
         }
         case "search": {
-          const elements = searchElements(live.shorthandElements(), q).map((el) => readView(live.withImage(el)));
+          const elements = searchElements(board.shorthandElements(), q).map((el) => readView(board.withImage(el)));
           return Response.json({ ...meta, elements, count: elements.length });
         }
         case "blocks":
           return q.has("target")
-            ? Response.json({ ...meta, block: live.block(blockId(q.get("target") ?? "")) })
-            : Response.json({ ...meta, blocks: live.blocks() });
+            ? Response.json({ ...meta, block: board.block(blockId(q.get("target") ?? "")) })
+            : Response.json({ ...meta, blocks: board.blocks() });
         case "snapshots": {
-          if (q.has("name")) return Response.json({ ...meta, snapshot: live.snapshot(q.get("name") ?? "") });
-          const snapshots = live.snapshotList();
+          if (q.has("name")) return Response.json({ ...meta, snapshot: board.snapshot(q.get("name") ?? "") });
+          const snapshots = board.snapshotList();
           return Response.json({ ...meta, snapshots, count: snapshots.length });
         }
         default:
@@ -255,11 +255,11 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       try {
         const o = readBody(await req.text());
         if (action === "camera") return Response.json(await boards.camera(id, o));
-        const live = boards.get(id);
+        const board = boards.read(id);
         return Response.json({
           success: true,
           ...(await screenshot(
-            live.shorthandElements().map((el) => live.withImage(el)),
+            board.shorthandElements().map((el) => board.withImage(el)),
             o,
           )),
         });
@@ -311,9 +311,8 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       action === "patch" && b.shorthand === true && Array.isArray(b.update)
         ? new Set<string>(b.update.flatMap((item) => (typeof item?.id === "string" ? [item.id] : [])))
         : undefined;
-    // An idle board may have been evicted while the request body was streaming.
-    const live = boards.get(id);
-    const result = await live.agentTx(
+    // Acquire the board queue after the request body has been read.
+    const result = await boards.agentTx(
       restAuthor(req, peer),
       tx as Extract<ClientMessage, { type: "tx" }>,
       b.dryRun === true,
@@ -338,7 +337,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           epoch: boards.revision(id)?.epoch,
           changes:
             result.code === "precondition_failed" && b.ifRev !== undefined && (!b.ifEpoch || b.ifEpoch === row.epoch)
-              ? live.agentState(Number(b.ifRev))
+              ? boards.read(id).agentState(Number(b.ifRev))
               : undefined,
         },
       );
@@ -346,7 +345,10 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     const touched = result.elements.map((e) => e.id);
     const warnings: string[] = [];
     if (b.dryRun) {
-      const other = live.agentState().elements.filter((e) => !touched.includes(e.id));
+      const other = boards
+        .read(id)
+        .agentState()
+        .elements.filter((e) => !touched.includes(e.id));
       for (const e of result.elements)
         if (
           !e.isDeleted &&

@@ -58,7 +58,7 @@ test("reconnecting with since gets one combined delta that brings the copy up to
   expect(
     (await boardRequest(origin, "res", "block", { target: "old", source: "flowchart LR\nA-->B", x: 0, y: 200 })).status,
   ).toBe(200);
-  await boards.get("res").settled();
+  await boards.settled();
 
   // A reader takes a snapshot, then goes away while the board changes.
   const { c: reader, snapshot } = await sub("res");
@@ -75,7 +75,7 @@ test("reconnecting with since gets one combined delta that brings the copy up to
     (await boardRequest(origin, "res", "block", { target: "fresh", source: "flowchart LR\nC-->D", x: 0, y: 400 }))
       .status,
   ).toBe(200);
-  await boards.get("res").settled();
+  await boards.settled();
   const rev = boards.revision("res")!.rev;
 
   const { delta, snapshot: again } = await sub("res", { epoch: snapshot.epoch, rev: snapshot.rev });
@@ -132,7 +132,7 @@ test("an unusable since falls back to a snapshot", async () => {
     expect(r.delta).toBeUndefined();
     expect(r.snapshot).toMatchObject({ epoch, rev });
   }
-  boards.get("fallback").canon.setGcRev("fallback", rev);
+  boards.read("fallback").canon.setGcRev("fallback", rev);
   writer.send({ type: "tx", board: "fallback", id: "c2", ops: [{ op: "create", element: rect("b") }] });
   await writer.next((m) => m.type === "ack" && m.id === "c2", "ack 2");
   const old = await sub("fallback", { epoch, rev: rev - 1 });

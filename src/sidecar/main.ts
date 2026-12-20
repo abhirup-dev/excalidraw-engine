@@ -62,7 +62,7 @@ export function startEngine(config = runtimeConfig()) {
   };
   setTimeout(gc, 60_000).unref();
   setInterval(gc, 86_400_000).unref();
-  setInterval(() => boards.unloadIdle(), 60_000).unref();
+  setInterval(() => boards.expireUndo(), 60_000).unref();
   let exiting = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
@@ -92,20 +92,23 @@ export function startEngine(config = runtimeConfig()) {
     return id;
   }
 
-  const discussions = new WeakMap<Socket, { epoch: string; live: ReturnType<typeof boards.get>; author: Author }>();
+  const discussions = new WeakMap<
+    Socket,
+    { epoch: string; live: ReturnType<typeof boards.reviewerSubscribe>; author: Author }
+  >();
   function discussionOpen(ws: Socket, board: string) {
     const row = boards.revision(board);
     if (!row || row.archived) return ws.close(4404, "Board unavailable");
-    const live = boards.get(board);
     const { tailscale } = ws.data;
     const author: Author = {
       client: `discussion-${crypto.randomUUID()}`,
       actor: { kind: "human", name: "viewer", ...(tailscale ? { tailscale } : {}) },
     };
-    discussions.set(ws, { epoch: row.epoch, live, author });
-    live.reviewers.add(ws);
     const { version, value } = comments.read(board);
-    ws.send(JSON.stringify({ review: { version, value, epoch: row.epoch } }));
+    if (ws.send(JSON.stringify({ review: { version, value, epoch: row.epoch } })) === 0)
+      return ws.close(4010, "Could not open discussion");
+    const live = boards.reviewerSubscribe(board, ws);
+    discussions.set(ws, { epoch: row.epoch, live, author });
   }
   function discussionMessage(ws: Socket, board: string, data: string) {
     const discussion = discussions.get(ws);
@@ -239,7 +242,7 @@ export function startEngine(config = runtimeConfig()) {
         close: (ws, code) => {
           log.debug(`ws ${socketId(ws)} closed (${code})`);
           if (ws.data.v2) return v2.close(ws);
-          discussions.get(ws)?.live.reviewers.delete(ws);
+          if (ws.data.discussion) boards.reviewerUnsubscribe(ws.data.discussion, ws);
           discussions.delete(ws);
         },
       },

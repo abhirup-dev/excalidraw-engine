@@ -531,7 +531,7 @@ test("an unclean reload revisits an expired slot exactly once without taking a l
     await until(asyncCheck, "recovered");
     function asyncCheck() {
       return engine.boards
-        .get(board)
+        .read(board)
         .shorthandElements()
         .some((e) => e.id === "old");
     }
@@ -608,7 +608,7 @@ for (const delayed of [false, true, "in-flight"] as const)
     const stop = replay ? () => replay.stop() : watchAbandoned(opts, store, timers, 10);
     try {
       await until(() => recovered.length > 0 || engine.boards.revision(board)?.rev === 3, "recover stale edit");
-      expect(engine.boards.get(board).shorthandElement("card").x).toBe(20);
+      expect(engine.boards.read(board).shorthandElement("card").x).toBe(20);
       expect(recovered[0]?.txs[0]?.id).toBe("older");
       expect((await store().recoveries())[0]?.txs[0]?.id).toBe("older");
       expect((await store().load(old.key))?.txs).toEqual([]);

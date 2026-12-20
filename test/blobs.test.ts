@@ -494,57 +494,52 @@ test("file publication waits behind board writes and rolls back the mapping on f
     () => {},
     { store, blobs },
   );
-  const live = boards.get("alpha");
   const who = { client: "uploader", actor: { kind: "agent" } };
-  const old = await live.publishFile("logo", PNG, "image/png", who);
+  const old = await boards.publishFile("alpha", "logo", PNG, "image/png", who);
   const rev = store.board("alpha")?.rev;
   const gate = Promise.withResolvers<void>();
-  const busy = live.run(() => gate.promise);
-  const change = live.publishFile("logo", GIF, "image/gif", who);
+  const busy = boards.agentTx(who, { type: "tx", board: "alpha", id: "gate", ops: [] }, true, () => gate.promise);
+  const change = boards.publishFile("alpha", "logo", GIF, "image/gif", who);
   await Bun.sleep(1);
   expect(blobs.file("alpha", "logo")?.hash).toBe(old.hash);
   db.exec("CREATE TRIGGER reject_file BEFORE INSERT ON tx BEGIN SELECT RAISE(ABORT,'commit rejected'); END");
   gate.resolve();
   await busy;
   await expect(change).rejects.toThrow("commit rejected");
+  expect(boards.status()).toEqual([]);
   expect(blobs.file("alpha", "logo")?.hash).toBe(old.hash);
   expect(store.board("alpha")?.rev).toBe(rev);
 });
 
-test("idle eviction respects sessions and queued writes, then reloads committed state", async () => {
+test("a board retires when its last reviewer or V2 subscriber leaves", async () => {
   const store = new SqliteStore(db);
   const boards = new Registry(
     async () => [],
     () => {},
     { store, blobs },
   );
-  const live = boards.get("alpha");
-  const future = Date.now() + 3600000;
-  const peer = { send() {}, close() {} };
-  live.reviewers.add(peer);
-  expect(boards.unloadIdle(future)).toEqual([]);
-  live.reviewers.delete(peer);
-  const sub = { actor: { kind: "human" as const }, client: { id: "web", kind: "web" as const }, send() {} };
-  live.v2.add(sub);
-  expect(boards.unloadIdle(future + 7200000)).toEqual([]);
-  live.v2.delete(sub);
-  let release!: () => void;
-  const first = live.run(
-    () =>
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-  );
-  const upload = live.publishFile("icon", PNG, "image/png", { client: "cli", actor: { kind: "agent" } });
-  await Promise.resolve();
-  expect(boards.unloadIdle(future + 10800000)).toEqual([]);
-  release();
-  await Promise.all([first, upload]);
-  await boards.settled();
-  boards.list();
-  expect(boards.unloadIdle(future)).toEqual(["alpha"]);
-  expect(boards.get("alpha")).not.toBe(live);
-  expect(boards.revision("alpha")?.rev).toBe(1);
+  const reviewer = { send() {}, close() {} };
+  const sub = { actor: { kind: "human" }, client: { id: "web", kind: "web" }, send() {} };
+
+  const previous = boards.reviewerSubscribe("alpha", reviewer);
+  await boards.v2Subscribe(sub, "alpha");
+  boards.v2Unsubscribe(sub, "alpha");
+  expect(boards.status()).toMatchObject([{ id: "alpha", sessions: [] }]);
+  boards.reviewerUnsubscribe("alpha", reviewer);
+  expect(boards.status()).toEqual([]);
+
+  await boards.publishFile("alpha", "icon", PNG, "image/png", { client: "cli", actor: { kind: "agent" } });
+  expect(boards.status()).toEqual([]);
+  await boards.v2Subscribe(sub, "alpha");
+  const next = boards.reviewerSubscribe("alpha", reviewer);
+  expect(next).not.toBe(previous);
+  await expect(
+    previous.changeComments({ version: 0, ops: [], labels: {} }, { client: "stale", actor: { kind: "human" } }),
+  ).rejects.toThrow("Board queue retired");
+  boards.reviewerUnsubscribe("alpha", reviewer);
+  expect(boards.status()).toMatchObject([{ id: "alpha", viewers: 1, rev: 1 }]);
+  boards.v2Unsubscribe(sub);
+  expect(boards.status()).toEqual([]);
   expect(blobs.file("alpha", "icon")?.mime).toBe("image/png");
 });
 

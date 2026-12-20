@@ -29,7 +29,7 @@ test("the author of each message survives edits, conflicts and restart", async (
       () => {},
       { store, comments },
     );
-    const live = boards.get("b");
+    const live = boards.reviewerSubscribe("b", { send() {}, close() {} });
     const frames: unknown[] = [];
     await boards.v2Subscribe(
       { client: { id: "s", kind: "web" }, actor: { kind: "human" }, send: (s) => frames.push(JSON.parse(s)) },

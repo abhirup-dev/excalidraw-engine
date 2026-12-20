@@ -131,7 +131,7 @@ test("an editor-routed arrow keeps its route across agent edits and restart", as
   expect((await edit(boards, "spike", "update", { target: "note", fields: { x: 650 } })).status).toBe(200);
   const rev = boards.revision("spike")?.rev;
   const routing = { x: 120, y: 53, points: routePoints, fixedSegments: route.fixedSegments };
-  expect(boards.get("spike").canon.element("spike", "route")?.element).toMatchObject(routing);
+  expect(boards.read("spike").canon.element("spike", "route")?.element).toMatchObject(routing);
 
   boards = engine(dir);
   const reader = client("reader");
@@ -139,7 +139,7 @@ test("an editor-routed arrow keeps its route across agent edits and restart", as
   expect(reader.snapshot()?.rev).toBe(rev);
   expect(reader.snapshot()?.elements.find((e) => e.id === "route")).toMatchObject(routing);
   expect((await edit(boards, "spike", "update", { target: "note", fields: { y: 360 } })).status).toBe(200);
-  expect(boards.get("spike").canon.element("spike", "route")?.element).toMatchObject(routing);
+  expect(boards.read("spike").canon.element("spike", "route")?.element).toMatchObject(routing);
 });
 
 test("a fresh snapshot preserves the editor's z-order across restart", async () => {
@@ -231,10 +231,10 @@ test("file replacement updates the v2 delta and shorthand reads without editing 
   await boards.lifecycle(id, "create");
   const watcher = client("watcher");
   await boards.v2Subscribe(watcher.sub, id);
-  const live = boards.get(id);
+  const live = boards.read(id);
   const who = { client: "cli", actor: { kind: "agent" } };
   const file = "photo";
-  await live.publishFile(file, new Uint8Array([1]), "image/png", who);
+  await boards.publishFile(id, file, new Uint8Array([1]), "image/png", who);
   expect(
     (
       await edit(boards, id, "add", {
@@ -244,7 +244,7 @@ test("file replacement updates the v2 delta and shorthand reads without editing 
   ).toBe(200);
   const before = live.canon.element(id, "pic");
   expect(before?.element.fileId).toBe(file);
-  const ref = await live.publishFile(file, new Uint8Array([2]), "image/png", who);
+  const ref = await boards.publishFile(id, file, new Uint8Array([2]), "image/png", who);
   expect(watcher.frames.at(-1)).toMatchObject({
     type: "delta",
     rev: ref.rev,
@@ -257,13 +257,15 @@ test("file replacement updates the v2 delta and shorthand reads without editing 
 
   boards = engine(dir);
   expect(boards.list()).toEqual([{ id, elements: 1, viewers: 0 }]);
-  expect(boards.get(id).shorthandElement("pic")).toMatchObject(attachment);
+  expect(boards.read(id).shorthandElement("pic")).toMatchObject(attachment);
 });
 
 test("a slow agent upload publishes once to the current subscribers after idle eviction", async () => {
   const boards = engine(scratch());
   const id = "slow";
   await boards.lifecycle(id, "create");
+  const previous = client("previous");
+  await boards.v2Subscribe(previous.sub, id);
   const stream = new TransformStream<Uint8Array, Uint8Array>();
   const writer = stream.writable.getWriter();
   const pending = agentApi(
@@ -277,8 +279,8 @@ test("a slow agent upload publishes once to the current subscribers after idle e
   );
   const encode = new TextEncoder();
   await writer.write(encode.encode('{"id":"slow-edit",'));
-  await boards.settled();
-  boards.unloadIdle(Date.now() + 16 * 60_000);
+  boards.v2Unsubscribe(previous.sub, id);
+  expect(boards.status()).toEqual([]);
   const { sub, frames } = client("current");
   await boards.v2Subscribe(sub, id);
   expect((await transact(boards, sub, id, [{ op: "create", element: back }])).type).toBe("ack");

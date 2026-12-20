@@ -71,6 +71,10 @@ Direct editor transactions skip the draft entirely.
 
 A rendering or delivery failure after commit cannot roll back an acknowledged edit.
 
+The registry keeps a queue only while work is pending or viewers or reviewers are connected.
+Read-only requests query SQLite directly. A streaming write joins the current queue after its body arrives,
+with the original epoch guard. Only [server undo history](PROTOCOL-v2.md#server-undo) survives disconnect.
+
 ## Reads
 
 - **v2 subscribe:** a `sub` with a usable `since` (same epoch, after the GC horizon, not ahead) gets one resume delta

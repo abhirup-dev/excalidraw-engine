@@ -199,12 +199,12 @@ test("the CLI imports more shapes than one transaction takes, plain or labelled"
   expect(JSON.parse(withLabels.out)).toMatchObject({ success: true, imported: 1001 });
   // Every label is an element of the store, folded back into its container for the raw model.
   expect(store.elements("cli-labelled")).toHaveLength(2002);
-  expect(boards.get("cli-labelled").shorthandElements()).toHaveLength(1001);
+  expect(boards.read("cli-labelled").shorthandElements()).toHaveLength(1001);
 
   const replaced = await cli(["import", "-", "--replace"], JSON.stringify({ elements: shapes }), "cli-labelled");
   expect(replaced.code, replaced.err).toBe(0);
   expect(JSON.parse(replaced.out)).toMatchObject({ success: true, imported: MAX_OPS + 1, mode: "replace" });
-  expect(ids(boards.get("cli-labelled").shorthandElements())).toEqual(shapes.map((e) => e.id));
+  expect(ids(boards.read("cli-labelled").shorthandElements())).toEqual(shapes.map((e) => e.id));
 });
 
 test("a shorthand write over MAX_OPS goes in as consecutive transactions and answers with one receipt", async () => {
@@ -217,7 +217,7 @@ test("a shorthand write over MAX_OPS goes in as consecutive transactions and ans
   expect(ids(first.results)).toEqual(expected);
   expect(first.warnings).toEqual([]);
   expect(await described(board)).toEqual(expected);
-  expect(boards.get(board).shorthandElements()).toHaveLength(MAX_OPS + 1);
+  expect(boards.read(board).shorthandElements()).toHaveLength(MAX_OPS + 1);
 
   // One revision per chunk, each recorded as this client's transaction; the request's receipt covers both.
   expect(audit(board)).toEqual([
@@ -276,7 +276,7 @@ test("replace and restore of a large scene are each one change", async () => {
     { ops: { create: 2 }, changed: 2 },
   ]);
   expect(await described(board)).toEqual(expected);
-  expect(ids(boards.get(board).shorthandElements())).toEqual(expected);
+  expect(ids(boards.read(board).shorthandElements())).toEqual(expected);
 
   // A snapshot of the large scene restores in chunks as well.
   const saved = await post(board, "snapshot", { id: "save", name: "all" });
@@ -292,7 +292,7 @@ test("replace and restore of a large scene are each one change", async () => {
     snapshot: { name: "all", elementCount: MAX_OPS + 1 },
   });
   expect(await described(board)).toEqual(expected);
-  expect(ids(boards.get(board).shorthandElements())).toEqual(expected);
+  expect(ids(boards.read(board).shorthandElements())).toEqual(expected);
   expect(new Set(audit(board, at.ifRev).map((t) => t.txId)).size).toBe(2);
 });
 
@@ -386,7 +386,7 @@ test("a refused chunk refuses the whole write: the earlier chunks leave nothing,
   expect(String(refused.message)).toContain("points: invalid");
   expect(store.board(board)?.rev).toBe(1);
   expect(await described(board)).toEqual(["keep"]);
-  expect(boards.get(board).shorthandElements()).toHaveLength(1);
+  expect(boards.read(board).shorthandElements()).toHaveLength(1);
   expect(blobs.files(board)).toEqual([]);
   expect(audit(board, 1)).toEqual([]);
   expect(store.findTx(board, CLIENT, "retry-me")).toBeNull();
@@ -416,10 +416,10 @@ test("the images of a large write commit with it, and each delta names the files
   expect(Object.keys(second.files)).toEqual(range(200, 100).map((n) => `f${n}`));
   expect(new Set(blobs.files(board).map((f) => f.rev))).toEqual(new Set([1]));
   // Shorthand reads can still return the stored files inline.
-  expect(boards.get(board).shorthandElement("pic7").customData).toMatchObject({
+  expect(boards.read(board).shorthandElement("pic7").customData).toMatchObject({
     agentFile: { id: "f7", mimeType: "image/png" },
   });
-  expect(boards.get(board).shorthandElement("pic299").customData).toMatchObject({ agentFile: { id: "f299" } });
+  expect(boards.read(board).shorthandElement("pic299").customData).toMatchObject({ agentFile: { id: "f299" } });
   expect((await get(board, "export?portable=1")).files).toHaveProperty("f299");
 });
 

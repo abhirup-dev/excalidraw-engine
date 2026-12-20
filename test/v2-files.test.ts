@@ -42,7 +42,7 @@ const rect = (id: string) => complete({ id, type: "rectangle", x: 0, y: 0, width
 
 async function resume(rev: number): Promise<Delta> {
   const c = client(`resume-${rev}-${++n}`);
-  const row = reg.get("img").canon.board("img");
+  const row = reg.read("img").canon.board("img");
   await reg.v2Subscribe(c.sub, "img", { epoch: row?.epoch as string, rev });
   const [first] = c.inbox;
   expect(first?.type).toBe("delta");
@@ -90,7 +90,7 @@ test("files carry their revision; resume and live deltas name only files changed
 test("a v2 transaction carrying inline image data is nacked and stores nothing (eng-2xt.3.18)", async () => {
   const c = client("inline");
   await reg.v2Subscribe(c.sub, "img", undefined, true);
-  const before = reg.get("img").canon.board("img")?.rev;
+  const before = reg.read("img").canon.board("img")?.rev;
   const dataURL = `data:image/png;base64,${Buffer.from(png(7)).toString("base64")}`;
   const pic = complete({ id: "inline-pic", type: "image", x: 0, y: 0, width: 10, height: 10, fileId: "f7" }, 1);
   const agentFile = { id: "f7", mimeType: "image/png", dataURL, created: 1 };
@@ -109,8 +109,8 @@ test("a v2 transaction carrying inline image data is nacked and stores nothing (
     ops: [{ op: "set", id: "pic", fields: { customData: { agentFile } } }],
   });
   expect(set).toMatchObject({ type: "nack", code: "invalid" });
-  expect(reg.get("img").canon.board("img")?.rev).toBe(before);
-  expect(reg.get("img").canon.element("img", "inline-pic")).toBeNull();
+  expect(reg.read("img").canon.board("img")?.rev).toBe(before);
+  expect(reg.read("img").canon.element("img", "inline-pic")).toBeNull();
   expect(blobs.file("img", "f7")).toBeNull();
 });
 
@@ -188,21 +188,24 @@ test("portable CLI import preserves raster bytes and diagram blocks or rejects t
 test("named snapshots pin their image hashes across replacement, GC and engine reload", async () => {
   const id = "pin";
   await reg.lifecycle(id, "create");
-  const live = reg.get(id);
   const who = { client: "test", actor: { kind: "agent" } };
-  const first = await live.publishFile("f", png(123), "image/png", who);
+  const first = await reg.publishFile(id, "f", png(123), "image/png", who);
   const pic = complete({ id: "photo", type: "image", fileId: "f", x: 0, y: 0, width: 12, height: 12 }, 1);
-  const tx = await reg.v2Transact(client("snap").sub, {
-    type: "tx",
-    board: id,
-    id: "snap",
-    ops: [
-      { op: "create", element: pic as never },
-      { op: "snapshot.save", name: "before" },
-    ],
-  });
+  const tx = await reg.agentTx(
+    who,
+    {
+      type: "tx",
+      board: id,
+      id: "snap",
+      ops: [
+        { op: "create", element: pic as never },
+        { op: "snapshot.save", name: "before" },
+      ],
+    },
+    false,
+  );
   expect(tx.type).toBe("ack");
-  await live.publishFile("f", png(124), "image/png", who);
+  await reg.publishFile(id, "f", png(124), "image/png", who);
   blobs.gc();
   expect(blobs.get(first.hash)).toEqual(png(123));
   const reloaded = new Registry(
@@ -255,7 +258,7 @@ test("image-only portable replacement and snapshot restore publish once and surv
   const peer = client("watch");
   await reg.v2Subscribe(peer.sub, id);
   const original = blobs.file(id, "f")!.hash;
-  const exported = reg.get(id).agentState(undefined, true);
+  const exported = reg.read(id).agentState(undefined, true);
   const replace = { ...exported, id: "replace", files: scene(2).files };
   await send("import", { ...replace, dryRun: true });
   expect(blobs.file(id, "f")!.hash).toBe(original);

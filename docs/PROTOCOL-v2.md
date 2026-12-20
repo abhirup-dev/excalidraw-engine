@@ -101,8 +101,9 @@ Any transaction may carry `ifRev`: if the board is no longer at that revision th
 
 For clients with no local history (Herdr). A session that asks for `server-undo` in `hello` gets it in
 `welcome.caps`; the engine (`src/sidecar/undo.ts`) then keeps an undo and a redo stack for it, keyed by board and
-`client.id`, so a reconnecting install keeps its stacks while the board is loaded.
-Stacks expire on engine restart or when an unsubscribed, idle board is unloaded after 15 minutes.
+`client.id`. The engine releases the board queue as soon as all jobs finish and the last viewer or reviewer leaves.
+Undo history survives separately for 15 minutes. Agent edits during that window still inform conflict checks
+without extending the deadline. Archiving the board or restarting the engine clears its history.
 After each successful subscription, use the returned `history` message to reset both buttons,
 including after a resume with no changes. Expiry leaves the committed scene intact.
 

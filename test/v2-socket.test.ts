@@ -156,7 +156,7 @@ test("acks and deltas arrive in revision order, one revision per message, under 
       sends.push(boardRequest(origin, "order", "add", { element: { id: `rest${i}`, type: "ellipse", x: i, y: 50 } }));
   }
   await Promise.all(sends);
-  await boards.get("order").settled();
+  await boards.settled();
   const final = () => boards.revision("order")!.rev;
   for (const c of [a, b])
     await until(() => {

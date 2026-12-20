@@ -15,11 +15,11 @@ const rect = { type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
 const me = { client: "test-agent", actor: { kind: "agent", name: "tester" } };
 
 const edit = (boards: Registry, board: string, job: (draft: Board) => void, id: string = crypto.randomUUID()) =>
-  boards.get(board).agentTx(me, { type: "tx", board, id, ops: [] }, false, async (draft) => {
+  boards.agentTx(me, { type: "tx", board, id, ops: [] }, false, async (draft) => {
     job(draft);
   });
 
-test("a socket transaction queues behind agent shorthand conversion", async () => {
+test("a reconnect during shorthand conversion reuses the queue and receives its commit", async () => {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let gated = false;
@@ -39,7 +39,12 @@ test("a socket transaction queues behind agent shorthand conversion", async () =
   gated = true;
   const shorthand = edit(boards, board, (b) => b.update("x", { y: 50 }));
   await started.promise;
-  const socket = boards.v2Transact(editor, {
+  boards.v2Unsubscribe(editor, board);
+  expect(boards.status()).toMatchObject([{ id: board, viewers: 0, rev: 1 }]);
+  const next = client("next");
+  await boards.v2Subscribe(next, board);
+  expect(next.received[0]).toMatchObject({ type: "snapshot", rev: 1 });
+  const socket = boards.v2Transact(next, {
     type: "tx",
     board,
     id: "t-x",
@@ -50,8 +55,12 @@ test("a socket transaction queues behind agent shorthand conversion", async () =
   expect(before).toBe(1);
   expect(await shorthand).toMatchObject({ type: "ack", rev: 2 });
   expect(await socket).toMatchObject({ type: "ack", rev: 3 });
-  expect(boards.get(board).canon.element(board, "x")?.element).toMatchObject({ x: 99, y: 50 });
-  expect(boards.get(board).shorthandElement("x")).toMatchObject({ x: 99, y: 50 });
+  expect(next.received.at(-1)).toMatchObject({ type: "delta", from: 1, rev: 2, elements: [{ id: "x", y: 50 }] });
+  expect(editor.received.at(-1)).toMatchObject({ rev: 1 });
+  boards.v2Unsubscribe(next, board);
+  expect(boards.status()).toEqual([]);
+  expect(boards.read(board).canon.element(board, "x")?.element).toMatchObject({ x: 99, y: 50 });
+  expect(boards.read(board).shorthandElement("x")).toMatchObject({ x: 99, y: 50 });
 });
 
 test("a failed shorthand conversion leaves the canonical store and shorthand reads intact", async () => {
@@ -63,16 +72,18 @@ test("a failed shorthand conversion leaves the canonical store and shorthand rea
   const board = "bad";
   await boards.lifecycle(board, "create");
   expect(await edit(boards, board, (b) => b.create({ id: "keep", ...rect }))).toMatchObject({ type: "ack", rev: 1 });
+  expect(boards.status()).toEqual([]);
   fail = true;
   await expect(edit(boards, board, (b) => b.create({ id: "new", ...rect }))).rejects.toThrow("converter broke");
   expect(boards.revision(board)?.rev).toBe(1);
+  expect(boards.status()).toEqual([]);
   expect(
     boards
-      .get(board)
+      .read(board)
       .shorthandElements()
       .map((e) => e.id),
   ).toEqual(["keep"]);
-  expect(boards.get(board).canon.element(board, "new")).toBeNull();
+  expect(boards.read(board).canon.element(board, "new")).toBeNull();
   fail = false;
   expect(await edit(boards, board, (b) => b.create({ id: "new", ...rect }))).toMatchObject({ type: "ack", rev: 2 });
 });
@@ -93,7 +104,7 @@ test("nonfinite shorthand coordinates fail before conversion or commit", async (
   ).rejects.toThrow("broken.x must be finite");
   expect(sdkCalls).toBe(0);
   expect(boards.revision(board)?.rev).toBe(0);
-  expect(boards.get(board).shorthandElements()).toEqual([]);
+  expect(boards.read(board).shorthandElements()).toEqual([]);
 });
 
 test("web edits and shorthand reads never build a Board, and only fresh shorthand requests read the queued scene", async () => {
@@ -176,13 +187,13 @@ test("a mirror failure after a commit still returns an ack and preserves later s
     fail = true;
     expect(await edit(boards, board, (b) => b.update("x", { x: 5 }))).toMatchObject({ type: "ack", rev: 2 });
     expect(logs.some((l) => l.includes("warning") && l.includes("export disk full"))).toBe(true);
-    expect(boards.get(board).shorthandElement("x")).toMatchObject({ x: 5 });
+    expect(boards.read(board).shorthandElement("x")).toMatchObject({ x: 5 });
 
     fail = false;
     expect(await edit(boards, board, (b) => b.update("x", { y: 7 }))).toMatchObject({ type: "ack", rev: 3 });
     expect(store.element(board, "x")?.element).toMatchObject({ x: 5, y: 7 });
     const reloaded = new Registry(prepareElements, () => {}, { store });
-    expect(reloaded.get(board).shorthandElement("x")).toMatchObject({ x: 5, y: 7 });
+    expect(reloaded.read(board).shorthandElement("x")).toMatchObject({ x: 5, y: 7 });
   } finally {
     db.close();
   }

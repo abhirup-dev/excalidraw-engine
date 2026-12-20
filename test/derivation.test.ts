@@ -54,7 +54,7 @@ test("an edit recomputes only the changed element and its dependents, not the bo
   // shorthand regenerates it: still one label, with the new text.
   expect(calls).toEqual([["a"]]);
   const labels = boards
-    .get("d")
+    .read("d")
     .canon.elements("d")
     .map((s) => s.element)
     .filter((e) => e.type === "text" && e.containerId === "a");
@@ -69,7 +69,7 @@ test("an edit recomputes only the changed element and its dependents, not the bo
   expect(calls).toEqual([]);
   expect(
     boards
-      .get("d")
+      .read("d")
       .canon.elements("d")
       .some((e) => e.element.id === "n8"),
   ).toBe(false);

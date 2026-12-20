@@ -97,7 +97,7 @@ test("Mermaid blocks and snapshots from the REST API run as transactions on the 
   const engine = startEngine(boards);
   try {
     await boards.lifecycle("m", "create");
-    const live = boards.get("m");
+    const live = boards.read("m");
     const source = "flowchart LR\nA[Start] --> B[End]";
     expect((await boardRequest(engine.origin, "m", "block", { target: "flow", source, x: 100, y: 50 })).status).toBe(
       200,

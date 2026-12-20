@@ -68,7 +68,7 @@ export function blobRoutes(
     if (!blobs.hasBoard(board)) return fail(`No board ${board}`, 404);
     const { bytes, mime, fileId } = await readUpload(req, blobs.maxBytes);
     if (fileId !== undefined && !isFileId(fileId)) return fail("Not a valid fileId", 400);
-    const ref = await boards.get(board).publishFile(fileId ?? "", bytes, mime, restAuthor(req, tailscale));
+    const ref = await boards.publishFile(board, fileId ?? "", bytes, mime, restAuthor(req, tailscale));
     return Response.json({ success: true, fileId: ref.fileId, hash: ref.hash, size: ref.size, mime: ref.mime });
   };
 

@@ -55,8 +55,12 @@ const sameClock = (a: FieldClock | undefined, b: FieldClock | undefined) =>
 /** The undo state of one board. */
 export class BoardUndo {
   private readonly stacks = new Map<string, Stacks>();
-  /** The client of the last commit that changed each element (every writer, not only server-undo clients). */
+  /** The owner of each tombstone observed while this history exists. */
   private readonly lastWriter = new Map<string, string>();
+
+  get empty() {
+    return this.stacks.size === 0;
+  }
 
   constructor(
     private readonly store: Store,
@@ -79,7 +83,10 @@ export class BoardUndo {
 
   /** Every commit on the board, in revision order. */
   observe(ack: Ack): void {
-    for (const e of ack.elements) this.lastWriter.set(e.id, ack.client);
+    for (const e of ack.elements) {
+      if (e.isDeleted) this.lastWriter.set(e.id, ack.client);
+      else this.lastWriter.delete(e.id);
+    }
   }
 
   /** The inverse of `ops` against the stored state, before they apply. Null if the ops cannot be read (invalid). */
@@ -206,6 +213,7 @@ export class BoardUndo {
     const step = s?.[from].pop();
     if (!s || !step) return null;
     s.open = undefined;
+    if (!s.undo.length && !s.redo.length) this.stacks.delete(client);
     return this.guarded(client, step);
   }
 

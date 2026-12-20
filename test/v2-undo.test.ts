@@ -58,7 +58,7 @@ async function step(c: Client, board: string, type: "undo" | "redo") {
 
 const create = (id: string, x = 0) => ({ op: "create", element: rect(id, x) });
 const set = (id: string, fields: Record<string, unknown>) => ({ op: "set", id, fields });
-const stored = (board: string, id: string) => boards.get(board).canon.element(board, id)?.element;
+const stored = (board: string, id: string) => boards.read(board).canon.element(board, id)?.element;
 
 test("hello grants server-undo only to clients that ask; others' undo and redo are ignored", async () => {
   const a = await session("cap-a");
@@ -150,7 +150,7 @@ test("undo of a create, a set and a delete, then redo of each", async () => {
   // Shorthand reads follow the committed deletion.
   expect(
     boards
-      .get("csd")
+      .read("csd")
       .shorthandElements()
       .some((e) => e.id === "e"),
   ).toBe(false);
@@ -159,7 +159,7 @@ test("undo of a create, a set and a delete, then redo of each", async () => {
   expect(stored("csd", "e")).toMatchObject({ isDeleted: false, x: 3 });
   expect(
     boards
-      .get("csd")
+      .read("csd")
       .shorthandElements()
       .some((e) => e.id === "e"),
   ).toBe(true);
@@ -215,7 +215,7 @@ test("undoGroup makes one step; a new tx clears redo; blocks undo too", async ()
   ]);
   const blk = () =>
     boards
-      .get("grp")
+      .read("grp")
       .canon.blocks("grp")
       .find((b) => b.id === "blk");
   expect(blk()).toBeUndefined();
@@ -350,7 +350,7 @@ test("undo of a field removal puts the field back; redo removes it again", async
     id: "s",
     ops: [{ op: "set", id: "u", fields: {}, unset: ["customData"] }],
   });
-  const stored = () => reg.get("unset-undo").canon.element("unset-undo", "u")?.element;
+  const stored = () => reg.read("unset-undo").canon.element("unset-undo", "u")?.element;
   expect(stored()).not.toHaveProperty("customData");
   await reg.v2Undo(sub, "unset-undo", "undo");
   expect(stored()?.customData).toEqual({ k: 1 });
@@ -364,8 +364,8 @@ test("same client receives authoritative empty history after idle eviction", asy
   await subscribe(a, id);
   await tx(a, id, [create("keep")]);
   a.ws.close();
-  await until(() => !boards.get(id).busy, "socket released");
-  expect(boards.unloadIdle(Date.now() + 16 * 60000)).toContain(id);
+  await until(() => boards.status().every((board) => board.id !== id), "socket released");
+  boards.expireUndo(Date.now() + 16 * 60_000);
   const b = await session(id);
   try {
     const snapshot = await subscribe(b, id);
@@ -377,4 +377,71 @@ test("same client receives authoritative empty history after idle eviction", asy
   } finally {
     b.ws.close();
   }
+});
+
+test("reconnect keeps undo, and intervening agent-only commits protect another writer's tombstone", async () => {
+  const id = "undo-reconnect";
+  const a = await session(id);
+  await subscribe(a, id);
+  await tx(a, id, [create("mine"), create("theirs")]);
+  await tx(a, id, [{ op: "delete", ids: ["mine", "theirs"] }]);
+  a.ws.close();
+  const idle = () => boards.status().every((board) => board.id !== id);
+  await until(idle, "socket released");
+
+  const other = { client: "other-agent", actor: { kind: "agent" } };
+  for (const op of ["restore", "delete"] as const) {
+    expect(
+      await boards.agentTx(other, { type: "tx", board: id, id: op, ops: [{ op, ids: ["theirs"] }] }, false),
+    ).toMatchObject({ type: "ack" });
+    expect(idle()).toBe(true);
+  }
+
+  const b = await session(id);
+  try {
+    await subscribe(b, id);
+    expect(await b.next((m) => m.type === "history", "reconnect history")).toMatchObject({
+      canUndo: true,
+      canRedo: false,
+    });
+    const undo = await step(b, id, "undo");
+    expect(undo.after.filter((m) => m.type === "delta")).toMatchObject([{ elements: [{ id: "mine" }] }]);
+    expect(stored(id, "mine")?.isDeleted).toBe(false);
+    expect(stored(id, "theirs")?.isDeleted).toBe(true);
+  } finally {
+    b.ws.close();
+  }
+});
+
+test("undo expires only while idle and archive drops disconnected history immediately", async () => {
+  const reg = new Registry(prepareElements);
+  const sub = {
+    client: { id: "undo-lifecycle", kind: "web" },
+    actor: { kind: "human" },
+    caps: ["server-undo"],
+    send() {},
+  };
+  const board = "undo-lifecycle";
+  await reg.v2Subscribe(sub, board, undefined, true);
+  const submit = (id: string) =>
+    reg.v2Transact(sub, { type: "tx", board, id, ops: [{ op: "create", element: rect(id) }] });
+  await submit("keep");
+
+  const future = Date.now() + 16 * 60_000;
+  reg.expireUndo(future);
+  expect(reg.v2History(sub, board)).toMatchObject({ canUndo: true });
+  reg.v2Unsubscribe(sub, board);
+  expect(reg.status()).toEqual([]);
+  reg.expireUndo(future);
+  expect(reg.v2History(sub, board)).toMatchObject({ canUndo: false, canRedo: false });
+
+  await reg.v2Subscribe(sub, board);
+  await submit("another");
+  reg.v2Unsubscribe(sub, board);
+  expect(reg.v2History(sub, board)).toMatchObject({ canUndo: true });
+  await reg.lifecycle(board, "archive");
+  await reg.lifecycle(board, "restore");
+  await reg.v2Subscribe(sub, board);
+  expect(reg.v2History(sub, board)).toMatchObject({ canUndo: false, canRedo: false });
+  expect(reg.read(board).shorthandElements()).toHaveLength(2);
 });
