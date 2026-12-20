@@ -10,4 +10,4 @@ export interface PngResult {
     height: number;
 }
 export declare function inlineSymbolImages(svg: string): string;
-export declare function svgToPng(svg: string, options: PngOptions): PngResult;
+export declare function svgToPng(svg: string, options: PngOptions): Promise<PngResult>;

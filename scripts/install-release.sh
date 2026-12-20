@@ -131,6 +131,7 @@ for i in {1..100}; do
   kill -0 "$probe" 2>/dev/null || break
   if [[ -s "$stage/store/.engine.lock" ]] && bun -e '
     const port=(await Bun.file(process.argv[1]).json()).port;
+    if(!Number.isInteger(port)||port<=0)process.exit(1);
     const h=await (await fetch("http://127.0.0.1:"+port+"/v2/health",{signal:AbortSignal.timeout(1000)})).json();
     process.exit(h.version===process.argv[2] && h.pid===Number(process.argv[3])?0:1)' "$stage/store/.engine.lock" "${tag#v}" "$probe"; then ready=1; break; fi
   sleep .1

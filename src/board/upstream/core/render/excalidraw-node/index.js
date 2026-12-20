@@ -93,7 +93,15 @@ export async function renderSvgWithExcalidraw(preparedElements, files, options) 
     const region = options.region;
     const markerLink = region ? `https://region-crop.excalidraw.invalid/${crypto.randomUUID()}` : null;
     const baseElements = labelsForSvg(preparedElements);
-    const elements = region && markerLink ? [...baseElements, regionMarker(baseElements, region, markerLink)] : baseElements;
+    // Offscreen filters and masks can panic resvg on an empty intersection.
+    // Use Excalidraw's world bounds, including rotation and line points.
+    const visible = !region ? baseElements : baseElements.filter(el => {
+        const [x, y, right, bottom] = mod.getCommonBounds([el]);
+        const pad = el.type === 'image' ? 0 : 32 + (el.strokeWidth ?? 1) * 2;
+        return right + pad > region.x && x - pad < region.x + region.width &&
+            bottom + pad > region.y && y - pad < region.y + region.height;
+    });
+    const elements = region && markerLink ? [...visible, regionMarker(baseElements, region, markerLink)] : visible;
     const svg = await mod.exportToSvg({
         elements,
         appState: {

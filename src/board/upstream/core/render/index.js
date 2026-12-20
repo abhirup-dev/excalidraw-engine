@@ -180,7 +180,7 @@ export async function renderScene(scene, rawOptions) {
     if (loadSystemFonts && options.systemFonts === undefined) {
         warnings.push('non-Latin text detected: system fonts were used, so output may differ across machines');
     }
-    const png = svgToPng(svg, {
+    const png = await svgToPng(svg, {
         scale,
         fontFiles: fontFilesFor(fontEntries),
         loadSystemFonts,

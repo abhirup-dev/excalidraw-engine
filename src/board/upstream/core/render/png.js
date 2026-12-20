@@ -38,7 +38,7 @@ export function inlineSymbolImages(svg) {
         return `${sized}${rest}/>`;
     });
 }
-export function svgToPng(svg, options) {
+function rasterize(svg, options) {
     const { Resvg } = loadResvg();
     const resvg = new Resvg(inlineSymbolImages(svg), {
         fitTo: { mode: 'zoom', value: options.scale },
@@ -51,4 +51,26 @@ export function svgToPng(svg, options) {
     });
     const image = resvg.render();
     return { data: image.asPng(), width: image.width, height: image.height };
+}
+
+// A native resvg panic terminates the entire runtime, including the engine
+// hosting a Worker. Keep that native boundary in a disposable process.
+if (import.meta.main) {
+    const { svg, options } = await Bun.stdin.json();
+    await Bun.write(Bun.stdout, rasterize(svg, options).data);
+}
+
+export async function svgToPng(svg, options) {
+    const child = Bun.spawn([process.execPath, import.meta.path], {
+        stdin: new Blob([JSON.stringify({ svg, options })]),
+        stdout: 'pipe',
+        stderr: 'ignore',
+        timeout: 30000,
+    });
+    const [code, bytes] = await Promise.all([child.exited, new Response(child.stdout).arrayBuffer()]);
+    const data = Buffer.from(bytes);
+    if (code !== 0 || data.length < 24 || data.readUInt32BE(0) !== 0x89504e47) {
+        throw new Error('PNG renderer failed. Try a smaller region or SVG output.');
+    }
+    return { data, width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
 }

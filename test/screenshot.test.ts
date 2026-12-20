@@ -190,6 +190,8 @@ describe("upstream renderer theme, region, scale and output bounds", () => {
     expect(svg.width).toBe(100);
     expect(svg.height).toBe(100);
     expect(svg.data).not.toContain("region-crop.excalidraw.invalid");
+    expect(svg.data).not.toContain("#ff0000");
+    expect(svg.data).toContain("#0000ff");
 
     const png1 = await renderScene({ elements: twoBoxes, files: {} }, { format: "png", region, scale: 1 });
     const png2 = await renderScene({ elements: twoBoxes, files: {} }, { format: "png", region, scale: 2 });
