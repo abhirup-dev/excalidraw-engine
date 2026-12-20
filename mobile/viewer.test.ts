@@ -27,7 +27,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   if (buildDir && !process.env.BOARDS_BUILD_DIR) await rm(buildDir, { recursive: true, force: true });
-});
+}, 20_000);
 
 async function eventually<T>(label: string, read: () => Promise<T>, accept: (v: T) => unknown) {
   let value: T | undefined;
