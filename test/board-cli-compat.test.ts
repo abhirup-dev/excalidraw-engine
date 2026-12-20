@@ -2,13 +2,12 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { engineEnv, type EngineProcess, spawnEngine } from "./support/engine-process.ts";
+import { type EngineProcess, engineEnv, spawnEngine } from "./support/engine-process.ts";
 import { until } from "./support/v2-engine.ts";
 
 const root = mkdtempSync(join(tmpdir(), "board-cli-compat-"));
 const repo = join(import.meta.dir, "..");
-const legacy = /^\/b\/[^/]+\/(?:api(?:\/|$)|health$)|^\/boards\/?$/;
-const allowLegacy = process.env.BOARD_CLI_ALLOW_LEGACY === "1"; // Run against the pre-migration baseline.
+const legacy = /^\/b\/[^/]+\/(?:api(?:\/|$)|health$)|^\/(?:boards|health)\/?$/;
 const legacyRequests: string[] = [];
 const deniedRequests: string[] = [];
 let engine: EngineProcess;
@@ -24,7 +23,7 @@ beforeAll(async () => {
       const { pathname, search } = new URL(req.url);
       if (legacy.test(pathname)) {
         legacyRequests.push(`${req.method} ${pathname}`);
-        if (!allowLegacy) return Response.json({ error: "Legacy HTTP disabled by CLI test" }, { status: 410 });
+        return Response.json({ error: "Legacy HTTP disabled by CLI test" }, { status: 410 });
       }
       if (/^\/(?:b|v2\/boards)\/denied(?:\/|$)/.test(pathname)) {
         deniedRequests.push(`${req.method} ${pathname}`);
@@ -43,8 +42,7 @@ afterAll(async () => {
   proxy?.stop(true);
   await engine?.stop();
   rmSync(root, { recursive: true, force: true });
-  if (allowLegacy) console.log("Baseline legacy requests:", [...new Set(legacyRequests)].join(", "));
-  else expect(legacyRequests).toEqual([]);
+  expect(legacyRequests).toEqual([]);
 });
 
 async function run(entry: string, args: string[], { input = "", board = "compat", origin = target } = {}) {

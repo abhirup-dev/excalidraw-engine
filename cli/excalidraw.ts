@@ -3,8 +3,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { BoardClient, boardList, engineHealth, UnreachableError } from "../src/board/client.ts";
 import { isLocalBoardId } from "../src/canvas/protocol.ts";
-import { loadConfig, runtimeConfig, childEnvironment, settings } from "../src/config.ts";
+import { childEnvironment, loadConfig, runtimeConfig, settings } from "../src/config.ts";
 import { logDir } from "../src/log/log.mjs";
 
 const usage = `excalidraw canvas <command> --board <name> [options]
@@ -69,11 +70,13 @@ export function launchFile(home: string, port: number, board: string) {
 async function ensure(port: number) {
   const base = "http://127.0.0.1:" + port;
   async function ready() {
-    const r = await fetch(base + "/health", { signal: AbortSignal.timeout(2000), redirect: "error" }).catch(() => null);
-    if (!r) return false;
-    if (((await r.json()) as { service?: string }).service !== "herdr-draw-sidecar")
-      throw Error("A different service is using port " + port);
-    return true;
+    try {
+      await engineHealth(base, AbortSignal.timeout(2000));
+      return true;
+    } catch (error) {
+      if (error instanceof UnreachableError) return false;
+      throw error;
+    }
   }
   if (await ready()) return base;
   // Never spawn the engine here: ask the supervisor, or Herdr's host when that is how this machine runs it.
@@ -221,15 +224,16 @@ export async function legacy(input: string[]) {
   if (!board && cmd !== "list") throw Error("Choose a board with --board <name> or EXCALIDRAW_BOARD");
   const base = await ensure(port);
   if (cmd === "list") {
-    console.log(await (await fetch(base + "/boards")).text());
+    const { boards } = await boardList(base);
+    console.log(JSON.stringify({ success: true, boards }));
     return 0;
   }
   if (!board) throw Error("Missing board");
   const url = base + "/b/" + board;
   if (cmd === "open" || cmd === "status") {
     if (argv.length !== 1) throw Error("Unexpected options for " + cmd);
-    const response = await fetch(url + "/health");
-    if (!response.ok) throw Error(await response.text());
+    const { legacyStatus } = await import("../src/board/cli.ts");
+    const { board: statusBoard, ...status } = await legacyStatus(new BoardClient(url, true));
     if (cmd === "open" && process.platform !== "darwin") {
       // No native app off macOS: open the board's web address in the default browser when one is available.
       const opener = Bun.which("xdg-open");
@@ -244,11 +248,11 @@ export async function legacy(input: string[]) {
       );
       if (r.status !== 0) throw Error("Could not open " + app);
     }
-    console.log(JSON.stringify({ board, url, ...((await response.json()) as object) }));
+    console.log(JSON.stringify({ board: statusBoard, url, ...status }));
     return 0;
   }
   const { run } = await import("../src/board/cli.ts");
-  return run(argv, { url });
+  return run(argv, { url, autoCreate: true });
 }
 if (import.meta.main)
   try {

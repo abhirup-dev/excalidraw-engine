@@ -2,26 +2,29 @@
 // the excalidraw skill uses, against one board's REST URL. Results are JSON on stdout (except `describe`, and raw
 // content without --out); diagnostics on stderr. Exit codes: 0 ok, 1 error, 2 usage, 3 board unreachable.
 //   await run(["add", "-"], { url: "http://127.0.0.1:3077/b/t72", ensure })   -> exit code
-import { runtimeConfig, settings } from "../config.ts";
+
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type Alignment, align, type Direction, distribute, duplicate, group, setLocked, ungroup } from "./arrange.ts";
-import { BoardClient, BoardHttpError, UnreachableError } from "./client.ts";
+import { runtimeConfig, settings } from "../config.ts";
 import { collectFiles } from "../core/media.ts";
-import { labelOverflowWarnings } from "./overflow.ts";
+import { type Alignment, align, type Direction, distribute, duplicate, group, setLocked, ungroup } from "./arrange.ts";
+import { BoardClient, UnreachableError } from "./client.ts";
 import { portableElements } from "./operations.ts";
+import { labelOverflowWarnings } from "./overflow.ts";
 import { describeScene, prepareElement } from "./prepare.ts";
 import { renderingWarnings } from "./render.ts";
 import { sceneFile } from "./scene-file.ts";
-import { type BoardElement, type DiagramBlock, isBlockId } from "./store.ts";
+import { type BoardElement, isBlockId } from "./store.ts";
 
 export interface CliOptions {
   /** The board's base URL, e.g. http://127.0.0.1:3077/b/t72. */
   readonly url: string;
   /** Makes sure the sidecar runs; called before every board command (the upstream CLI's auto-start). */
   readonly ensure?: () => Promise<void>;
+  /** Bare and canvas aliases may create a missing board. */
+  readonly autoCreate?: boolean;
   /** Input for `-` / no file (default: process stdin). */
   readonly stdin?: () => Promise<string>;
 }
@@ -145,7 +148,8 @@ async function update({ c, pos, flags, input }: Ctx): Promise<void> {
     unknown
   >;
   const { updated } = await c.patch({ update: [{ id, set: fields }] });
-  const element = updated[0]!;
+  const element = updated[0];
+  if (element?.id !== id) throw new Error("Invalid v2 patch response: missing updated element");
   await finish(c, { success: true, element }, [element]);
 }
 
@@ -246,7 +250,8 @@ async function importScene({ c, pos, flags, text }: Ctx): Promise<void> {
     throw new Error("No elements found in the import data");
   const mode = flags.replace ? "replace" : "merge";
   const attached = portableElements(els, Array.isArray(data) ? undefined : (data as { files?: unknown })?.files);
-  await c.batch(attached, mode === "replace", blocks);
+  if (flags.replace) await c.replace(attached, blocks);
+  else await c.append(attached, blocks);
   print({ success: true, imported: els.length, files: Object.keys(collectFiles(attached)).length, mode });
 }
 
@@ -256,14 +261,11 @@ async function snapshot({ c, pos }: Ctx): Promise<void> {
   if ((action !== "save" && action !== "restore") || !name)
     throw new UsageError("Usage: snapshot save|list|restore [name]");
   if (action === "save") {
-    const r = await c.saveSnapshot(name);
-    return print({ success: true, name, elements: r.elementCount, createdAt: r.createdAt });
+    const r = await c.snapshot(name, "snapshot");
+    return print({ success: true, name: r.name, elements: r.elementCount, createdAt: r.createdAt });
   }
-  const snap = await c.snapshot(name).catch(() => {
-    throw new Error(`Snapshot "${name}" not found`);
-  });
-  await c.batch(snap.elements, true, snap.blocks);
-  print({ success: true, name, restored: snap.elements.length });
+  const snap = await c.snapshot(name, "restore-snapshot");
+  print({ success: true, name: snap.name, restored: snap.elementCount });
 }
 
 const ALIGNMENTS = new Set(["left", "center", "right", "top", "middle", "bottom"]);
@@ -284,14 +286,13 @@ async function diagramBlock({ c, pos, flags, text }: Ctx): Promise<void> {
   if (expected !== undefined && (action !== "put" || expected === "-"))
     throw new UsageError("--expect-source needs a file and is only supported by block put");
   if (action === "list" && !id) {
-    const { blocks } = await c.call<{ blocks: DiagramBlock[] }>("GET", "/api/blocks");
+    const blocks = await c.blocks();
     return print(blocks.map(({ id, x, y, members }) => ({ id, x, y, elements: members.length })));
   }
   if (!action || !["put", "get", "source", "move", "remove", "detach"].includes(action) || !isBlockId(id))
     throw new UsageError("Choose a block action and a valid block ID");
   if (pos.length > (action === "put" ? 3 : 2)) throw new UsageError("Too many block arguments");
   const position = readBlockPosition(flags.at);
-  const url = `/api/blocks/${encodeURIComponent(id)}`;
   if (action === "get" || action === "source") {
     const block = await c.getBlock(id);
     if (action === "get") return print(block);
@@ -299,10 +300,9 @@ async function diagramBlock({ c, pos, flags, text }: Ctx): Promise<void> {
   }
   if (action === "move") {
     if (!position) throw new UsageError("move needs --at x,y");
-    return print(await c.call("PATCH", url, position));
+    return print(await c.moveBlock(id, position));
   }
-  if (action === "detach") return print(await c.call("POST", `${url}/detach`));
-  if (action === "remove") return print(await c.call("DELETE", url));
+  if (action === "detach" || action === "remove") return print(await c.removeBlock(id, action));
   const source = await text(file);
   const guard = expected === undefined ? {} : { expectedSource: await text(expected) };
   print(await c.putBlock(id, source, { ...position, ...guard }));
@@ -354,9 +354,40 @@ const IMAGE_FLAGS = {
   "no-embed-fonts": "switch",
 } as const;
 
+export async function legacyStatus(c: BoardClient) {
+  const { pid } = await c.engine();
+  const { board, version, git, startedAt, elements, viewers } = await c.status();
+  if (
+    typeof pid !== "number" ||
+    typeof version !== "string" ||
+    typeof git !== "string" ||
+    typeof startedAt !== "string" ||
+    typeof elements !== "number" ||
+    typeof viewers !== "number"
+  )
+    throw new Error("Invalid v2 status response: missing board health fields");
+  return {
+    status: "healthy",
+    service: "mcp-excalidraw-canvas",
+    version,
+    git,
+    startedAt,
+    board,
+    timestamp: new Date().toISOString(),
+    elements_count: elements,
+    websocket_clients: viewers,
+    renderers: { node: true, browser: 0 },
+    pid,
+  };
+}
+
 export const COMMANDS: Record<string, Command> = {
-  status: { usage: "status", summary: "Board health and element count", run: async ({ c }) => print(await c.health()) },
-  start: { usage: "start", summary: "Start the sidecar if needed", run: async ({ c }) => print(await c.health()) },
+  status: {
+    usage: "status",
+    summary: "Board health and element count",
+    run: async ({ c }) => print(await legacyStatus(c)),
+  },
+  start: { usage: "start", summary: "Start the sidecar if needed", run: async ({ c }) => print(await legacyStatus(c)) },
   stop: {
     usage: "stop",
     summary: "No-op: the sidecar is shared by every board",
@@ -385,7 +416,7 @@ export const COMMANDS: Record<string, Command> = {
         opts.y = Number(args[1]);
       } else if (action !== "fit" || args.length)
         throw new UsageError("Expected fit, focus ID..., pan DX DY, center X Y or zoom SCALE");
-      print(await c.call("POST", "/api/camera", opts));
+      print(await c.camera(opts));
     },
   },
   image: {
@@ -427,7 +458,7 @@ export const COMMANDS: Record<string, Command> = {
         width: size.x,
         height: size.y,
       });
-      await c.batch([el]);
+      await c.append([el]);
       print({ success: true, id: el.id, fileId, mimeType, bytes: bytes.length });
     },
   },
@@ -513,7 +544,7 @@ export const COMMANDS: Record<string, Command> = {
     flags: { yes: "switch" },
     run: async ({ c, flags }) => {
       if (!flags.yes) throw new UsageError("clear wipes the whole board; pass --yes to confirm");
-      print({ success: true, cleared: (await c.clear()).count ?? 0 });
+      print({ success: true, cleared: await c.clear() });
     },
   },
 };
@@ -552,15 +583,9 @@ export async function run(argv: string[], opts: CliOptions): Promise<number> {
       return parseJson(raw, what);
     };
     if (name !== "stop") await opts.ensure?.();
-    await cmd.run({ c: new BoardClient(opts.url), pos, flags, input, text });
+    await cmd.run({ c: new BoardClient(opts.url, opts.autoCreate), pos, flags, input, text });
     return 0;
   } catch (e) {
-    if (e instanceof BoardHttpError && e.status === 404 && /^Not found: \w+ \/api\/blocks/.test(e.message)) {
-      process.stderr.write(
-        "Error: The running sidecar predates Mermaid blocks. See the upgrade instructions in the Herdr Canvas Mod README.\n",
-      );
-      return 1;
-    }
     process.stderr.write(`Error: ${(e as Error).message}\n`);
     if (e instanceof UsageError) {
       process.stderr.write(`Usage: ${cmd.usage}\n`);

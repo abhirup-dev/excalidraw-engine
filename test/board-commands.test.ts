@@ -1,16 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../src/board/cli.ts";
+import { prepareElements } from "../src/board/editor-scene.ts";
 import { handle } from "../src/board/http.ts";
 import { labelOverflowWarnings } from "../src/board/overflow.ts";
 import { describeScene, prepareElement, prepareUpdate } from "../src/board/prepare.ts";
 import { Board } from "../src/board/store.ts";
 import { measureTextWidth } from "../src/board/upstream/core/render/text-metrics.js";
 import { Registry } from "../src/sidecar/boards.ts";
-import { prepareElements } from "../src/board/editor-scene.ts";
 import { withSeeds } from "../src/sidecar/seeds.ts";
+import { startEngine } from "./support/v2-engine.ts";
 
 /** The engine's converter: reads come from the store, so labels must really be generated. */
 const convert = (raw: Parameters<typeof withSeeds>[0]) => prepareElements(withSeeds(raw));
@@ -164,9 +165,10 @@ describe("label overflow warnings", () => {
 });
 
 const boards = new Registry(convert);
-const boardUrl = `http://127.0.0.1:${
-  Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => handle(boards, req) }).port
-}/b/board-test`;
+const engine = startEngine(boards);
+await boards.lifecycle("board-test", "create");
+const boardUrl = `${engine.server.url.origin}/b/board-test`;
+afterAll(engine.stop);
 
 async function cli(args: string[], stdin?: string, url = boardUrl) {
   let out = "";
@@ -278,43 +280,129 @@ test.serial("block put is replayable, preserves manual edits on move, and reject
   }
 });
 
-test.serial(
-  "a legacy sidecar still serves plain scenes and refuses a structured import before replacing anything",
-  async () => {
-    const legacy = new Registry(convert);
-    await legacy.write("legacy", (b) => b.batch([rect()]), { client: "test", actor: { kind: "agent" } });
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path.endsWith("/api/scene") || path.endsWith("/api/blocks"))
-          return Response.json(
-            { error: `Not found: ${req.method} ${path.slice("/b/legacy".length)}` },
-            { status: 404 },
-          );
-        return handle(legacy, req);
-      },
+test.serial("a pre-v2 sidecar is rejected before any mutation", async () => {
+  const legacy = new Registry(convert);
+  await legacy.write("legacy", (b) => b.batch([rect()]), { client: "test", actor: { kind: "agent" } });
+  const requests: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      requests.push(`${req.method} ${new URL(req.url).pathname}`);
+      return handle(legacy, req);
+    },
+  });
+  try {
+    const url = `${server.url.origin}/b/legacy`;
+    const plain = JSON.stringify({ elements: [rect({ id: "plain" })] });
+    expect(await cli(["import", "-", "--replace"], plain, url)).toMatchObject({
+      code: 1,
+      out: "",
+      err: expect.stringContaining("does not support the v2 board API"),
     });
-    try {
-      const url = `http://127.0.0.1:${server.port}/b/legacy`;
-      expect((await cli(["describe"], undefined, url)).out).toContain("[api]");
-      const exported = await cli(["export"], undefined, url);
-      expect(exported.code).toBe(0);
-      expect(JSON.parse(exported.out).elements[0].id).toBe("api");
-      const structured = JSON.stringify({ elements: [], herdrDraw: { blocks: [{ id: "routing" }] } });
-      const refused = await cli(["import", "-", "--replace"], structured, url);
-      expect(refused.code).toBe(1);
-      expect(refused.err).toContain("predates Mermaid blocks");
-      expect([...legacy.board("legacy").elements.keys()]).toEqual(["api"]);
-      const plain = JSON.stringify({ elements: [rect({ id: "plain" })], herdrDraw: { blocks: [] } });
-      expect((await cli(["import", "-", "--replace"], plain, url)).code).toBe(0);
-      expect([...legacy.board("legacy").elements.keys()]).toEqual(["plain"]);
-    } finally {
-      server.stop();
+    expect(await cli(["add", "-"], JSON.stringify([rect({ id: "plain" })]), url)).toMatchObject({ code: 1, out: "" });
+    expect(requests).toEqual(["GET /v2/health", "GET /v2/health"]);
+    expect([...legacy.board("legacy").elements.keys()]).toEqual(["api"]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.serial("a v2 engine without shorthand receipts cannot receive a destructive command", async () => {
+  const requests: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      requests.push(req.method + " " + path);
+      if (path === "/v2/health") return Response.json({ service: "herdr-draw-sidecar", protocol: { min: 2, max: 2 } });
+      return Response.json({ board: "old", epoch: "e", rev: 3 });
+    },
+  });
+  try {
+    const result = await cli(["clear", "--yes"], "", server.url.origin + "/b/old");
+    expect(requests).toEqual(["GET /v2/health"]);
+    expect(result).toMatchObject({ code: 1, out: "", err: expect.stringContaining("Upgrade the engine") });
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.serial("destructive commands keep their status guards and stop on conflict", async () => {
+  const writes: { method: string; path: string; body: Record<string, unknown> }[] = [];
+  let statusReads = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/v2/health")
+        return Response.json({ service: "herdr-draw-sidecar", agentApi: 1, protocol: { min: 2, max: 2 } });
+      if (pathname === "/v2/boards/guarded/status")
+        return Response.json({ board: "guarded", epoch: "original", rev: ++statusReads });
+      writes.push({ method: req.method, path: pathname, body: (await req.json()) as Record<string, unknown> });
+      return Response.json({ code: "precondition_failed", message: "Board revision changed" }, { status: 409 });
+    },
+  });
+  try {
+    const url = `${server.url.origin}/b/guarded`;
+    const input = JSON.stringify([rect()]);
+    const commands = [
+      [["clear", "--yes"], "clear"],
+      [["import", "-", "--replace"], "replace"],
+      [["snapshot", "restore", "old"], "restore-snapshot"],
+    ] as const;
+    for (const [args] of commands) {
+      expect(await cli([...args], input, url)).toEqual({
+        code: 1,
+        out: "",
+        err: "Error: Board revision changed\n",
+      });
     }
-  },
-);
+    expect(statusReads).toBe(commands.length);
+    expect(writes).toEqual(
+      commands.map(([, action], i) => ({
+        method: "POST",
+        path: `/v2/boards/guarded/${action}`,
+        body: expect.objectContaining({ id: expect.any(String), ifEpoch: "original", ifRev: i + 1 }),
+      })),
+    );
+    expect(new Set(writes.map(({ body }) => body.id)).size).toBe(commands.length);
+    for (const { body } of writes) expect(body).not.toHaveProperty("force");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.serial("arrange duplicate reports the shorthand copies in the requested order", async () => {
+  const input = [
+    rect({ id: "duplicate-a", x: 5, y: 10, text: "A" }),
+    rect({ id: "duplicate-b", x: 45, y: 60, text: "B" }),
+  ];
+  const added = await cli(["add", "-"], JSON.stringify(input));
+  expect(added.code, added.err).toBe(0);
+  const result = await cli(["arrange", "duplicate", "--ids", "duplicate-b,duplicate-a", "--offset", "7,-8"]);
+  expect(result.code, result.err).toBe(0);
+  const output = JSON.parse(result.out);
+  expect(output).toMatchObject({
+    count: 2,
+    offsetX: 7,
+    offsetY: -8,
+    elements: [
+      { id: expect.any(String), x: 52, y: 52, label: { text: "B" } },
+      { id: expect.any(String), x: 12, y: 2, label: { text: "A" } },
+    ],
+  });
+  for (const element of output.elements) {
+    expect(element.id).not.toMatch(/^duplicate-[ab]$/);
+    // Batch returns write timestamps. The persisted scene omits them on read.
+    const { createdAt, updatedAt, ...persisted } = element;
+    expect(createdAt).toEqual(expect.any(String));
+    expect(updatedAt).toEqual(expect.any(String));
+    expect(JSON.parse((await cli(["get", element.id])).out)).toEqual(persisted);
+  }
+});
 
 test.serial("describe shows arrow endpoints and the frame name", async () => {
   expect(
