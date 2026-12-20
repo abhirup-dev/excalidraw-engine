@@ -9,7 +9,7 @@ Build only for V2. Breaking old clients is intentional. The engine and shared we
 - SQLite owns board state. Preserve user files, unsent edits, backups and database integrity. Breaking the protocol never authorizes deleting user data.
 - Favor Bun primitives, maintained libraries and upstream Excalidraw APIs. Keep client adapters thin. Ask the orchestrator about unclear boundaries before adding a workaround. Pass these rules to every delegate.
 
-V2-only routing and registry cleanup landed on the integration branch (`eng-2xt.18.1`, `4812473`). Mac and Omarchy passed CI and browser conformance. Command-local shorthand drafts and idle eviction are in progress (`eng-2xt.18.8`). Check Beads and the checked-out code for completion and deployment status. Older proposals, runbooks and logs are historical. Use [HTTP](docs/HTTP-v2.md) and [wire protocol](docs/PROTOCOL-v2.md) for the current contracts.
+V2-only routing and registry cleanup landed on the integration branch (`eng-2xt.18.1`, `4812473`). Mac and Omarchy passed CI and browser conformance. Command-local shorthand drafts and immediate queue retirement landed in `8006aef` (`eng-2xt.18.8`). Keep reads independent of live queues. Only reconnect undo history survives disconnect, for 15 minutes. Check Beads and the checked-out code for completion and deployment status. Older proposals, runbooks and logs are historical. Use [HTTP](docs/HTTP-v2.md) and [wire protocol](docs/PROTOCOL-v2.md) for the current contracts.
 
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 
