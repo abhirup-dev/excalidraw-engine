@@ -8,7 +8,8 @@ import { acceptsGzip } from "./encoding.ts";
 export const wantsHtml = (req: Request): boolean =>
   req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html");
 
-const ASSET = /^(?:viewer\.(?:js|css)|fonts\/[\w./-]+\.woff2|[\w-]+\.woff2)$/;
+const CHUNK = /^chunk-[0-9a-z]{8}\.js$/;
+const ASSET = /^(?:viewer\.(?:js|css)|chunk-[0-9a-z]{8}\.js|fonts\/(?:[\w-]+\/)*[\w-]+\.woff2|[\w-]+\.woff2)$/;
 
 function headers(host: string, type?: string): Record<string, string> {
   return {
@@ -33,26 +34,28 @@ async function assetStat(path: string) {
   }
 }
 
-/** A viewer asset (/viewer.js, /viewer.css, fonts), or null when the path isn't one. */
+/** A viewer asset (/viewer.js, /viewer.css, /chunk-<hash>.js, fonts), or null when the path isn't one. */
 export async function viewerAsset(
   root: string,
   pathname: string,
   host: string,
   request: Headers,
 ): Promise<Response | null> {
+  if (!pathname.startsWith("/")) return null;
   const name = pathname.slice(1);
   if (!ASSET.test(name) || name.includes("..")) return null;
   const path = join(root, name);
   const file = Bun.file(path);
   const source = await assetStat(path);
   if (!source?.isFile()) return new Response(null, { status: 404 });
-  const bundle = name === "viewer.js" || name === "viewer.css";
+  const isChunk = CHUNK.test(name);
+  const bundle = name === "viewer.js" || name === "viewer.css" || isChunk;
   const compressed = bundle && acceptsGzip(request) ? await assetStat(path + ".gz") : undefined;
   const gzip = compressed?.isFile() && compressed.mtimeNs >= source.mtimeNs;
   const meta = gzip && compressed ? compressed : source;
   const etag = 'W/"' + [meta.ino, meta.size, meta.mtimeNs, meta.ctimeNs].join("-") + '"';
   const h = new Headers(headers(host, file.type));
-  h.set("Cache-Control", "private, no-cache");
+  h.set("Cache-Control", isChunk ? "public, max-age=31536000, immutable" : "private, no-cache");
   h.set("ETag", etag);
   if (bundle) h.set("Vary", "Accept-Encoding");
   if (gzip) h.set("Content-Encoding", "gzip");

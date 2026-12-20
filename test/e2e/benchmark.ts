@@ -74,12 +74,18 @@ try {
       const mark = await page.waitForFunction(() => performance.getEntriesByName("board-live-frame")[0]?.startTime);
       const ms = Math.round((await mark.jsonValue()) ?? 0);
       assert.ok(ms > 0);
-      return { httpBytes, status, ms, harnessMs, socketBytes: wireBytes };
+      const jsBytes = await page.evaluate(() =>
+        (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+          .filter((r) => new URL(r.name).pathname.endsWith(".js"))
+          .reduce((bytes, r) => bytes + r.encodedBodySize, 0),
+      );
+      return { httpBytes, jsBytes, status, ms, harnessMs, socketBytes: wireBytes };
     }
     const cold = await open(),
       warm = await open();
     assert.equal(cold.status, 200);
     assert.ok(cold.httpBytes);
+    assert.ok(cold.jsBytes > 0 && cold.jsBytes < 1_000_000, `Cold JavaScript transfer: ${cold.jsBytes} bytes`);
     assert.equal(warm.status, 304);
     assert.equal(warm.httpBytes, 0);
     assert.ok(warm.socketBytes < 10000);

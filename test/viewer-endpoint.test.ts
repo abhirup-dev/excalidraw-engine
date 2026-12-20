@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseBoardPath } from "../client/board-address.ts";
@@ -7,7 +7,7 @@ import type { ServerMessage } from "../src/protocol/index.ts";
 import { Registry } from "../src/sidecar/boards.ts";
 import { sidecarFetch } from "../src/sidecar/http.ts";
 import { boardOrigin, probeTailnet, probeTailnetSync, TailscaleMissing, tailnet } from "../src/sidecar/tailnet.ts";
-import { parseDiscussion } from "../src/sidecar/viewer.ts";
+import { parseDiscussion, viewerAsset } from "../src/sidecar/viewer.ts";
 import { healthy, spawnEngine } from "./support/engine-process.ts";
 import { rect, until } from "./support/v2-engine.ts";
 
@@ -264,7 +264,8 @@ test("bundle compression negotiates each representation and revalidates without 
   const state = join(scratch, "compressed");
   const { base, proc } = await engine(state);
   try {
-    for (const name of ["viewer.js", "viewer.css"]) {
+    const chunk = "chunk-a1b2c3d4.js";
+    for (const name of ["viewer.js", "viewer.css", chunk]) {
       const path = join(state, "viewer", name);
       const get = (encoding: string, etag = "") =>
         fetch(base + "/" + name, {
@@ -285,14 +286,95 @@ test("bundle compression negotiates each representation and revalidates without 
       expect(Bun.gunzipSync(await zipped.arrayBuffer())).toEqual(bytes);
       const cached = await get("gzip", zipped.headers.get("etag")!);
       expect(cached.status).toBe(304);
-      for (const res of [raw, zipped, cached]) expect(res.headers.get("vary")).toBe("Accept-Encoding");
+      const expectedCache = name === chunk ? "public, max-age=31536000, immutable" : "private, no-cache";
+      for (const res of [raw, zipped, cached]) {
+        expect(res.headers.get("vary")).toBe("Accept-Encoding");
+        expect(res.headers.get("cache-control")).toBe(expectedCache);
+      }
       expect((await get("identity", zipped.headers.get("etag")!)).status).toBe(200);
       expect((await fetch(base + "/" + name + ".gz")).status).toBe(404);
       writeFileSync(path, "/* updated */");
       expect(await (await get("gzip")).text()).toBe("/* updated */");
     }
+
+    // Fonts remain non-immutable because some font filenames are unhashed.
+    const fontPath = join(state, "viewer", "fonts", "Excalifont", "Regular.woff2");
+    mkdirSync(join(state, "viewer", "fonts", "Excalifont"), { recursive: true });
+    writeFileSync(fontPath, "font");
+    const font = await fetch(`${base}/fonts/Excalifont/Regular.woff2`);
+    expect(font.status).toBe(200);
+    expect(font.headers.get("cache-control")).toBe("private, no-cache");
+
+    // Narrow asset routes: reject direct .gz, non-content-hashed chunk paths, and traversal.
+    for (const bad of [
+      "/viewer.js.gz",
+      "/viewer.css.gz",
+      "/chunk-a1b2c3d4.js.gz",
+      "/chunk-short.js",
+      "/chunk-123456789.js",
+      "/chunk-ABCD1234.js",
+      "/chunk-a1b2c3d4.css",
+      "/chunk-a1b2c3d4.js.map",
+      "/other-a1b2c3d4.js",
+      "/sub/chunk-a1b2c3d4.js",
+      "/fonts/a//b.woff2",
+      "/fonts/a%2fb.woff2",
+    ]) {
+      expect((await fetch(base + bad)).status, bad).toBe(404);
+    }
+    // Raw unnormalized paths (fetch normalizes dot-segments before sending).
+    for (const bad of [
+      "viewer.js",
+      "/../viewer.js",
+      "/fonts/../viewer.js",
+      "/fonts/a/./b.woff2",
+      "/fonts/a//b.woff2",
+      "/%2e%2e/viewer.js",
+      "/chunk-a1b2c3d4.js/../viewer.js",
+      "/fonts\\viewer.js",
+      "/chunk-a1b2c3d4.js.gz",
+    ]) {
+      expect(await viewerAsset(join(state, "viewer"), bad, "127.0.0.1", new Headers()), bad).toBeNull();
+    }
   } finally {
     proc.kill();
     await proc.exited;
   }
+});
+
+test("mobile build splits web chunks with gzip, cleans stale outputs, and keeps native single-file", () => {
+  const out = mkdtempSync(join(scratch, "build-"));
+  const run = (args: string[]) =>
+    Bun.spawnSync([process.execPath, "build.ts", ...args], {
+      cwd: join(import.meta.dir, "..", "mobile"),
+      env: { ...process.env, BOARDS_BUILD_DIR: out },
+      stderr: "pipe",
+    });
+
+  const stale = ["chunk-stale123.js", "chunk-stale123.js.gz", "viewer.js.gz.tmp", "viewer.css.gz.tmp"];
+  const keep = "chunk-keep-me.js";
+  for (const name of [...stale, keep]) writeFileSync(join(out, name), "stale");
+
+  const web = run([]);
+  expect(web.exitCode, web.stderr.toString()).toBe(0);
+  const webFiles = readdirSync(out);
+  for (const name of stale) expect(webFiles).not.toContain(name);
+  expect(webFiles).toContain(keep);
+  expect(webFiles).toContain("viewer.js");
+  expect(webFiles).toContain("viewer.js.gz");
+  expect(webFiles).toContain("viewer.css");
+  expect(webFiles).toContain("viewer.css.gz");
+  expect(webFiles.some((name) => name.endsWith(".gz.tmp"))).toBe(false);
+  const chunks = webFiles.filter((name) => /^chunk-[0-9a-z]{8}\.js$/.test(name));
+  expect(chunks.length).toBeGreaterThan(0);
+  for (const name of chunks) expect(existsSync(join(out, name + ".gz"))).toBe(true);
+
+  const native = run(["--native"]);
+  expect(native.exitCode, native.stderr.toString()).toBe(0);
+  const nativeFiles = readdirSync(out);
+  expect(nativeFiles).toContain("viewer.js");
+  expect(nativeFiles).toContain("viewer.css");
+  expect(nativeFiles.some((name) => /^chunk-[0-9a-z]{8}\.js$/.test(name))).toBe(false);
+  expect(nativeFiles).toContain(keep);
+  expect(nativeFiles.some((name) => name.endsWith(".gz") || name.endsWith(".gz.tmp"))).toBe(false);
 });
