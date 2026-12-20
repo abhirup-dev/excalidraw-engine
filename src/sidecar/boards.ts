@@ -87,6 +87,7 @@ export interface Viewer {
 /** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
 export interface V2Sub {
   readonly acked?: Map<string, number>;
+  readonly closed?: boolean;
   close?(code: number, reason: string): void;
   readonly id?: string;
   readonly client: ClientInfo;
@@ -94,6 +95,7 @@ export interface V2Sub {
   /** Caps granted in `welcome`; `server-undo` makes its transactions undoable (src/sidecar/undo.ts). */
   readonly caps?: readonly string[];
   send(data: string): void;
+  sendSnapshot?(frames: IterableIterator<string>): Promise<void>;
 }
 
 const serverUndo = (sub: V2Sub) => sub.caps?.includes("server-undo") ?? false;
@@ -699,7 +701,7 @@ class Live {
    * (same epoch, at or after the GC horizon, not ahead) that is one resume delta of everything changed after it
    * (tombstones and deleted blocks included). Send a snapshot when the resume delta exceeds the element or byte limit.
    */
-  v2Subscribe(sub: V2Sub, since?: Since): void {
+  v2Subscribe(sub: V2Sub, since?: Since): void | Promise<void> {
     const row = this.canon.board(this.id) ?? this.canon.createBoard(this.id, { now: Date.now() });
     if (since && resumable(row, since)) {
       const changed = this.canon.elements(this.id, { since: since.rev, includeDeleted: true }).map((s) => s.element);
@@ -720,7 +722,7 @@ class Live {
           sub.send(wire);
           this.metrics.deltaBytes += Buffer.byteLength(wire);
           this.metrics.resumed++;
-          this.v2.add(sub);
+          if (!sub.closed) this.v2.add(sub);
           return;
         }
       }
@@ -749,18 +751,30 @@ class Live {
       part.push(element);
     }
     this.metrics.full++;
-    parts.forEach((part, i) => {
-      const msg: SnapshotFrame = {
-        ...(i === 0 ? first : bare),
-        part: i + 1,
-        parts: parts.length,
-        elements: part,
-      };
-      const wire = JSON.stringify(msg);
-      sub.send(wire);
-      this.metrics.snapshotBytes += Buffer.byteLength(wire);
-    });
-    this.v2.add(sub);
+    // Capture the revision and part boundaries before subscribing. Drains serialize one captured part at a time.
+    const metrics = this.metrics;
+    function* frames() {
+      for (const [i, part] of parts.entries()) {
+        const msg: SnapshotFrame = {
+          ...(i === 0 ? first : bare),
+          part: i + 1,
+          parts: parts.length,
+          elements: part,
+        };
+        const wire = JSON.stringify(msg);
+        parts[i] = [];
+        metrics.snapshotBytes += Buffer.byteLength(wire);
+        yield wire;
+      }
+    }
+    const stream = frames();
+    if (sub.sendSnapshot) {
+      const done = sub.sendSnapshot(stream);
+      if (!sub.closed) this.v2.add(sub);
+      return done;
+    }
+    for (const wire of stream) sub.send(wire);
+    if (!sub.closed) this.v2.add(sub);
   }
 
   changeComments(change: DiscussionChange, who: Author, epoch?: string) {
@@ -1456,8 +1470,9 @@ export class Registry implements Boards {
     const b = this.get(id);
     const ready = b.ready();
     if (ready && !(await ready)) throw new Error("Saved scene could not be prepared");
+    if (sub.closed) return;
     b.v2.delete(sub);
-    b.v2Subscribe(sub, since);
+    return b.v2Subscribe(sub, since);
   }
 
   /** Presence is session-local, never part of a snapshot or a revision. */

@@ -5,6 +5,7 @@
 // and the request's receipt covers them all. A transaction sent as ops keeps the per-transaction limit.
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Session } from "../client/session.ts";
@@ -746,3 +747,86 @@ test("legacy snapshot metadata stays on part one and has a bounded HTTP recovery
     }
   }
 }, 20_000);
+
+test("a paused TCP reader does not block healthy sockets from receiving an 80 MB snapshot", async () => {
+  const board = await create();
+  const note = "x".repeat(200_000);
+  for (const i of range(8)) {
+    const elements = range(50).map((j) => ({ ...rect(`batch${i}-${j}`, j), customData: { note } }));
+    expect(await post(board, "append", { id: `batch${i}`, elements })).toMatchObject({ http: 200 });
+  }
+  const rev = store.board(board)?.rev;
+  const slow = createConnection({ host: "127.0.0.1", port: Number(engine.server.url.port) });
+  const slowSubscribed = () =>
+    boards
+      .status()
+      .find((b) => b.id === board)
+      ?.sessions.some((s) => s.client === "paused-reader");
+  const before = boards.metrics.snapshotBytes;
+  try {
+    const upgraded = new Promise<void>((resolve, reject) => {
+      let response = "";
+      slow.once("error", reject);
+      slow.on("data", function onData(data) {
+        response += data.toString();
+        if (!response.includes("\r\n\r\n")) return;
+        slow.off("data", onData);
+        slow.pause();
+        if (response.startsWith("HTTP/1.1 101 ")) resolve();
+        else reject(new Error(response));
+      });
+    });
+    slow.write(
+      `GET /v2 HTTP/1.1\r\nHost: ${engine.server.url.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+        `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64")}\r\n\r\n`,
+    );
+    await upgraded;
+    // The two client messages both fit in a short masked WebSocket frame.
+    for (const message of [
+      { type: "hello", protocol: 2, client: { id: "paused-reader", kind: "web" } },
+      { type: "sub", board },
+    ]) {
+      const payload = Buffer.from(JSON.stringify(message));
+      const mask = Buffer.from(crypto.getRandomValues(new Uint8Array(4)));
+      const masked = payload.map((byte, i) => byte ^ mask.readUInt8(i % mask.length));
+      slow.write(Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, masked]));
+    }
+    await until(slowSubscribed, "paused reader subscribed");
+    const slowBytes = boards.metrics.snapshotBytes - before;
+    expect(slowBytes).toBeGreaterThan(0);
+    expect(slowBytes).toBeLessThan(64 * 1024 * 1024);
+
+    let healthyBytes = 0;
+    for (const i of range(2)) {
+      const peer = await session(`healthy-reader-${i}`);
+      try {
+        peer.send({ type: "sub", board });
+        peer.send({ type: "ping", t: i });
+        await until(
+          () => {
+            if (peer.ws.readyState !== WebSocket.OPEN) throw new Error("healthy reader closed before pong");
+            return peer.ofType("pong")[0];
+          },
+          "healthy reader finished snapshot",
+          20_000,
+        );
+        const parts = peer.ofType("snapshot");
+        expect(parts.map((part) => part.part)).toEqual(range(20, 1));
+        expect(parts.every((part) => part.parts === 20 && part.rev === rev)).toBe(true);
+        expect(parts.reduce((n, part) => n + part.elements.length, 0)).toBe(400);
+        expect(Math.max(...peer.frameBytes)).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+        healthyBytes += peer.frameBytes.reduce(
+          (n, bytes, index) => n + (peer.inbox[index]?.type === "snapshot" ? bytes : 0),
+          0,
+        );
+      } finally {
+        peer.ws.close();
+      }
+    }
+    expect(slowSubscribed()).toBe(true);
+    expect(boards.metrics.snapshotBytes - before - healthyBytes).toBeLessThan(64 * 1024 * 1024);
+  } finally {
+    slow.destroy();
+  }
+  await until(() => !slowSubscribed(), "paused reader removed");
+}, 60_000);

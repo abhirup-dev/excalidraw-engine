@@ -54,15 +54,20 @@ class Session implements V2Sub {
   hello = false;
   closed = false;
   /** Frames are handled one at a time, in arrival order (a tx right after its sub waits for the snapshot). */
-  queue: Promise<void> = Promise.resolve();
+  private queue: Promise<void> = Promise.resolve();
+  private queuedInputFrames = 0;
+  private queuedInputBytes = 0;
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
   private readonly pending: { data: string; bytes: number }[] = [];
   private pendingBytes = 0;
+  /** One snapshot at a time. Only the ordinary frames already queued may go ahead of it. */
+  private snapshot: { frames: Iterator<string>; preceding: number; resolve: () => void } | undefined;
   private backpressured = false;
 
   constructor(
     private readonly ws: V2Socket,
     private readonly onTimeout: () => void,
+    private readonly onClose: () => void,
   ) {
     const auth = setTimeout(() => {
       if (!this.hello) this.onTimeout();
@@ -74,7 +79,7 @@ class Session implements V2Sub {
 
   send(data: string): void {
     if (this.closed) return;
-    if (!this.backpressured) {
+    if (!this.backpressured && !this.snapshot) {
       this.write(data);
       return;
     }
@@ -87,13 +92,58 @@ class Session implements V2Sub {
     this.pendingBytes += bytes;
   }
 
+  sendSnapshot(frames: Iterator<string>): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    if (this.queuedInputFrames > MAX_PENDING_FRAMES || this.queuedInputBytes > MAX_PENDING_BYTES) {
+      this.close(CLOSE.backpressure, "backpressure");
+      return Promise.resolve();
+    }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.snapshot = { frames, preceding: this.pending.length, resolve };
+    this.flush();
+    return promise;
+  }
+
+  enqueue(data: string | ArrayBuffer | Uint8Array, handle: () => Promise<void>): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    const bytes = typeof data === "string" ? Buffer.byteLength(data) : data.byteLength;
+    // A client can keep writing while its snapshot waits for drain.
+    if (
+      this.snapshot &&
+      (this.queuedInputFrames >= MAX_PENDING_FRAMES || this.queuedInputBytes + bytes > MAX_PENDING_BYTES)
+    ) {
+      this.close(CLOSE.backpressure, "backpressure");
+      return Promise.resolve();
+    }
+    this.queuedInputFrames++;
+    this.queuedInputBytes += bytes;
+    this.queue = this.queue.then(() => {
+      this.queuedInputFrames--;
+      this.queuedInputBytes -= bytes;
+      if (!this.closed) return handle();
+    });
+    return this.queue;
+  }
+
   drain(): void {
     // Bun can signal drain after a partial write. Keep headroom for a whole frame.
     if (this.nativeBufferFull()) return;
     this.backpressured = false;
+    this.flush();
+  }
+
+  private flush(): void {
     while (!this.closed && !this.backpressured) {
+      const snapshot = this.snapshot;
+      if (snapshot && snapshot.preceding === 0) {
+        const part = snapshot.frames.next();
+        if (part.done) this.finishSnapshot();
+        else this.write(part.value);
+        continue;
+      }
       const next = this.pending.shift();
       if (!next) return;
+      if (snapshot) snapshot.preceding--;
       this.pendingBytes -= next.bytes;
       this.write(next.data);
     }
@@ -132,12 +182,22 @@ class Session implements V2Sub {
   }
 
   close(code: number, reason: string): void {
-    this.stop();
-    this.ws.close(code, reason);
+    if (this.closed) return;
+    try {
+      this.onClose();
+    } finally {
+      this.ws.close(code, reason);
+    }
+  }
+
+  private finishSnapshot(): void {
+    this.snapshot?.resolve();
+    this.snapshot = undefined;
   }
 
   stop(): void {
     this.closed = true;
+    this.finishSnapshot();
     this.pending.length = 0;
     this.pendingBytes = 0;
     for (const t of this.timers) clearTimeout(t);
@@ -154,10 +214,11 @@ export class V2Server {
   ) {}
 
   open(ws: V2Socket, tailscale?: string): void {
-    const s: Session = new Session(ws, () => {
-      s.fail("unauthorized", `No hello within ${AUTH_TIMEOUT_MS / 1000} s`);
-      this.close(ws);
-    });
+    const s: Session = new Session(
+      ws,
+      () => this.end(ws, s, "unauthorized", `No hello within ${AUTH_TIMEOUT_MS / 1000} s`),
+      () => this.close(ws),
+    );
     if (tailscale) s.actor = { ...s.actor, tailscale };
     this.sessions.set(ws, s);
   }
@@ -166,24 +227,28 @@ export class V2Server {
     const s = this.sessions.get(ws);
     if (!s) return;
     s.stop();
-    this.boards.v2Unsubscribe(s);
     this.sessions.delete(ws);
+    this.boards.v2Unsubscribe(s);
   }
 
   drain(ws: V2Socket): void {
-    this.sessions.get(ws)?.drain();
+    const s = this.sessions.get(ws);
+    if (!s) return;
+    try {
+      s.drain();
+    } catch (e) {
+      this.log(`v2 ${s.client.id || s.id} drain failed: ${String(e)}`);
+      s.close(CLOSE.internal, "internal");
+    }
   }
 
   /** One frame from the client. Resolves when it (and every frame before it) has been handled. */
   message(ws: V2Socket, data: string | ArrayBuffer | Uint8Array): Promise<void> {
     const s = this.sessions.get(ws);
-    if (!s || s.closed) return Promise.resolve();
-    s.queue = s.queue.then(() => this.frame(ws, s, data));
-    return s.queue;
+    return s?.enqueue(data, () => this.frame(ws, s, data)) ?? Promise.resolve();
   }
 
   private async frame(ws: V2Socket, s: Session, data: string | ArrayBuffer | Uint8Array): Promise<void> {
-    if (s.closed) return;
     const parsed = parseClientMessage(data);
     if (!parsed.ok) return this.end(ws, s, parsed.code, parsed.message);
     const m = parsed.msg;
@@ -230,7 +295,7 @@ export class V2Server {
       case "sub":
         try {
           await this.boards.v2Subscribe(s, m.board, m.since, m.create);
-          if (s.caps.includes("server-undo")) s.message(this.boards.v2History(s, m.board));
+          if (!s.closed && s.caps.includes("server-undo")) s.message(this.boards.v2History(s, m.board));
         } catch (e) {
           if (e instanceof Error && "status" in e && e.status === 404)
             return this.end(ws, s, "not_found", e.message, { board: m.board });

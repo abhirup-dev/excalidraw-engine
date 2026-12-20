@@ -368,6 +368,89 @@ test("a slow v2 socket drains in order and discards the pending backlog when clo
   }
 });
 
+test("snapshot parts are produced on drain at one revision and precede live deltas and acks", async () => {
+  const board = "snapshot-drain";
+  const writer = await session("snapshot-writer");
+  const server = new V2Server(boards, { version: "test", instance: "test" });
+  const inbox: Msg[] = [];
+  const codes: number[] = [];
+  let sentBytes = 0;
+  let blocked = false;
+  const ws = {
+    send(wire: string) {
+      const msg = JSON.parse(wire) as Msg;
+      inbox.push(msg);
+      if (msg.type === "snapshot") sentBytes += Buffer.byteLength(wire);
+      return blocked ? -1 : wire.length;
+    },
+    close: (code?: number) => codes.push(code ?? 0),
+  };
+  const send = (m: object) => server.message(ws, JSON.stringify(m));
+  const subs = () =>
+    boards
+      .status()
+      .find((b) => b.id === board)
+      ?.sessions.some((s) => s.client === "snapshot-reader");
+  server.open(ws);
+  try {
+    await subscribe(writer, board);
+    writer.send({
+      type: "tx",
+      board,
+      id: "seed",
+      ops: Array.from({ length: 1001 }, (_, i) => ({ op: "create", element: rect(`r${i}`, i) })),
+    });
+    const seed = await writer.next((m) => m.type === "ack" && m.id === "seed", "seed ack");
+    const before = boards.metrics.snapshotBytes;
+    await send({ type: "hello", protocol: 2, client: { id: "snapshot-reader", kind: "web" } });
+    blocked = true;
+    await send({ type: "ping", t: 1 });
+    await send({ type: "ping", t: 2 });
+    const sub = send({ type: "sub", board });
+    await until(subs, "snapshot registered");
+    expect(boards.metrics.snapshotBytes).toBe(before);
+    server.drain(ws);
+    expect(inbox.map((m) => m.t)).toEqual([undefined, 1, 2]);
+    server.drain(ws);
+    expect(inbox.at(-1)).toMatchObject({ type: "snapshot", part: 1, parts: 3, rev: seed.rev });
+    expect(boards.metrics.snapshotBytes - before).toBe(sentBytes);
+
+    const tx = send({ type: "tx", board, id: "local", ops: [{ op: "create", element: rect("local") }] });
+    writer.send({ type: "tx", board, id: "external", ops: [{ op: "delete", ids: ["r999"] }] });
+    const external = await writer.next((m) => m.type === "ack" && m.id === "external", "external ack");
+    expect(inbox).toHaveLength(4);
+    expect(boards.revision(board)?.rev).toBe(Number(external.rev));
+
+    server.drain(ws);
+    expect(inbox.at(-1)).toMatchObject({ type: "snapshot", part: 2, rev: seed.rev });
+    expect(boards.metrics.snapshotBytes - before).toBe(sentBytes);
+    blocked = false;
+    server.drain(ws);
+    await Promise.all([sub, tx]);
+    expect(inbox.slice(3).map((m) => m.type)).toEqual(["snapshot", "snapshot", "snapshot", "delta", "ack"]);
+    expect(inbox[5]).toMatchObject({ part: 3, rev: seed.rev, elements: [{ id: "r999" }] });
+    expect(inbox[6]).toMatchObject({ from: seed.rev, rev: external.rev, elements: [{ id: "r999", isDeleted: true }] });
+    expect(inbox[7]).toMatchObject({ id: "local", rev: Number(external.rev) + 1 });
+
+    blocked = true;
+    const repeat = send({ type: "sub", board });
+    const second = send({ type: "sub", board });
+    await until(() => inbox.length === 9, "repeat snapshot start");
+    expect(inbox[8]).toMatchObject({ type: "snapshot", part: 1 });
+    const atClose = boards.metrics.snapshotBytes;
+    const flood = Array.from({ length: 2048 }, (_, t) => send({ type: "ping", t }));
+    expect(codes).toEqual([4429]);
+    await Promise.all([repeat, second, ...flood]);
+    server.drain(ws);
+    expect(inbox).toHaveLength(9);
+    expect(boards.metrics.snapshotBytes).toBe(atClose);
+    expect(subs()).toBe(false);
+  } finally {
+    server.close(ws);
+    writer.ws.close();
+  }
+});
+
 test("a missing board requires explicit creation and cannot be recreated over an archive", async () => {
   const id = "typo-lifecycle";
   const c = await session("typo");
