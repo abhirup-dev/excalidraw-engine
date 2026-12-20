@@ -10,6 +10,7 @@ import {
   type DiagramBlock,
   type FileInfo,
   type Op,
+  MAX_MESSAGE_BYTES,
   PING_INTERVAL_MS,
   PROTOCOL_VERSION,
   type Role,
@@ -114,8 +115,10 @@ export interface SessionOptions {
   onDelta?(delta: Delta): void;
   onAck?(ack: Ack): void;
   onNack?(nack: Nack): void;
+  /** A persisted edit left the queue locally without a server reply. Remove its optimistic overlay. */
+  onOversize?(id: string): void;
   onStatus?(status: SessionStatus): void;
-  /** Queued edits were made against an older epoch: not replayed, saved as a recovery record. Tell the user. */
+  /** Queued edits were not replayed (made against an older epoch, or too large for the engine): saved as a recovery record. Tell the user. */
   onRecovery?(recovery: Recovery): void;
   /** Presence, camera, history and other board messages the session does not interpret. */
   onMessage?(msg: ServerMessage): void;
@@ -134,6 +137,27 @@ const realTimers: Timers = {
   clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
 const OPEN = 1;
+
+/**
+ * A transaction too large to send: over MAX_MESSAGE_BYTES once serialized as the frame the engine receives,
+ * envelope included. Nothing was queued; the engine would close the socket on it after every reconnect.
+ */
+export class TxTooLargeError extends Error {
+  constructor(readonly bytes: number) {
+    super(
+      `Transaction too large for the engine: ${bytes} bytes, at most ${MAX_MESSAGE_BYTES}. ` +
+        "Split the change into smaller transactions.",
+    );
+  }
+}
+
+/**
+ * UTF-8 bytes of a frame, as the engine counts them (not UTF-16 units: "é" is two). The encoder is made per call,
+ * as client/outbox.ts does: Herdr's runtime installs TextEncoder before the first edit, not before this import.
+ */
+const frameBytes = (wire: string) => new TextEncoder().encode(wire).length;
+/** The largest `ifRev` a guarded replay can add to a frame, so the size known at enqueue is the size sent. */
+const MAX_REV = Number.MAX_SAFE_INTEGER;
 
 export class Session {
   private readonly opts: SessionOptions;
@@ -236,6 +260,10 @@ export class Session {
       ...(opt.ifRev === undefined ? {} : { ifRev: opt.ifRev }),
       ...(opt.undoGroup === undefined ? {} : { undoGroup: opt.undoGroup }),
     };
+    // Checked before it is queued, as the frame it will be: the engine closes the socket on a frame over
+    // MAX_MESSAGE_BYTES, so the queue could never get past one. A guarded outbox replays with `ifRev`.
+    const bytes = frameBytes(this.frame(tx, this.outbox.guardedReplay ? MAX_REV : undefined));
+    if (bytes > MAX_MESSAGE_BYTES) throw new TxTooLargeError(bytes);
     try {
       this.outbox.add(tx, this.epoch);
     } catch (e) {
@@ -320,8 +348,14 @@ export class Session {
     this.idleTimer = this.timers.set(() => this.ws?.close(4000, "no messages from the engine"), PING_INTERVAL_MS * 2);
   }
 
-  private raw(msg: object): void {
-    if (this.ws?.readyState === OPEN) this.ws.send(JSON.stringify(msg));
+  /** Sends `msg`, or a frame already serialized (one that was measured). */
+  private raw(msg: object | string): void {
+    if (this.ws?.readyState === OPEN) this.ws.send(typeof msg === "string" ? msg : JSON.stringify(msg));
+  }
+
+  /** The frame the engine receives for `tx`: the envelope, the guard when there is one, then the transaction. */
+  private frame(tx: PendingTx, ifRev?: number): string {
+    return JSON.stringify({ type: "tx", board: this.opts.board, ...(ifRev === undefined ? {} : { ifRev }), ...tx });
   }
 
   private readonly replaying = new Set<string>();
@@ -336,20 +370,40 @@ export class Session {
 
   private sendTx(tx: PendingTx): void {
     if (this.replaying.size && this.outbox.list()[0] !== tx) return;
-    const replay = this.replaying.has(tx.id);
-    const guard = replay && this.rev !== null ? { ifRev: this.rev } : {};
     if (this.inFlight.has(tx.id)) return;
+    const replay = this.replaying.has(tx.id);
+    // Serialized once: the bytes checked here are the bytes sent. Guarded replay sends one at a time, so the
+    // queue reaches an oversized transaction only here (queued before the check in transact(), or grown by the guard).
+    const wire = this.frame(tx, replay && this.rev !== null ? this.rev : undefined);
+    if (frameBytes(wire) > MAX_MESSAGE_BYTES) return this.recoverOversize(tx);
     this.inFlight.add(tx.id);
     const socket = this.ws;
     this.outbox.sendWhenOwned(
       () => {
         if (this.ws === socket && this.inFlight.has(tx.id) && this.isSynced() && this.outbox.list().includes(tx))
-          this.raw({ type: "tx", board: this.opts.board, ...guard, ...tx });
+          this.raw(wire);
       },
       replay ? tx : undefined,
       () => {
         if (this.ws === socket && this.inFlight.has(tx.id)) this.preserveReplay();
       },
+    );
+  }
+
+  /**
+   * A queued transaction is too large for the engine. Sent, it would close the socket and be back after every
+   * reconnect. It is never sent and never acknowledged: it leaves the queue as a recovery record, and the caller's
+   * replay goes on to what follows it.
+   */
+  private recoverOversize(tx: PendingTx): void {
+    this.replaying.delete(tx.id);
+    if (this.epoch === null) return;
+    const saved = this.outbox.recover(tx.id, this.epoch);
+    if (!saved) return;
+    this.opts.onOversize?.(tx.id);
+    saved.then(
+      (r) => this.opts.onRecovery?.(r),
+      () => {},
     );
   }
 
@@ -453,6 +507,12 @@ export class Session {
         this.server = msg.server;
         return this.subscribe();
       case "error":
+        if (msg.code === "too_large") {
+          // The peer may enforce a smaller limit. It did not identify a transaction.
+          this.setState("incompatible", msg.message);
+          this.ws?.close();
+          return;
+        }
         if (msg.code === "protocol_unsupported") {
           const older = PROTOCOL_VERSION < (msg.min ?? PROTOCOL_VERSION) ? "this app" : "the engine";
           this.setState(

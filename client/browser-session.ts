@@ -43,8 +43,9 @@ export function browserSession(
       storage.close();
       return;
     }
-    const onRecovery = (record: { location: string }) =>
-      notice("Earlier edits may conflict with newer work. Recovery copy saved at " + record.location);
+    const onRecovery = (record: { location: string; reason?: string }) =>
+      notice((record.reason === "too_large" ? "An offline edit was too large to sync." : "Earlier edits may conflict with newer work.") +
+        " Recovery copy saved at " + record.location);
     function recover() {
       stopRecovery = watchAbandoned({ url, board, client, onWarning: notice, onRecovery });
     }

@@ -279,7 +279,7 @@ export class ExcalidrawBinding {
   }
 
   /** Session callbacks: spread into the session's options. */
-  readonly handlers: Pick<SessionOptions, "onSnapshot" | "onDelta" | "onAck" | "onNack"> = {
+  readonly handlers: Pick<SessionOptions, "onSnapshot" | "onDelta" | "onAck" | "onNack" | "onOversize"> = {
     onSnapshot: (state: BoardState) => this.snapshot(state),
     onDelta: (delta: Delta) => this.remote(delta.elements, delta.files),
     onAck: (ack: Ack) => {
@@ -289,13 +289,15 @@ export class ExcalidrawBinding {
       if (ack.duplicate) this.revert(ids);
       else this.remote(ack.elements, {});
     },
-    onNack: (nack: Nack) => {
-      // The session has dropped the transaction: its elements go back to the engine's state.
-      const ids = this.unacked.get(nack.id) ?? [];
-      this.unacked.delete(nack.id);
-      this.revert(ids);
-    },
+    onNack: (nack: Nack) => this.rejected(nack.id),
+    onOversize: (id) => this.rejected(id),
   };
+
+  private rejected(id: string): void {
+    const ids = this.unacked.get(id) ?? [];
+    this.unacked.delete(id);
+    this.revert(ids);
+  }
 
   /** Starts capturing editor changes into the session. Pending edits (from a durable outbox) show at once. */
   attach(session: BindingSession): void {

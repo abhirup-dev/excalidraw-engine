@@ -26,8 +26,12 @@ export interface StoredOutbox {
   readonly txs: readonly StoredTx[];
 }
 
-/** Edits that could not be replayed because the board's epoch changed. */
+/**
+ * Edits that could not be replayed: the board's epoch changed, or one transaction is more than the engine takes as
+ * a frame.
+ */
 export interface Recovery {
+  readonly reason?: "too_large";
   readonly key: string;
   /** The epoch the edits were made against, and the one the board has now. */
   readonly epoch: string | null;
@@ -150,6 +154,7 @@ export class Outbox {
   private bytes = 0;
   private writes: Promise<void> = Promise.resolve();
   private writeError: unknown = null;
+  private recoveryFailed = false;
   private quarantine: Error | null = null;
   private release: (() => void) | null = null;
   /** The last storage write failure, while it can still matter (queued edits may not survive a reload). */
@@ -325,6 +330,47 @@ export class Outbox {
     });
   }
 
+  /**
+   * One queued transaction is too large for the engine: sent, it would be refused as a frame and the socket
+   * closed, again after every reconnect. It leaves the queue and is saved as a recovery record, as superseded edits
+   * are; the rest of the queue stays and is replayed past it. Nothing happens for an id that is not queued.
+   */
+  recover(id: string, epoch: string): Promise<Recovery> | null {
+    const tx = this.txs.find((t) => t.id === id);
+    if (!tx) return null;
+    const record = {
+      key: this.key,
+      epoch: this.queueEpoch,
+      newEpoch: epoch,
+      savedAt: new Date().toISOString(),
+      reason: "too_large" as const,
+      txs: [tx],
+    };
+    const seq = this.seqs.get(id) as number;
+    // A new list, not a splice: the session's replay loops over `list()` (the live array) and sends what follows.
+    this.txs = this.txs.filter((t) => t !== tx);
+    this.seqs.delete(id);
+    this.ops -= tx.ops.length;
+    this.bytes -= sizeOf(tx);
+    this.full = false;
+    let location = "";
+    // The record is durable before the row goes. A failed save leaves the row: it is recovered again after a reload.
+    const saved = this.write(async () => {
+      try {
+        location = await this.storage.saveRecovery(record);
+        await this.storage.deleteTx(this.key, seq);
+      } catch (error) {
+        // A later acknowledgement cannot fix the missing recovery copy.
+        this.recoveryFailed = true;
+        throw error;
+      }
+    });
+    return saved.then((ok) => {
+      if (!ok) throw this.writeError;
+      return { ...record, location };
+    });
+  }
+
   /** Waits for every write so far to reach storage; rethrows the first write error. */
   async flush(): Promise<void> {
     await this.writes;
@@ -356,7 +402,7 @@ export class Outbox {
       })
       .then(
         () => {
-          if (this.storageError !== null && !this.txs.length) this.setStorageError(null);
+          if (this.storageError !== null && !this.recoveryFailed && !this.txs.length) this.setStorageError(null);
           return true;
         },
         (e) => {

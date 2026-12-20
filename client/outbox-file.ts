@@ -73,7 +73,7 @@ export class FileStorage implements OutboxStorage {
   async saveRecovery(record: Omit<Recovery, "location">): Promise<string> {
     await mkdir(this.dir, { recursive: true });
     const stamp = record.savedAt.replace(/[:.]/g, "-");
-    const file = join(this.dir, `recovery-${slug(record.key)}-${stamp}.json`);
+    const file = join(this.dir, `recovery-${slug(record.key)}-${stamp}-${randomId()}.json`);
     await writeFile(file, JSON.stringify(record, null, 2));
     return file;
   }

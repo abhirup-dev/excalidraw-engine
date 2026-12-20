@@ -242,8 +242,12 @@ test("pending edits from a durable outbox show in a fresh editor before any sync
   const editor = new FakeEditor();
   const session = new FakeSession();
   session.pending = [{ id: "old", ops: [{ op: "create", element: rect("offline", 10) }] }];
-  new ExcalidrawBinding({ coalesceMs: 0, editor }).attach(session);
+  const binding = new ExcalidrawBinding({ coalesceMs: 0, editor });
+  binding.attach(session);
   expect(editor.get("offline")).toMatchObject({ x: 10, isDeleted: false });
+  session.pending = [];
+  binding.handlers.onOversize?.("old");
+  expect(editor.get("offline")?.isDeleted).toBe(true);
   expect(session.sent).toEqual([]); // shown, not sent again
 });
 
