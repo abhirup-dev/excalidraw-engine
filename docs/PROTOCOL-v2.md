@@ -117,8 +117,11 @@ including after a resume with no changes. Expiry leaves the committed scene inta
   requester included, gets it as a `delta` (in revision order like any other); then the requester gets `history`.
   With nothing to undo or redo the answer is only `history`.
   A refused step returns `history.error` with the reason and unchanged stack flags. Show the error
-  and leave the session connected. The engine retains the entire step for a later retry and
-  publishes no delta. A grouped step must fit in one delta.
+  and leave the session connected. The engine retains the entire step and publishes no delta.
+  A grouped step must fit in one transaction (2,000 operations) and one delta (4 MiB).
+  A retained step blocks earlier entries on that stack. Changes by other writers may reduce
+  the operations still eligible for undo, but some steps can never fit. Avoid automatic retries.
+  Clients should use distinct groups for independent edits and keep groups small.
 - Undo reverts only that client's own edits. A set keeps only the fields this client was the last to set; ops on an
   element another client has since deleted are dropped; undoing a create or restore always deletes the element,
   even one another client has changed since (later arrival wins; its id is listed in `history.conflict`, decision

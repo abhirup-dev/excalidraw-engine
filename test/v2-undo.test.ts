@@ -3,6 +3,7 @@
 // deltas and history messages it sends, and the revision order with undos mixed into concurrent writes.
 import { afterAll, expect, test } from "bun:test";
 import { prepareElements } from "../src/board/editor-scene.ts";
+import { MAX_OPS } from "../src/core/tx.ts";
 import { complete } from "../src/core/ingest.ts";
 import { type CanonicalElement, MAX_MESSAGE_BYTES, type ServerMessage, serverMessageProblems } from "../src/protocol/index.ts";
 import { Registry } from "../src/sidecar/boards.ts";
@@ -225,6 +226,26 @@ test("undoGroup makes one step; a new tx clears redo; blocks undo too", async ()
   expect(blk()?.source).toBe("graph TD; A-->B");
   await step(a, "grp", "undo");
   expect(blk()).toBeUndefined();
+});
+
+test("a grouped undo over the operation limit reports the retained step without applying a partial undo", async () => {
+  const board = "group-op-limit";
+  const a = await session(board);
+  try {
+    await subscribe(a, board);
+    const group = { undoGroup: "batch" };
+    await tx(a, board, Array.from({ length: MAX_OPS }, (_, i) => create(`item-${i}`)), group);
+    await tx(a, board, [create("last")], group);
+    const before = boards.revision(board);
+    const { history, after } = await step(a, board, "undo");
+    expect(after.map((m) => m.type)).toEqual(["history"]);
+    expect(history).toMatchObject({ canUndo: true, canRedo: false, error: expect.stringContaining(`${MAX_OPS} ops`) });
+    expect(history.error).toContain("It may never fit");
+    expect(boards.revision(board)).toEqual(before);
+    expect(boards.info(board).elements).toBe(MAX_OPS + 1);
+  } finally {
+    a.ws.close();
+  }
 });
 
 test.each(["undo", "redo"] as const)("oversized grouped %s leaves the board and its history step intact", async (direction) => {

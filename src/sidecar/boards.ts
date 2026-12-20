@@ -807,7 +807,7 @@ class Live extends BoardView {
         this.metrics.rejected++;
         this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
         const error = out.code === "too_large"
-          ? `${out.message}. The step was kept. Retry after reducing the affected data, or make smaller edits manually.`
+          ? `${out.message}. The step was kept and blocks earlier steps on this stack. It may never fit. You can make smaller edits manually.`
           : out.message;
         return { ...historyFrame(this.id, client, undo), error };
       }
