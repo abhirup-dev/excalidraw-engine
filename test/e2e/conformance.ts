@@ -172,13 +172,13 @@ export async function conformance(host = "127.0.0.1") {
       await wait(b, "drag", (es) => es.some((e) => e.id === shape && e.x === reference.x));
       await change(b, "text-title", { text: "Conformance", originalText: "Conformance" });
       await wait(a, "type", (es) => es.some((e) => e.id === "text-title" && e.text === "Conformance"));
-      await a.keyboard.press("Control+[");
+      await a.keyboard.press("ControlOrMeta+[");
       await wait(b, "reorder", (es) => es.findIndex((e) => e.id === shape) === es.length - 2);
       const order = initial.map((e) => e.id);
       order.splice(order.length - 1, 0, shape);
       await a.keyboard.press("Delete");
       await wait(b, "delete", (es) => !es.some((e) => e.id === shape));
-      await a.keyboard.press("Control+z");
+      await a.keyboard.press("ControlOrMeta+z");
       await wait(b, "undo", (es) => es.some((e) => e.id === shape));
       disconnected = true;
       assert.ok(wire);

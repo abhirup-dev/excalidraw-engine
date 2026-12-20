@@ -1,4 +1,4 @@
-// Build identity of this engine: package version, git commit and process start time. Reported by /health and
+// Build identity of this engine: package version, git commit and process start time. Reported by /v2/health and
 // `excalidraw canvas status` so every client can tell which engine build it talks to.
 import { settings } from "./config.ts";
 import { readFileSync } from "node:fs";

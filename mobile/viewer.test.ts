@@ -52,7 +52,7 @@ test("phone and tablet sync drawing, edits, comments and reload through the dire
       "sidecar health",
       async () => {
         try {
-          return await (await fetch(`${origin}/health`)).json();
+          return await (await fetch(`${origin}/v2/health`)).json();
         } catch {
           return null;
         }

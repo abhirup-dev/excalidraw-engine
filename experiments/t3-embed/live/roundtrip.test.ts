@@ -26,7 +26,7 @@ test("same-origin embed syncs edits and a sandbox offers the direct board link",
       /(<script type="application\/json" id="scene">).*?(<\/script>)/,
       "$1" + JSON.stringify(link) + "$2",
     );
-    await page.goto(engine.base + "/health");
+    await page.goto(engine.base + "/v2/health");
     await page.setContent(html);
     await page.waitForFunction(() => window.lastStatus?.state === "live");
     expect(

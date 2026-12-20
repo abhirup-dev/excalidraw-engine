@@ -1,26 +1,25 @@
 # Live board commands
 
-Set EXCALIDRAW_BOARD for the examples below, or append `--board NAME` to each command. Use `excalidraw canvas open` once.
+Set `BOARD` and `BOARD_URL`, or pass `--board NAME --target http://host:3077`. Use `board describe` to inspect an existing board. Create one explicitly with `board create`.
 
 ## Elements
 
-`add` takes a JSON array (a file or stdin), or one element with `add --one '{...}'`. `apply` takes a
-patch: `{"create":[...],"update":[{"id":"a","set":{...}}],"delete":["id"]}`.
+`board add` accepts one JSON element or an array. Pass a file or use `-` for stdin. Use `board update ID JSON` for field edits and `board apply` for canonical transactions.
 
 - Give every element, arrows included, an `id` that says what it is (`api`, `api-db`). `add` refuses
-  an id that already exists (exit 2): change it with `update`.
+  an id that already exists: change it with `update`.
 - `"text"` on a shape is its label. `fontSize`, `verticalAlign` (`top`/`middle`/`bottom`) and
   `textAlign` (`left`/`center`/`right`) next to it style the label.
   On an imported scene, update an existing bound label using the text element ID whose `containerId`
   points to that shape or arrow.
 - Arrows: for `add`, bind to shapes with `startElementId` / `endElementId`. To change a binding with
-  `update` or `apply`, use `"start":{"id":"shape-id"}` or `"end":{"id":"shape-id"}`.
+  `update`, use `"start":{"id":"shape-id"}` or `"end":{"id":"shape-id"}`.
   Set `"elbowed":true` and relative `points` in the same edit for a custom route. The router
   adjusts points at the bindings, so inspect the result. `"text"` on an arrow labels it.
 - `fontFamily`: `"excalifont"`, `"helvetica"`, `"cascadia"`, or `"1"`-`"8"`.
 
 ```bash
-excalidraw canvas add <<'EOF'
+board add <<'EOF'
 [
   {"id": "zone", "type": "rectangle", "x": 0, "y": 0, "width": 320, "height": 380,
    "strokeStyle": "dashed", "text": "Backend", "verticalAlign": "top", "textAlign": "left"},
@@ -64,28 +63,4 @@ needs), fix them before you go on.
 
 ## Check, then edit
 
-After each batch, run `screenshot`. It prints JSON whose `file` is a PNG: open it and check that all
-text shows, nothing overlaps, and no arrow crosses an unrelated shape. Fix what you see, then
-screenshot again.
-
-- `describe` lists ids, positions, labels, arrow endpoints (`from a -> b`) and frame names. Find
-  elements by id or label, not coordinates. `query --type`/`--bbox`/`--filter k=v` and `get <id>`
-  return the JSON.
-- `update <id> --set '{...}'` changes one element; bound arrows follow. `delete <id> ...` removes.
-  `apply` does many changes at once.
-- `arrange align --ids a,b --to left|center|right|top|middle|bottom`,
-  `arrange distribute --ids a,b,c --to horizontal|vertical`, `arrange group|duplicate --ids a,b`.
-- `snapshot save <name>` before a risky change, `snapshot restore <name>` to go back.
-- Files: `export --out diagram.excalidraw`, `import diagram.excalidraw [--replace]`,
-  `screenshot --out diagram.png` (or `.svg`).
-- `excalidraw canvas help <command>` shows one command's flags.
-
-## Editable Mermaid blocks
-
-Use [structured diagrams and mixed edits](visual-formats-structured.md) for named blocks, guarded
-source updates, and switching between generated and native geometry.
-
-For a custom computed diagram, a Bun or TypeScript program can print an element array to
-`excalidraw canvas add -`, or print a patch to `excalidraw canvas apply -`. Use stable IDs so follow-up
-scripts can target individual elements.
-
+Read `board describe` and inspect a specific shape with `board get ID --full`. Supply the observed `--if-epoch` and `--if-rev` on edits. Preview with `--dry-run`, then commit against the same revision. Check `board screenshot --format png --out review.png` and resolve warnings. See [structured formats](visual-formats-structured.md) for Mermaid blocks.

@@ -89,13 +89,13 @@ export async function spawnEngine(root: string, opts: SpawnOptions = {}): Promis
   }
 }
 
-/** Waits for /health on `port` to answer, returning it. */
+/** Waits for /v2/health on `port` to answer, returning it. */
 export async function healthy(port: number, ms = 5_000): Promise<{ pid: number; version: string }> {
   const deadline = performance.now() + ms;
   for (;;) {
-    const r = await fetch(`http://127.0.0.1:${port}/health`).catch(() => null);
+    const r = await fetch(`http://127.0.0.1:${port}/v2/health`).catch(() => null);
     if (r?.ok) return (await r.json()) as { pid: number; version: string };
-    if (performance.now() > deadline) throw new Error(`no /health on ${port}`);
+    if (performance.now() > deadline) throw new Error(`no /v2/health on ${port}`);
     await Bun.sleep(25);
   }
 }

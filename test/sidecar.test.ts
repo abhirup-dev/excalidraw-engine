@@ -81,7 +81,7 @@ describe("sidecar access", () => {
   });
 
   test("enforces the loopback Host even on reads", async () => {
-    const health = new URL("/health", server.url);
+    const health = new URL("/v2/health", server.url);
     expect((await fetch(health, { headers: { host: `localhost:${server.port}` } })).status).toBe(200);
     expect((await fetch(health, { headers: { host: `[::1]:${server.port}` } })).status).toBe(200);
     expect((await fetch(health, { headers: { host: `example.com:${server.port}` } })).status).toBe(403);
@@ -114,14 +114,13 @@ describe("build identity", () => {
   });
   afterAll(() => server.stop(true));
 
-  test("/health and /v2/health report version, git sha and start time", async () => {
+  test("/v2/health reports version, git sha and start time", async () => {
     const pkg = (await Bun.file(new URL("../package.json", import.meta.url)).json()) as { version: string };
     expect(pkg.version).not.toBe("0.1.0");
-    for (const path of ["/health", "/v2/health"]) {
-      const body = (await (await fetch(new URL(path, server.url))).json()) as Record<string, string>;
-      expect(body.version).toBe(pkg.version);
-      expect(body.git).toMatch(/^([0-9a-f]{7,}(-dirty)?|unknown)$/);
-      expect(Number.isNaN(Date.parse(body.startedAt ?? ""))).toBe(false);
-    }
+    const path = "/v2/health";
+    const body = (await (await fetch(new URL(path, server.url))).json()) as Record<string, string>;
+    expect(body.version).toBe(pkg.version);
+    expect(body.git).toMatch(/^([0-9a-f]{7,}(-dirty)?|unknown)$/);
+    expect(Number.isNaN(Date.parse(body.startedAt ?? ""))).toBe(false);
   });
 });

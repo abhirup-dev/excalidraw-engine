@@ -26,7 +26,7 @@ export interface DoctorInputs {
   readonly enginePids: readonly number[];
   /** The lock file owner, if any. */
   readonly lock: { readonly pid: number; readonly alive: boolean } | null;
-  /** GET /health on 127.0.0.1:<port>, or null if nothing answered. */
+  /** GET /v2/health on 127.0.0.1:<port>, or null if nothing answered. */
   readonly health: {
     readonly instance?: string;
     readonly protocol?: { min: number; max: number };

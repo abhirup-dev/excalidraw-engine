@@ -152,7 +152,7 @@ test("browser pages and V2 sessions open the same board", async () => {
     expect((await fetch(`${base}/viewer.js`, { headers })).status).toBe(304);
     writeFileSync(join(state, "viewer", "viewer.js"), "console.log(2)");
     expect(await (await fetch(`${base}/viewer.js`, { headers })).text()).toBe("console.log(2)");
-    expect((await fetch(`${base}/health`, { headers: { host: `evil.example:${port}` } })).status).toBe(403);
+    expect((await fetch(`${base}/v2/health`, { headers: { host: `evil.example:${port}` } })).status).toBe(403);
 
     const ws = new WebSocket(`ws://127.0.0.1:${port}/v2`, { headers: { origin: base } });
     const received: ServerMessage[] = [];

@@ -100,14 +100,6 @@ export function sidecarFetch(
     }
 
     if (req.method === "GET") {
-      if (pathname === "/health")
-        return Response.json({
-          status: "healthy",
-          service: SIDECAR_SERVICE,
-          ...BUILD,
-          pid: process.pid,
-          boards: boards.list(),
-        });
       if (pathname === "/v2/health")
         return Response.json({
           service: SIDECAR_SERVICE,
