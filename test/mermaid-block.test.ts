@@ -42,7 +42,7 @@ describe("Mermaid blocks", () => {
     );
     expect(message!.y + message!.height).toBeLessThan(arrow!.y);
     const login = live.find((e) => e.type === "text" && e.text === "Log login event")!;
-    const shaft = live.find((e) => e.type === "arrow" && e.groupIds.includes(login.groupIds[0]))!;
+    const shaft = live.find((e) => e.type === "arrow" && login.groupIds[0] && e.groupIds.includes(login.groupIds[0]))!;
     expect(shaft.y - login.y - login.height).toBeGreaterThanOrEqual(12);
   });
 
