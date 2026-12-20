@@ -24,7 +24,7 @@ import "@excalidraw/excalidraw/index.css";
 import "./tokens.css";
 import "./app.css";
 import { PhoneDock } from "./PhoneDock";
-import "../client/annotations/comments";
+import { ensureComments } from "../client/annotations/comments";
 import { boardConnection, parseBoardPath } from "../client/board-address";
 const themeQuery = matchMedia("(prefers-color-scheme: dark)");
 function useBoardTheme() {
@@ -191,7 +191,8 @@ function launch(raw: string) {
       // Acknowledging our own write must not replace the focused composer.
       if (review.value === currentReview) return;
       currentReview = review.value;
-      window.dispatchEvent(new Event("review-changed"));
+      if (!window.agentComments && currentReview) ensureComments(reviewScope);
+      else window.dispatchEvent(new Event("review-changed"));
     }
     globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, onDiscussionSocket, onControl, reviewStatus, loading, report);
   }
@@ -225,7 +226,10 @@ function launch(raw: string) {
             onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
               connect(editor, (s) => statusRef.current?.(s));
-              registerComments(() => comment());
+              registerComments(() => comment(), () => {
+                const open = editor.getAppState().openSidebar;
+                editor.toggleSidebar({ name: "default", tab: "library", force: open?.tab !== "library" });
+              });
               setReady(true);
             }}
             theme={theme}

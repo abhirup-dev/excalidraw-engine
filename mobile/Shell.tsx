@@ -1,4 +1,4 @@
-import { nativeComments } from "../client/annotations/native-panel";
+import { nativeComments, registerShare } from "../client/annotations/native-panel";
 import React from "react";
 
 export function Header({
@@ -17,8 +17,8 @@ export function Header({
   onComments: () => void;
 }) {
   return (
-    <header>
-      <button
+    <header className={nativeComments ? "embedded" : undefined}>
+      {!nativeComments && <button
         type="button"
         className="tonal"
         aria-label="Back"
@@ -29,7 +29,7 @@ export function Header({
         <svg viewBox="0 0 24 24">
           <path d="M20 12H4m7-7-7 7 7 7" />
         </svg>
-      </button>
+      </button>}
       <div className="title">
         {children}
         {sync}
@@ -103,10 +103,22 @@ function ShareLink({ url }: { url: string }) {
   const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href;
   const address = canonical && new URL(canonical).pathname === new URL(url).pathname ? canonical : url;
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(address).hostname);
-  const select = () => {
+  const select = React.useCallback(() => {
     field.current?.focus();
     field.current?.select();
-  };
+  }, []);
+  const toggle = React.useCallback(() => {
+    const dialog = panel.current;
+    if (!dialog) return false;
+    if (dialog.open) dialog.close();
+    else {
+      setFeedback("");
+      dialog.showModal();
+      select();
+    }
+    return true;
+  }, [select]);
+  React.useEffect(() => registerShare(toggle), [toggle]);
   async function copy() {
     select();
     try {
@@ -124,11 +136,7 @@ function ShareLink({ url }: { url: string }) {
         className="tonal"
         aria-label="Share board"
         title="Share board"
-        onClick={() => {
-          setFeedback("");
-          panel.current?.showModal();
-          select();
-        }}
+        onClick={toggle}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2" />

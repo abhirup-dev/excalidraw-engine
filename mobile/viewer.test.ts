@@ -738,7 +738,7 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
   try {
     await fetch(engine.base + "/v2/boards/desktop", { method: "POST" });
     const url = engine.base + "/b/desktop";
-    const drawing = JSON.stringify({ id: "tall", type: "rectangle", x: 0, y: 0, width: 1200, height: 4200 });
+    const drawing = JSON.stringify({ id: "flow:anchor:sankey:API%20server", type: "rectangle", x: 0, y: 0, width: 1200, height: 4200 });
     const seed = Bun.spawn([process.execPath, "cli/board.ts", "add", drawing, "--target", url], { cwd: root });
     expect(await seed.exited).toBe(0);
     await page.goto(url);
@@ -787,7 +787,7 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     expect(await button("Comment").isDisabled()).toBe(true);
     const name = "agent-" + crypto.randomUUID();
     await page.evaluate(() => {
-      const value = JSON.stringify({ threads: [{ id: "t", ids: [], resolved: false, created: 1,
+      const value = JSON.stringify({ threads: [{ id: "t", ids: ["flow:anchor:sankey:API%20server"], resolved: false, created: 1,
         messages: [{ id: "m", text: "Review", created: 1, links: [] }] }], labels: {} });
       if (!window.submitReview?.(value)) throw new Error("Discussion submission failed");
     });
@@ -799,6 +799,15 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     if (await reply.exited) throw new Error(await new Response(reply.stdout).text() + await new Response(reply.stderr).text());
     await page.reload();
     await page.locator("#status[data-live=true]").waitFor();
+    const pin = button("Open thread 1 on API server");
+    await pin.waitFor();
+    await button("Canvas menu").click();
+    await page.getByRole("menuitem", { name: "Help" }).click();
+    await close.waitFor();
+    await pin.waitFor({ state: "hidden" });
+    expect(await page.locator(".HelpDialog a:visible").count()).toBe(0);
+    await close.click();
+    await pin.waitFor();
     await button("Comments").click();
     await button("Open thread").first().click();
     const author = page.locator(".comments .meta strong").last();
@@ -812,3 +821,37 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     await rm(scratch, { recursive: true, force: true });
   }
 }, 30000);
+
+test("embedded Mac board keeps its URL and routes native menu toggles to the live editor", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "embedded-board-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  try {
+    await page.addInitScript(() => {
+      Object.assign(window, { webkit: { messageHandlers: { boardComments: { postMessage() {} } } } });
+    });
+    await fetch(engine.base + "/v2/boards/embedded", { method: "POST" });
+    const url = engine.base + "/b/embedded";
+    await page.goto(url);
+    await page.locator("#status[data-live=true]").waitFor();
+    expect(await page.getByRole("button", { name: "Back", exact: true }).count()).toBe(0);
+    expect(await page.locator("header strong:visible").count()).toBe(0);
+    expect(await page.evaluate(() => history.state?.board)).toBeUndefined();
+    const library = page.getByRole("button", { name: "Library actions" });
+    const share = page.getByRole("dialog", { name: "Share board" });
+    for (const state of ["visible", "hidden"] as const) {
+      expect(await page.evaluate(() => (window as any).toggleBoardLibrary())).toBe(true);
+      await library.waitFor({ state });
+    }
+    for (const state of ["visible", "hidden"] as const) {
+      expect(await page.evaluate(() => (window as any).toggleBoardShare())).toBe(true);
+      await share.waitFor({ state });
+    }
+    expect(page.url()).toBe(url);
+  } finally {
+    await page.close();
+    await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 20000);

@@ -6,13 +6,25 @@ type Host = {
   webkit?: { messageHandlers?: { boardComments?: { postMessage(value: unknown): void } } };
   boardPanel?: Actions;
   toggleBoardPanel?: () => void;
+  toggleBoardLibrary?: () => boolean;
+  toggleBoardShare?: () => boolean;
 };
 const host = globalThis as typeof globalThis & Host;
 export const nativeComments = host.webkit?.messageHandlers?.boardComments;
 
-export function registerComments(toggle: () => void) {
+export function registerShare(toggle: () => boolean) {
+  if (!nativeComments) return;
+  host.toggleBoardShare = toggle;
+  return () => { delete host.toggleBoardShare; };
+}
+
+export function registerComments(toggle: () => void, library: () => void) {
   if (!nativeComments) return;
   host.toggleBoardPanel = toggle;
+  host.toggleBoardLibrary = () => {
+    library();
+    return true;
+  };
   nativeComments.postMessage({ ready: true });
 }
 

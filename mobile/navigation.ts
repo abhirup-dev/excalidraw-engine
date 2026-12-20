@@ -1,3 +1,4 @@
+import { nativeComments } from "../client/annotations/native-panel";
 import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 import { flushSync } from "react-dom";
@@ -54,6 +55,8 @@ export function navigation(routes: Routes) {
     }
 
     routes.open(location.href);
+    // The Mac sidebar owns navigation and keeps one URL per board tab.
+    if (nativeComments) return;
     // A direct board link also needs a launcher underneath. Reuse it on reload.
     if (routes.current() && !history.state?.board) {
       history.replaceState(null, "", "/");

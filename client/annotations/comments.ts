@@ -10,6 +10,7 @@ type View = {
   width: number;
   height: number;
   theme: string;
+  openDialog?: unknown;
   selectedElementIds: Record<string, boolean>;
 };
 type Editor = {
@@ -85,10 +86,16 @@ function mount(file: string, api: Editor) {
     byId = new Map(scene.map((e) => [e.id, e]));
     names = new Map(scene.filter((e) => e.containerId && e.text).map((e) => [e.containerId!, e.text!]));
   }
+  function anchorName(id: string) {
+    const encoded = /:anchor:[^:]+:([^:]+)$/.exec(id)?.[1];
+    if (!encoded) return;
+    try { return decodeURIComponent(encoded); }
+    catch { return encoded; }
+  }
   function label(id: string): string {
     const e = byId.get(id);
     if (!e) return "Missing · " + (Object.hasOwn(review.labels, id) ? review.labels[id] : id);
-    return (names.get(id) || e.text || e.name || (e.polygon ? "Area" : e.type) + " · " + id.slice(-6))
+    return (names.get(id) || e.text || e.name || anchorName(id) || (e.polygon ? "Area" : e.type) + " · " + id.slice(-6))
       .replace(/\s+/g, " ")
       .slice(0, 72);
   }
@@ -143,6 +150,7 @@ function mount(file: string, api: Editor) {
   function paint() {
     const v = api.getAppState(),
       z = v.zoom.value;
+    host.hidden = !!v.openDialog;
     host.classList.toggle("dark", v.theme === "dark" || !!document.querySelector(".excalidraw.theme--dark"));
     // The canvas selection overlay must not intercept the app bar's Back button.
     if (window.reviewEditor) {
@@ -631,6 +639,7 @@ function mount(file: string, api: Editor) {
     window.addEventListener(type, sync, { signal: events.signal });
   index();
   load();
+  paint();
   note.textContent = error;
   function open(targetId?: string) {
     if (!targetId) {
@@ -695,11 +704,15 @@ function mount(file: string, api: Editor) {
     },
   };
 }
-window.toggleAgentComments = (file, targetId) => {
+export function ensureComments(file: string) {
   if (window.agentComments?.file !== file) {
     window.agentComments?.stop();
     window.agentComments = mount(file, window.reviewEditor ?? window.excalidrawZHelper._api);
   }
-  if (targetId) window.agentComments.open(targetId);
-  else window.agentComments.toggle();
+  return window.agentComments;
+}
+window.toggleAgentComments = (file, targetId) => {
+  const comments = ensureComments(file);
+  if (targetId) comments.open(targetId);
+  else comments.toggle();
 };

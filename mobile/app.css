@@ -27,6 +27,13 @@ body {
   border-bottom: 1px solid var(--ab-line);
   min-height: 64px;
 }
+#app > header.embedded {
+  min-height: 0;
+  padding-block: 3px;
+}
+header.embedded .title > strong {
+  display: none;
+}
 header .title {
   flex: 1;
   min-width: 0;
@@ -252,6 +259,10 @@ form.launch input[aria-invalid="true"] {
   color: inherit;
 }
 
+/* Upstream project links do not describe the hosted board service. */
+.excalidraw .HelpDialog .HelpDialog__header {
+  display: none;
+}
 .excalidraw .HelpDialog .Dialog__title .Dialog__close {
   position: static;
   float: right;

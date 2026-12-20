@@ -2,7 +2,7 @@ import { MainMenu } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useEffect } from "react";
 
-// Keep upstream actions, but leave project and social links in Excalidraw Help.
+// Keep upstream editor actions and keyboard shortcuts.
 export function BoardMenu() {
   const Item = MainMenu.DefaultItems;
   return (
@@ -62,10 +62,7 @@ export function EditorControls({ api }: { api: ExcalidrawImperativeAPI }) {
       close.textContent = "Close";
       close.onclick = () => api.updateScene({ appState: { openDialog: null }, captureUpdate: "NEVER" });
       title.append(close);
-      // Upstream schedules autofocus on the second link after mounting.
-      setTimeout(() => {
-        if (close.isConnected && dialog.contains(document.activeElement)) close.focus();
-      }, 0);
+      close.focus();
     }
     refresh();
     const off = api.onChange(refresh);

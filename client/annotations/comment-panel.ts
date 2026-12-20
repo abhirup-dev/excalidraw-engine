@@ -617,13 +617,9 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
       blank.append(icon("comment"), element("strong", "", none ? "No comments yet" : "No matching comments"));
       if (none)
         blank.append(
-          element(
-            "span",
-            "",
-            mobile
-              ? "Tap a shape or drag across several to comment."
-              : "Click a shape on the canvas to attach this comment, or drag across several.",
-          ),
+          element("span", "", mobile
+            ? "Tap a shape or drag across several to comment."
+            : "Choose New, then click a shape or drag across several to start a thread."),
         );
       else
         blank.append(
