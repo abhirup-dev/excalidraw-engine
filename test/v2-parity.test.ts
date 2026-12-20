@@ -334,7 +334,7 @@ test("a patch stages image attachments without leaking bytes into receipts or v2
   };
 
   const original = file("f", 1);
-  const create = { create: [image("pic", original)], shorthand: true };
+  const create = { create: [image("pic", original)], update: [{ id: "pic", x: 10 }], shorthand: true };
   const created = await patch("create", create);
   expect(created).toMatchObject({
     http: 200,

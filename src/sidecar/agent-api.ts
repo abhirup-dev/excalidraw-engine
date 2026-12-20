@@ -54,18 +54,23 @@ function patchUpdate(fields: Body, current: BoardElement): Body {
 }
 
 function editPatch(draft: Board, patch: Patch, images: object[]) {
-  const before = new Map(draft.elements);
-  const result = applyPatch(draft, patch, patchUpdate);
+  // Visit only touched IDs, once, after the final update or deletion.
+  const previousFiles = new Map<string, unknown>();
+  const result = applyPatch(draft, patch, (fields, current) => {
+    if (!previousFiles.has(current.id)) previousFiles.set(current.id, customData(current)?.agentFile);
+    return patchUpdate(fields, current);
+  });
+  for (const { id } of result.created) previousFiles.set(id, undefined);
   const bare: BoardElement[] = [];
-  for (const element of draft.list()) {
-    const previous = before.get(element.id);
-    if (element === previous) continue;
+  for (const [id, previousFile] of previousFiles) {
+    const element = draft.elements.get(id);
+    if (!element) continue;
     const stripped = withoutAgentFile(element);
     if (stripped === element) continue;
     bare.push(stripped);
     // An inherited attachment is already stored. Stage only the bytes supplied
     // by this patch for images still present after all its operations.
-    if (element.type === "image" && customData(element)?.agentFile !== customData(previous)?.agentFile)
+    if (element.type === "image" && customData(element)?.agentFile !== previousFile)
       images.push(...portableElements([element], undefined));
   }
   if (bare.length) draft.adopt(bare, []);
