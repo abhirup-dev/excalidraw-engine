@@ -20,6 +20,8 @@ trap 'stop_engine; rm -rf "$home"' EXIT
 # A checkout build would embed the development version instead of the release.
 mkdir "$home/source"
 tar -xzf "$dir/agent-boards-$tag.tar.gz" -C "$home/source"
+[[ ! -e "$home/source/node_modules" && ! -e "$home/source/mobile/node_modules" ]]
+(cd "$home/source" && bun install --frozen-lockfile --production --ignore-scripts)
 (cd "$home/source" && bun build src/excalidrawz/entry.ts --target browser --format iife --outfile "$home/rebuilt.js")
 cmp "$home/rebuilt.js" "$dir/agent-boards-bridge.js"
 corrupt=$(mktemp -d "$home/corrupt.XXXXXXXX")

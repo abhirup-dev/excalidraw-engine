@@ -15,8 +15,9 @@ cp mobile/{package.json,bun.lock} "$stage/mobile/"
 git rev-parse --short HEAD > "$stage/REVISION"
 echo "$tag" > "$stage/RELEASE"
 (cd "$stage" && bun -e 'const p=await Bun.file("package.json").json();p.version=process.argv[1];await Bun.write("package.json",JSON.stringify(p,null,2))' "${tag#v}")
-# Build from the stamped package so the bridge advertises the release version.
-(cd "$stage" && bun build src/excalidrawz/entry.ts --target browser --format iife --outfile "$out/agent-boards-bridge.js")
+# Archive the stamped source before installing the bridge build dependencies.
 tar -C "$stage" -czf "$out/agent-boards-$tag.tar.gz" .
+(cd "$stage" && bun install --frozen-lockfile --production --ignore-scripts)
+(cd "$stage" && bun build src/excalidrawz/entry.ts --target browser --format iife --outfile "$out/agent-boards-bridge.js")
 cp scripts/install-release.sh "$out/"
 (cd "$out" && sha256sum "agent-boards-$tag.tar.gz" install-release.sh agent-boards-bridge.js > SHA256SUMS)
