@@ -188,8 +188,16 @@ export async function activateRelease(
   };
   mkdirSync(logs, { recursive: true });
   install(spec, logs, ops);
-  if (mac && control("status", ops).status === 0) requireSuccess(control("stop", ops));
-  requireSuccess(control("start", ops));
+  const unloading = mac && control("status", ops).status === 0;
+  if (unloading) requireSuccess(control("stop", ops));
+  let start = control("start", ops);
+  // launchd can still be unloading the previous service after bootout returns.
+  for (const delay of [200, 500, 1000]) {
+    if (!unloading || start.status !== 5) break;
+    await Bun.sleep(delay);
+    start = control("start", ops);
+  }
+  requireSuccess(start);
   if (!mac && previous) requireSuccess(control("restart", ops));
   const attempts = ops.attempts ?? 50;
   for (let i = 0; i < attempts; i++) {

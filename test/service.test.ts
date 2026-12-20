@@ -87,8 +87,13 @@ test("release activation registers fresh services, reloads upgrades and verifies
     try {
       const calls: string[] = [];
       let registered = false;
+      let unloading = false;
       const run = (cmd: string, args: string[]) => {
         calls.push([cmd, ...args].join(" "));
+        if (unloading && args.includes("bootstrap")) {
+          unloading = false;
+          return { status: 5, stdout: "", stderr: "Bootstrap failed: 5" };
+        }
         return { status: args.includes("print") && !registered ? 1 : 0, stdout: "", stderr: "" };
       };
       const wanted = { version: "1.2.3", git: "abc" };
@@ -97,10 +102,11 @@ test("release activation registers fresh services, reloads upgrades and verifies
       expect(calls.some((c) => c.includes(platform === "linux" ? "enable --now" : "bootstrap"))).toBe(true);
       expect(calls.some((c) => c.includes("restart") || c.includes("kickstart"))).toBe(false);
       registered = true;
+      unloading = platform === "darwin";
       calls.length = 0;
       await activateRelease(spec, home, wanted, 3077, ops);
       expect(calls.some((c) => c.includes(platform === "linux" ? "restart" : "bootout"))).toBe(true);
-      if (platform === "darwin") expect(calls.at(-1)).toContain("bootstrap");
+      if (platform === "darwin") expect(calls.filter((c) => c.includes("bootstrap"))).toHaveLength(2);
       await expect(activateRelease(spec, home, { ...wanted, git: "different" }, 3077, ops)).rejects.toThrow(
         /selected build/,
       );
