@@ -528,7 +528,10 @@ test("discussion quota rejection saves the draft and ignores a stale reply to it
     const rejected = JSON.parse(first).requestId;
     const refusal = { review, rejected, error: "Change exceeds the v2 message limit" };
     route.send(JSON.stringify(refusal));
-    await page.getByRole("alert").filter({ hasText: "Your draft was saved locally." }).waitFor({ timeout: 3_000 });
+    await page
+      .getByRole("alert")
+      .filter({ hasText: `${refusal.error} Your draft was saved locally.` })
+      .waitFor({ timeout: 3_000 });
     expect(await storage()).toEqual({ review: null, pending: null, recovered: [first] });
 
     const value = await submit("next draft");
@@ -536,10 +539,14 @@ test("discussion quota rejection saves the draft and ignores a stale reply to it
     const accepted = JSON.parse(next).requestId;
     expect(accepted).not.toBe(rejected);
     route.send(JSON.stringify({ ...refusal, review: { ...review, version: 1 } }));
+    // An unchanged authoritative review triggers replay of only the request that is still pending.
+    route.send(JSON.stringify({ review }));
+    expect(await eventually("newer draft still pending", async () => attempts[2], Boolean)).toBe(next);
+    expect(await storage()).toEqual({ review: value, pending: next, recovered: [first] });
     route.send(JSON.stringify({ review: { ...review, version: 5, value }, accepted }));
     await eventually("new draft acknowledged", storage, (state) => state.pending === null);
     expect(await storage()).toEqual({ review: value, pending: null, recovered: [first] });
-    expect(attempts).toEqual([first, next]);
+    expect(attempts).toEqual([first, next, next]);
   } finally {
     await page.close();
     await engine.stop();
