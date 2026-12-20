@@ -115,3 +115,46 @@ test("release activation registers fresh services, reloads upgrades and verifies
     }
   }
 });
+
+test("recovering a failed activation reloads the original checkout and Bun path and verifies its identity", async () => {
+  const { activateRelease, captureService, recoverService } = await import("../src/daemon/service.ts");
+  for (const platform of ["linux", "darwin"] as const) {
+    const home = mkdtempSync(join(tmpdir(), "service-recovery-"));
+    try {
+      const calls: string[] = [];
+      const old = { version: "0.2.7", git: "old", schema: 7 };
+      const ops = {
+        platform,
+        home,
+        attempts: 1,
+        probe: async () => old,
+        run: (cmd: string, args: string[]) => {
+          calls.push([cmd, ...args].join(" "));
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      };
+      const path = install(spec, home, ops);
+      const saved = await captureService(3077, ops);
+      expect(saved?.schema).toBe(7);
+      await expect(
+        activateRelease(
+          { root: "/opt/current", bun: "/opt/new/bun" },
+          home,
+          { version: "0.2.8", git: "new" },
+          3077,
+          ops,
+        ),
+      ).rejects.toThrow("selected build");
+      expect(readFileSync(path, "utf8")).toContain("/opt/new/bun");
+      calls.length = 0;
+      await recoverService(saved!, 3077, ops);
+      expect(readFileSync(path, "utf8")).toEqual(saved!.unit);
+      expect(calls.some((c) => c.includes(platform === "darwin" ? "bootstrap" : "restart"))).toBe(true);
+      await expect(
+        recoverService(saved!, 3077, { ...ops, probe: async () => ({ ...old, git: "wrong" }) }),
+      ).rejects.toThrow("selected build");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+});

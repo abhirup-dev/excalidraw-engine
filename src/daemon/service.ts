@@ -2,7 +2,7 @@
 // spawn the engine; they ask the supervisor (`excalidraw daemon start`) and fail with the install command otherwise.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { serviceEnvironment } from "../config.ts";
@@ -181,13 +181,19 @@ export async function activateRelease(
   port: number,
   ops: ServiceOps & { probe?: (port: number) => Promise<Identity>; attempts?: number } = {},
 ) {
-  const mac = (ops.platform ?? process.platform) === "darwin";
+  mkdirSync(logs, { recursive: true });
   const previous = installed(ops);
+  install(spec, logs, ops);
+  await reloadAndVerify(previous, wanted, port, ops);
+}
+
+type ActivationOps = ServiceOps & { probe?: (port: number) => Promise<Identity>; attempts?: number };
+
+async function reloadAndVerify(previous: boolean, wanted: Identity, port: number, ops: ActivationOps) {
+  const mac = (ops.platform ?? process.platform) === "darwin";
   const requireSuccess = (r: ReturnType<Run>) => {
     if (r.status !== 0) throw Error(r.stderr.trim() || "Service activation failed");
   };
-  mkdirSync(logs, { recursive: true });
-  install(spec, logs, ops);
   const unloading = mac && control("status", ops).status === 0;
   if (unloading) requireSuccess(control("stop", ops));
   let start = control("start", ops);
@@ -212,4 +218,28 @@ export async function activateRelease(
       wanted.git +
       "). Check service logs before retrying.",
   );
+}
+
+// Capture the actual unit (including its Bun path and environment) before replacing it.
+// The caller must restore the previous selection before restarting a unit pointing at current.
+export async function captureService(port: number, ops: ActivationOps = {}) {
+  if (!installed(ops)) return;
+  const health = await (ops.probe ?? probeRelease)(port).catch(() => null);
+  if (!health?.git || !health.version) return;
+  return {
+    unit: readFileSync(unitPath(ops.platform, ops.home), "utf8"),
+    version: health.version,
+    git: health.git,
+    schema: "schema" in health ? health.schema : undefined,
+  };
+}
+
+export async function recoverService(saved: Identity & { unit: string }, port: number, ops: ActivationOps = {}) {
+  const platform = ops.platform ?? process.platform;
+  writeFileSync(unitPath(platform, ops.home), saved.unit);
+  if (platform !== "darwin") {
+    const reload = (ops.run ?? run)("systemctl", ["--user", "daemon-reload"]);
+    if (reload.status !== 0) throw Error(reload.stderr || "Could not reload previous unit");
+  }
+  await reloadAndVerify(true, saved, port, ops);
 }

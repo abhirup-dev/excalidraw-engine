@@ -133,7 +133,7 @@ inspect the board before retrying. Reuse the transaction ID for an identical ret
 ```sh
 excalidraw backup ~/agent-boards-$(date +%F).tar.gz   # store (boards.db + image blobs), legacy board files, comments; engine may run
 excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   # old state kept as *.pre-restore-*
-bun scripts/verify-restore.ts <state-dir> <work-dir> .  # restore a copied state dir into a temp dir and compare
+bun scripts/verify-restore.ts <state-dir> <work-dir>  # restore a copied state dir into a temp dir and compare
 ```
 
 A restored store starts a new history on every board: a new epoch and no remembered transactions, so connected

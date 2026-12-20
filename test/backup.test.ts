@@ -537,3 +537,24 @@ test("backup manifest, journal and lock schemas enforce structure while preservi
   writeFileSync(lockFile, "{bad");
   expect(readLock(lockFile)).toBeNull();
 });
+
+test("verify restored file-only and store-only boards against canonical counts and blobs", async () => {
+  const { verifyRestore } = await import("../scripts/verify-restore.ts");
+  const src = { ...seed(join(scratch, "verify-src")), storeDir: join(scratch, "no-store") };
+  new BoardSaver(src.boardsDir, quiet).write(
+    "labelled",
+    [{ id: "box", type: "rectangle", x: 0, y: 0, label: { text: "Generated" } }],
+    [],
+  );
+  const work = join(scratch, "verify-files");
+  const first = await verifyRestore(src, work);
+  expect(first.boards.find((b) => b.id === "labelled")?.elements).toBe(2);
+  expect(first.hashes.length).toBeGreaterThan(0);
+  expect(first.boards.some((b) => b.snapshots > 0)).toBe(true);
+  expect(first.boards.some((b) => b.blocks > 0)).toBe(true);
+  const second = await verifyRestore(
+    { ...src, boardsDir: join(scratch, "no-files"), storeDir: join(work, "fresh/store") },
+    join(scratch, "verify-db"),
+  );
+  expect(second).toEqual(first);
+});

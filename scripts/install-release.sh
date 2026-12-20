@@ -141,6 +141,25 @@ trap 'rm -rf "$stage"' EXIT
 if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
   (cd "$dest" && bun -e 'import {activateRelease} from "./src/daemon/service.ts"; if(typeof activateRelease!=="function") throw Error("Target lacks verified service activation")')
 fi
+if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
+  (cd "$dest" && bun -e '
+    import * as svc from "./src/daemon/service.ts";
+    import {runtimeConfig} from "./src/config.ts";
+    if(svc.captureService){
+      const port=runtimeConfig().port;
+      const previous=await svc.captureService(port);
+      if(previous)await Bun.write(process.argv[1],JSON.stringify({...previous,port}));
+    }' "$stage/service.json")
+fi
+recover_service() (
+  cd "$dest" || exit 1
+  bun -e '
+    import {recoverService} from "./src/daemon/service.ts";
+    import {SCHEMA_VERSION} from "./src/core/schema.ts";
+    const saved=await Bun.file(process.argv[1]).json();
+    if(!Number.isInteger(saved.schema)||saved.schema<SCHEMA_VERSION)throw Error("Previous service cannot read selected schema");
+    await recoverService(saved,saved.port);' "$stage/service.json"
+)
 prior=""
 if [[ -L "$root/current" ]]; then prior=$(cd "$root/current" && pwd -P); fi
 ln -s "$dest" "$stage/current"
@@ -163,7 +182,15 @@ if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
         process.exit(old.SCHEMA_VERSION>=next.SCHEMA_VERSION?0:1)' "$prior" "$dest"; then
       ln -s "$prior" "$stage/prior"
       bun -e 'require("node:fs").renameSync(process.argv[1],process.argv[2])' "$stage/prior" "$root/current"
-      echo "Restored selection to $prior. Retry rollback with its tag to activate and verify." >&2
+      echo "Restored selection to $prior." >&2
+      if [[ -f "$stage/service.json" ]] && recover_service; then
+        echo "Previous service restored and verified." >&2
+      else
+        echo "Previous service unverified. Retry rollback with its tag." >&2
+      fi
+    elif [[ -z "$prior" && -f "$stage/service.json" ]] && recover_service; then
+      echo "Previous checkout service restored and verified." >&2
+      if [[ $(readlink "$root/current") == "$dest" ]]; then unlink "$root/current"; fi
     else
       echo "Selection remains $dest. No safe previous reader confirmed. Retry rollback $tag after correcting service errors. Restore a compatible backup before downgrading." >&2
     fi
