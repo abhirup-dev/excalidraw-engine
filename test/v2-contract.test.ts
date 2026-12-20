@@ -5,7 +5,18 @@ import { startEngine } from "./support/v2-engine.ts";
 
 test("V2 contracts match the v0.2.0 baseline", async () => {
   const baseline = await Bun.file(new URL("./fixtures/v2-0.2.0.json", import.meta.url)).json();
-  expect(contract()).toEqual(baseline);
+  // The upload command uses the existing board files endpoint. Keep every released signature frozen.
+  expect(baseline.cli).not.toHaveProperty("upload");
+  expect(contract()).toEqual({
+    ...baseline,
+    cli: {
+      ...baseline.cli,
+      upload: {
+        usage: "board upload [options] <FILE>",
+        flags: ["--board <ID>", "--json", "--target <URL>", "-h, --help"],
+      },
+    },
+  });
 });
 
 test("the CLI preserves board IDs and the stdin sentinel", () => {
