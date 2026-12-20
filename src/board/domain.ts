@@ -119,17 +119,6 @@ export async function editBlock(
   return edit;
 }
 
-// --- snapshots -------------------------------------------------------------------------------------------
-
-/** The named snapshots without their scenes: name, persisted element count and time. */
-export function snapshotList(board: Board): { name: string; elementCount: number; createdAt: string }[] {
-  return [...board.snapshots.values()].map((s) => ({
-    name: s.name,
-    elementCount: s.elementCount ?? s.elements.length,
-    createdAt: s.createdAt,
-  }));
-}
-
 // --- screenshots -----------------------------------------------------------------------------------------
 
 /** A headless render: PNG (base64) or SVG. */

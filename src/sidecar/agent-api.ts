@@ -1,10 +1,10 @@
 import { acceptsGzip } from "./encoding.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { restAuthor } from "../board/http.ts";
-import { blockId, type BlockAction, editBlock, failure, readBody, screenshot, snapshotList } from "../board/domain.ts";
+import { blockId, type BlockAction, editBlock, failure, readBody, screenshot } from "../board/domain.ts";
 import { applyPatch, type Patch, portableElements } from "../board/operations.ts";
 import { readView } from "../board/shorthand.ts";
-import { type Board, type BoardElement, BoardError } from "../board/store.ts";
+import { type Board, type BoardElement, BoardError, searchElements } from "../board/store.ts";
 import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 
 import { withoutAgentFile } from "../core/media.ts";
@@ -73,7 +73,7 @@ function editPatch(draft: Board, patch: Patch, images: object[]) {
     if (element.type === "image" && customData(element)?.agentFile !== previousFile)
       images.push(...portableElements([element], undefined));
   }
-  if (bare.length) draft.adopt(bare, []);
+  if (bare.length) draft.adopt(bare);
   return result;
 }
 
@@ -200,18 +200,15 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
         case "export":
           return Response.json({ ...meta, ...live.agentState(undefined, q.get("portable") === "1") });
         case "get":
-          return Response.json({ ...meta, element: readView(live.store.get(name(q.get("id")))) });
-        case "describe": {
-          const state = live.agentState();
-
+          return Response.json({ ...meta, element: readView(live.shorthandElement(name(q.get("id")))) });
+        case "describe":
           return Response.json({
             ...meta,
-            elements: live.store.list().map(readView),
-            blocks: state.blocks,
+            elements: live.shorthandElements().map((el) => readView(live.withImage(el))),
+            blocks: live.blocks(),
             lastHumanEdit: boards.lastHumanEdit(id),
-            comments: state.comments.filter((c) => !("resolved" in c) || !c.resolved),
+            comments: live.comments().filter((c) => !("resolved" in c) || !c.resolved),
           });
-        }
         case "changes":
         case "wait": {
           const since = integer(q.get("since"));
@@ -237,17 +234,18 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           });
         }
         case "search": {
-          const elements = live.store.search(q).map(readView);
+          const elements = searchElements(live.shorthandElements(), q).map((el) => readView(live.withImage(el)));
           return Response.json({ ...meta, elements, count: elements.length });
         }
         case "blocks":
           return q.has("target")
-            ? Response.json({ ...meta, block: live.store.block(blockId(q.get("target") ?? "")) })
-            : Response.json({ ...meta, blocks: [...live.store.blocks.values()] });
-        case "snapshots":
-          return q.has("name")
-            ? Response.json({ ...meta, snapshot: live.store.snapshot(q.get("name") ?? "") })
-            : Response.json({ ...meta, snapshots: snapshotList(live.store), count: live.store.snapshots.size });
+            ? Response.json({ ...meta, block: live.block(blockId(q.get("target") ?? "")) })
+            : Response.json({ ...meta, blocks: live.blocks() });
+        case "snapshots": {
+          if (q.has("name")) return Response.json({ ...meta, snapshot: live.snapshot(q.get("name") ?? "") });
+          const snapshots = live.snapshotList();
+          return Response.json({ ...meta, snapshots, count: snapshots.length });
+        }
         default:
           return error(404, "not_found", "Unknown board route");
       }
@@ -257,7 +255,13 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       try {
         const o = readBody(await req.text());
         if (action === "camera") return Response.json(await boards.camera(id, o));
-        return Response.json({ success: true, ...(await screenshot(live.store.list(), o)) });
+        return Response.json({
+          success: true,
+          ...(await screenshot(
+            live.shorthandElements().map((el) => live.withImage(el)),
+            o,
+          )),
+        });
       } catch (e) {
         const { status, message } = failure(e);
         return Response.json({ success: false, error: message }, { status });
@@ -301,12 +305,25 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     if (b.ifEpoch !== undefined && (typeof b.ifEpoch !== "string" || !b.ifEpoch))
       throw new BoardError("Expected a nonempty ifEpoch");
     const view: Body = {};
+    // Existing image data is needed only for the shorthand patch response.
+    const inlineImages =
+      action === "patch" && b.shorthand === true && Array.isArray(b.update)
+        ? new Set<string>(b.update.flatMap((item) => (typeof item?.id === "string" ? [item.id] : [])))
+        : undefined;
     const result = await live.agentTx(
       restAuthor(req, peer),
       tx as Extract<ClientMessage, { type: "tx" }>,
       b.dryRun === true,
       action === "tx" ? undefined : (d, images) => edit(d, action, b, images, view),
       b.ifEpoch ?? row.epoch,
+      {
+        blocks:
+          action === "patch"
+            ? Array.isArray(b.create) && b.create.length > 0
+            : !["update", "delete", "arrange"].includes(action),
+        ...(action === "restore-snapshot" && typeof b.name === "string" ? { snapshot: b.name } : {}),
+        ...(inlineImages ? { inlineImages } : {}),
+      },
     );
     if (result.type === "nack")
       return error(

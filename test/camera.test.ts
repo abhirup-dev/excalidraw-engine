@@ -28,9 +28,9 @@ test("board camera broadcasts only to subscribers and creates no history or patc
     { client: { id: "a", kind: "web" }, actor: { kind: "human" }, send: (s) => messages.push(s) },
     "test",
   );
-  const before = registry.get("test").rev;
+  const before = registry.revision("test")!.rev;
   messages.length = 0;
   await call();
   expect(messages.map((s) => JSON.parse(s).type)).toEqual(["camera"]);
-  expect(registry.get("test").rev).toBe(before);
+  expect(registry.revision("test")!.rev).toBe(before);
 });

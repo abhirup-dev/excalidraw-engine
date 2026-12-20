@@ -54,6 +54,8 @@ export interface Nack {
 export type TxOutcome = Ack | Nack;
 
 export interface TxOptions {
+  /** The history that the caller read before deriving its operations. */
+  readonly ifEpoch?: string;
   /** Trusted adapter only: mappings already staged inside the same atomic transaction. */
   readonly stagedFiles?: number;
   readonly hasFile?: (id: string) => boolean;
@@ -118,6 +120,8 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
     return store.atomic((): Ack => {
       const at = now();
       let row = store.board(board);
+      if (options.ifEpoch !== undefined && (!row || row.archived || row.epoch !== options.ifEpoch))
+        throw new Abort("precondition_failed", "Board history changed. Read a fresh export.", row?.rev);
       if (row?.archived) throw new Abort("not_found", "Board archived");
       if (!row) {
         if (!options.create) throw new Abort("not_found", `board ${board} does not exist`);

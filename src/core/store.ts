@@ -71,15 +71,20 @@ export interface ElementQuery {
 export interface Store {
   /** Runs `fn` so that either all of its writes persist or none do (a throw rolls everything back). */
   atomic<T>(fn: () => T): T;
+  /** Runs synchronous reads against one SQLite snapshot without reserving the writer lock. */
+  read<T>(fn: () => T): T;
   board(id: string): BoardRow | null;
   setArchived(id: string, archived: boolean): void;
   archivedIds(): string[];
   /** Every board with its live (non-deleted) element count, by id. */
   boardList(): { id: string; elements: number }[];
+  liveElementCount(board: string): number;
   createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow;
   setRev(board: string, rev: number, now: number): void;
   element(board: string, id: string): StoredElement | null;
   elements(board: string, query?: ElementQuery): StoredElement[];
+  /** Live scene JSON in layer order, without per-element server metadata. */
+  liveElements(board: string): CanonicalElement[];
   putElement(board: string, element: CanonicalElement, meta: ElementMeta): void;
   findTx(board: string, client: string, txId: string): TxRecord | null;
   lastHumanEdit(board: string): number | null;
@@ -168,6 +173,10 @@ export class SqliteStore implements Store {
     return this.db.transaction(fn).immediate();
   }
 
+  read<T>(fn: () => T): T {
+    return this.db.transaction(fn).deferred();
+  }
+
   setArchived(id: string, archived: boolean) {
     this.db.query("UPDATE boards SET archived=?,updated_at=? WHERE id=?").run(+archived, Date.now(), id);
   }
@@ -188,6 +197,13 @@ export class SqliteStore implements Store {
         "SELECT b.id AS id, (SELECT count(*) FROM elements e WHERE e.board = b.id AND e.deleted = 0) AS elements FROM boards b ORDER BY b.id",
       )
       .all() as { id: string; elements: number }[];
+  }
+
+  liveElementCount(board: string): number {
+    const row = this.db
+      .query<{ count: number }, [string]>("SELECT count(*) AS count FROM elements WHERE board = ? AND deleted = 0")
+      .get(board);
+    return row?.count ?? 0;
   }
 
   createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow {
@@ -226,6 +242,13 @@ export class SqliteStore implements Store {
       )
       .all(board, query.since ?? -1) as ElementSql[];
     return rows.map(storedElement);
+  }
+
+  liveElements(board: string): CanonicalElement[] {
+    const rows = this.db
+      .query("SELECT json FROM elements WHERE board = ? AND deleted = 0 ORDER BY ord IS NULL, ord, id")
+      .values(board) as [string][];
+    return rows.map(([json]) => JSON.parse(json) as CanonicalElement);
   }
 
   putElement(board: string, element: CanonicalElement, meta: ElementMeta): void {

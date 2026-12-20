@@ -63,7 +63,13 @@ flowchart LR
   DB --> Mirror["Optional export"]
 ```
 
-A shorthand command expands labels, bindings and blocks before commit. The current implementation keeps a shorthand projection on each live board. Beads task `eng-2xt.18.8` tracks replacing it with a temporary draft inside the queue. A rendering or delivery failure after commit cannot roll back an acknowledged edit.
+A queued shorthand command checks its receipt and revision before building a temporary Board.
+It reads live elements and any required block or snapshot data in one SQLite read transaction.
+The read ends before asynchronous layout starts. The command derives operations from the draft
+and checks the original epoch and revision again at commit. The draft belongs to that command alone.
+Direct editor transactions skip the draft entirely.
+
+A rendering or delivery failure after commit cannot roll back an acknowledged edit.
 
 ## Reads
 

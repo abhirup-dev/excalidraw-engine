@@ -146,8 +146,8 @@ describe("hung render", () => {
     });
     expect(seeded.status).toBe(200);
     // Let the seeded board's derivation (a prepare job) finish before the hang is queued.
-    for (let i = 0; i < 200 && boards.get("hung").rev < 1; i++) await Bun.sleep(25);
-    expect(boards.get("hung").rev).toBe(1);
+    for (let i = 0; i < 200 && boards.revision("hung")!.rev < 1; i++) await Bun.sleep(25);
+    expect(boards.revision("hung")!.rev).toBe(1);
     const startsBefore = pool.starts;
 
     const hung = timed(pool.run("__hang"));

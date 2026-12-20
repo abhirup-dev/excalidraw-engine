@@ -1,12 +1,10 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { Board } from "../src/board/store.ts";
+import { expect, spyOn, test } from "bun:test";
+import { Board } from "../src/board/store.ts";
 import { prepareElements } from "../src/board/editor-scene.ts";
-import { BlobStore } from "../src/core/blobs.ts";
+import { complete } from "../src/core/ingest.ts";
 import { openDatabase } from "../src/core/schema.ts";
 import { SqliteStore } from "../src/core/store.ts";
+import { agentApi } from "../src/sidecar/agent-api.ts";
 import { Registry, type V2Sub } from "../src/sidecar/boards.ts";
 
 const client = (id: string): V2Sub & { received: unknown[] } => {
@@ -16,7 +14,7 @@ const client = (id: string): V2Sub & { received: unknown[] } => {
 const rect = { type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
 const me = { client: "test-agent", actor: { kind: "agent", name: "tester" } };
 
-const edit = (boards: Registry, board: string, job: (draft: Board) => void, id = crypto.randomUUID()) =>
+const edit = (boards: Registry, board: string, job: (draft: Board) => void, id: string = crypto.randomUUID()) =>
   boards.get(board).agentTx(me, { type: "tx", board, id, ops: [] }, false, async (draft) => {
     job(draft);
   });
@@ -53,10 +51,10 @@ test("a socket transaction queues behind agent shorthand conversion", async () =
   expect(await shorthand).toMatchObject({ type: "ack", rev: 2 });
   expect(await socket).toMatchObject({ type: "ack", rev: 3 });
   expect(boards.get(board).canon.element(board, "x")?.element).toMatchObject({ x: 99, y: 50 });
-  expect(boards.board(board).get("x")).toMatchObject({ x: 99, y: 50 });
+  expect(boards.get(board).shorthandElement("x")).toMatchObject({ x: 99, y: 50 });
 });
 
-test("a failed shorthand conversion leaves the canonical store and agent projection intact", async () => {
+test("a failed shorthand conversion leaves the canonical store and shorthand reads intact", async () => {
   let fail = false;
   const boards = new Registry((raw) => {
     if (fail) throw new Error("converter broke");
@@ -70,8 +68,8 @@ test("a failed shorthand conversion leaves the canonical store and agent project
   expect(boards.revision(board)?.rev).toBe(1);
   expect(
     boards
-      .board(board)
-      .list()
+      .get(board)
+      .shorthandElements()
       .map((e) => e.id),
   ).toEqual(["keep"]);
   expect(boards.get(board).canon.element(board, "new")).toBeNull();
@@ -95,12 +93,68 @@ test("nonfinite shorthand coordinates fail before conversion or commit", async (
   ).rejects.toThrow("broken.x must be finite");
   expect(sdkCalls).toBe(0);
   expect(boards.revision(board)?.rev).toBe(0);
-  expect(boards.board(board).list()).toEqual([]);
+  expect(boards.get(board).shorthandElements()).toEqual([]);
 });
 
-test("the live agent projection refuses direct edits", () => {
-  const boards = new Registry(prepareElements);
-  expect(() => boards.board("ro").create({ id: "z", ...rect })).toThrow(/outside a write/);
+test("web edits and shorthand reads never build a Board, and only fresh shorthand requests read the queued scene", async () => {
+  const load = spyOn(Board.prototype, "load");
+  const db = openDatabase(":memory:");
+  const store = new SqliteStore(db);
+  const readScene = spyOn(store, "liveElements");
+  try {
+    const boards = new Registry(prepareElements, () => {}, { store });
+    const board = "fresh-draft";
+    const editor = client("editor");
+    await boards.lifecycle(board, "create");
+    await boards.v2Subscribe(editor, board);
+    await boards.v2Transact(editor, {
+      type: "tx",
+      board,
+      id: "web-create",
+      ops: [{ op: "create", element: complete({ ...rect, id: "x", index: "a0" }, 1) }],
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(readScene).not.toHaveBeenCalled();
+    const web = boards.v2Transact(editor, {
+      type: "tx",
+      board,
+      id: "web-move",
+      ops: [{ op: "set", id: "x", fields: { x: 99 } }],
+    });
+    const update = (id: string, ifRev?: number) =>
+      agentApi(
+        boards,
+        new Request(`http://localhost/v2/boards/${board}/update`, {
+          method: "POST",
+          body: JSON.stringify({ id, ifRev, target: "x", fields: { y: 7 } }),
+        }),
+        board,
+        "update",
+      );
+    const shorthand = update("edit", 2);
+    expect(await web).toMatchObject({ type: "ack", rev: 2 });
+    expect(await (await shorthand).json()).toMatchObject({ rev: 3, elements: [{ id: "x", x: 99, y: 7 }] });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(readScene).toHaveBeenCalledTimes(1);
+
+    expect(await (await update("edit", 2)).json()).toMatchObject({ rev: 3, duplicate: true });
+    expect((await update("stale", 2)).status).toBe(409);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(readScene).toHaveBeenCalledTimes(1);
+
+    const describe = await agentApi(
+      boards,
+      new Request(`http://localhost/v2/boards/${board}/describe`),
+      board,
+      "describe",
+    );
+    expect(await describe.json()).toMatchObject({ elements: [{ id: "x", x: 99, y: 7 }] });
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    readScene.mockRestore();
+    load.mockRestore();
+    db.close();
+  }
 });
 
 test("a mirror failure after a commit still returns an ack and preserves later shorthand edits", async () => {
@@ -122,68 +176,44 @@ test("a mirror failure after a commit still returns an ack and preserves later s
     fail = true;
     expect(await edit(boards, board, (b) => b.update("x", { x: 5 }))).toMatchObject({ type: "ack", rev: 2 });
     expect(logs.some((l) => l.includes("warning") && l.includes("export disk full"))).toBe(true);
-    expect(boards.board(board).get("x")).toMatchObject({ x: 5 });
+    expect(boards.get(board).shorthandElement("x")).toMatchObject({ x: 5 });
 
     fail = false;
     expect(await edit(boards, board, (b) => b.update("x", { y: 7 }))).toMatchObject({ type: "ack", rev: 3 });
     expect(store.element(board, "x")?.element).toMatchObject({ x: 5, y: 7 });
     const reloaded = new Registry(prepareElements, () => {}, { store });
-    expect(reloaded.board(board).get("x")).toMatchObject({ x: 5, y: 7 });
+    expect(reloaded.get(board).shorthandElement("x")).toMatchObject({ x: 5, y: 7 });
   } finally {
     db.close();
   }
 });
 
-test("a failure adopting a socket commit still acks it and rebuilds the agent projection", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "after-commit-"));
+test("shorthand cannot commit a draft derived before the board's epoch changes", async () => {
   const db = openDatabase(":memory:");
   try {
-    let fail = false;
-    const blobs = new (class extends BlobStore {
-      override file(board: string, fileId: string) {
-        if (fail) throw new Error("blob index unreadable");
-        return super.file(board, fileId);
-      }
-    })(db, dir);
     const store = new SqliteStore(db);
-    const logs: string[] = [];
-    const boards = new Registry(prepareElements, (m) => logs.push(m), {
-      store,
-      blobs,
-      event: ({ tx }) => {
-        if (tx === "t-pic") fail = true;
+    let rotate = false;
+    const boards = new Registry(
+      (raw) => {
+        if (rotate) store.rotateEpoch("rotate");
+        return prepareElements(raw);
       },
+      () => {},
+      { store },
+    );
+    await boards.lifecycle("rotate", "create");
+    expect(await edit(boards, "rotate", (b) => b.create({ id: "x", ...rect }))).toMatchObject({ rev: 1 });
+    rotate = true;
+    const tx = "old-epoch";
+    expect(await edit(boards, "rotate", (b) => b.update("x", { x: 99 }), tx)).toMatchObject({
+      type: "nack",
+      code: "precondition_failed",
+      rev: 1,
     });
-    const board = "img";
-    await boards.lifecycle(board, "create");
-    await boards.get(board).publishFile("f1", new Uint8Array([1]), "image/png", me);
-    expect(
-      await edit(boards, board, (b) =>
-        b.batch([
-          { ...rect, id: "pic", type: "image", fileId: "f1" },
-          { id: "box", ...rect },
-        ]),
-      ),
-    ).toMatchObject({ type: "ack" });
-
-    const editor = client("editor");
-    await boards.v2Subscribe(editor, board);
-    const ack = await boards.v2Transact(editor, {
-      type: "tx",
-      board,
-      id: "t-pic",
-      ops: [{ op: "set", id: "pic", fields: { x: 40 } }],
-    });
-    fail = false;
-    expect(ack).toMatchObject({ type: "ack" });
-    expect(logs.some((l) => l.includes("warning") && l.includes("blob index unreadable"))).toBe(true);
-    expect(boards.board(board).get("pic")).toMatchObject({ x: 40 });
-
-    await edit(boards, board, (b) => b.update("box", { x: 3 }));
-    expect(store.element(board, "pic")?.element).toMatchObject({ x: 40 });
+    expect(store.element("rotate", "x")?.element.x).toBe(0);
+    expect(store.findTx("rotate", me.client, tx)).toBeNull();
   } finally {
     db.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 

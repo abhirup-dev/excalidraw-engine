@@ -14,7 +14,10 @@ shorthand receipt the CLI expects. Stop before sending any edits in that case.
 ## Create and edit a board
 
 1. `GET /v2/boards` returns `boards` with ID, element and viewer counts, plus
-   `archived` IDs. Pick an unused ID. `POST /v2/boards/guide` with `{}`
+   `archived` IDs. Both the list and board `status` count live canonical elements,
+   including generated labels and excluding deleted elements. A rectangle with
+   a generated label counts as two even when `describe` folds it into one row.
+   Pick an unused ID. `POST /v2/boards/guide` with `{}`
    creates it (201). Reads of unknown boards return 404.
 2. Read `GET /v2/boards/guide/describe`. Keep its `epoch` and `rev` together.
    It also returns elements with agent shorthand, blocks, open comments and

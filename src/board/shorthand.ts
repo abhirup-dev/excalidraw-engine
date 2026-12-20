@@ -1,4 +1,4 @@
-// The v1 view of canonical elements (eng-2xt.3.30). Agents write shorthand: `label` on a container (the SDK then
+// The shorthand view of canonical elements (eng-2xt.3.30). Agents write shorthand: `label` on a container (the SDK then
 // generates a bound text `<id>-label`, or `<id>:label` for a diagram block's node) and `start`/`end` on an arrow. The
 // store holds complete elements. The raw model is a projection of the store: a generated label is folded back into
 // its container's `label`, so updating, deleting or regenerating the container behaves the same before and after an
@@ -41,17 +41,6 @@ export function rawView(e: BoardElement, get: Get): BoardElement | null {
     ? (e.boundElements as { id?: unknown }[]).filter((b) => b?.id !== t.id)
     : e.boundElements;
   return { ...e, label, boundElements: bound };
-}
-
-/** Ids whose raw view depends on `id`'s element: its container if it is a label, its generated labels if not. */
-export function viewDependents(id: string, get: Get): string[] {
-  const e = get(id);
-  const container = e?.type === "text" && typeof e.containerId === "string" ? [e.containerId] : [];
-  // A folded label has no raw entry. After a deletion or reparenting the old
-  // container is still identifiable by the two generated-id conventions.
-  const suffix = labelSuffixes.find((suffix) => id.endsWith(suffix));
-  const previous = suffix && id.slice(0, -suffix.length);
-  return [...container, ...(previous ? [previous] : []), ...labelIds(id)];
 }
 
 /** An element as REST reads return it: an arrow shows `start`/`end` for the shapes its bindings name. */

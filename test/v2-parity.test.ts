@@ -1,5 +1,5 @@
 import { startEngine } from "./support/v2-engine.ts";
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -353,11 +353,45 @@ test("a patch stages image attachments without leaking bytes into receipts or v2
   });
   const sameIdRef = blobs.file(board, "g");
   expect(sameIdRef?.hash).not.toBe(replacementRef?.hash);
-  expect(live.store.get("pic")).toMatchObject({ customData: { agentFile: { dataURL: sameId.dataURL } } });
+  expect(live.shorthandElement("pic")).toMatchObject({ customData: { agentFile: { dataURL: sameId.dataURL } } });
   expect(JSON.parse(wire.at(-1) ?? "{}")).toMatchObject({ type: "delta", rev: 4, files: { g: { size: 9 } } });
   expect(await patch("move-again", { update: [{ id: "pic", x: 20 }] })).toMatchObject({ http: 200, rev: 5 });
   expect(blobs.file(board, "g")).toEqual(sameIdRef);
   clean(wire);
+});
+
+test("shorthand only loads image bytes needed by its response", async () => {
+  const board = "cold-images";
+  await files.boards.lifecycle(board, "create");
+  const patch = (body: object) =>
+    ask("POST", `${base(board)}/patch`, { id: crypto.randomUUID(), ...body }, files.origin);
+  const picture = (id: string, byte: number) => {
+    const dataURL = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, byte]).toString("base64")}`;
+    return {
+      ...rect(id, 0),
+      type: "image",
+      fileId: id,
+      customData: { agentFile: { id, created: 1, mimeType: "image/png", dataURL } },
+    };
+  };
+  const a = picture("a", 81);
+  const b = picture("b", 82);
+  const load = spyOn(blobs, "get");
+  try {
+    expect(await patch({ create: [a, b] })).toMatchObject({ http: 200, rev: 1 });
+    expect(await patch({ update: [{ id: "a", x: 30 }] })).toMatchObject({ http: 200, rev: 2 });
+    expect(load).not.toHaveBeenCalled();
+
+    expect(await patch({ update: [{ id: "a", x: 60 }], shorthand: true })).toMatchObject({
+      http: 200,
+      rev: 3,
+      updated: [{ id: "a", x: 60, customData: a.customData }],
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith(blobs.file(board, "a")?.hash);
+  } finally {
+    load.mockRestore();
+  }
 });
 
 test("snapshot save reports the shorthand count; list, get and restore report the persisted one", async () => {
@@ -366,7 +400,7 @@ test("snapshot save reports the shorthand count; list, get and restore report th
   const live = engine.boards.get(board);
   const taken = await post(board, "snapshot", { name: "before" });
   expect(taken.snapshot).toEqual({ name: "before", elementCount: 3, createdAt: expect.any(String) });
-  expect((taken.snapshot as { elementCount: number }).elementCount).toBe(live.store.list().length);
+  expect((taken.snapshot as { elementCount: number }).elementCount).toBe(live.shorthandElements().length);
   const list = await get(board, "snapshots");
   expect(list).toMatchObject({ http: 200, count: 1, snapshots: [{ name: "before", elementCount: 5 }] });
   expect((list.snapshots as { elementCount: number }[])[0]?.elementCount).toBe(
@@ -386,7 +420,7 @@ test("snapshot save reports the shorthand count; list, get and restore report th
   const restored = await post(board, "restore-snapshot", { name: "before", ...(await guards(board)) });
   expect(restored).toMatchObject({ http: 200, snapshot: { name: "before", elementCount: 5 } });
   expect((await get(board, "blocks")).blocks).toMatchObject([{ id: "flow", source: SOURCE }]);
-  expect(live.store.list()).toHaveLength(3);
+  expect(live.shorthandElements()).toHaveLength(3);
 
   // Replays answer with the receipt alone: no count is read again, and the clear is not applied a second time.
   const again = await ask("POST", `${base(board)}/snapshot`, { id: taken.id, name: "before" });
@@ -399,7 +433,7 @@ test("snapshot save reports the shorthand count; list, get and restore report th
   });
   expect(oldClear).toMatchObject({ http: 200, duplicate: true });
   expect("cleared" in oldClear).toBe(false);
-  expect(live.store.list()).toHaveLength(3);
+  expect(live.shorthandElements()).toHaveLength(3);
 });
 
 test("block put, move, detach and remove report status and errors", async () => {
@@ -411,7 +445,7 @@ test("block put, move, detach and remove report status and errors", async () => 
   const members = (r: Answer) => (r.block as { members: string[] }).members;
   expect(members(put)).toHaveLength(3);
   const member = members(put)[1]!;
-  const at = (id: string) => (({ x, y }: BoardElement) => ({ x, y }))(live.store.get(id));
+  const at = (id: string) => (({ x, y }: BoardElement) => ({ x, y }))(live.shorthandElement(id));
   expect((await get(board, "blocks")).blocks).toMatchObject([{ id: "flow", source: SOURCE }]);
   expect((await get(board, "blocks?target=flow")).block).toEqual(put.block);
   expect(await get(board, "blocks?target=absent")).toMatchObject({
@@ -478,7 +512,7 @@ test("block put, move, detach and remove report status and errors", async () => 
   expect(detached).toMatchObject({ http: 200, rev: 5, detached: true });
   expect("block" in detached).toBe(false);
   expect((await get(board, "blocks")).blocks).toEqual([]);
-  expect(live.store.get(member)).toBeTruthy();
+  expect(live.shorthandElement(member)).toBeTruthy();
   // The detached elements keep their anchor ids, so the same source needs a new block.
   expect(await post(board, "block", { target: "flow", source: SOURCE })).toMatchObject({
     http: 400,

@@ -76,7 +76,7 @@ test("reconnecting with since gets one combined delta that brings the copy up to
       .status,
   ).toBe(200);
   await boards.get("res").settled();
-  const rev = boards.get("res").rev;
+  const rev = boards.revision("res")!.rev;
 
   const { delta, snapshot: again } = await sub("res", { epoch: snapshot.epoch, rev: snapshot.rev });
   expect(again).toBeUndefined();

@@ -121,7 +121,7 @@ test("the sender gets an ack, everyone else a delta; HTTP and socket clients see
   await b.next((m) => m.type === "delta" && m.rev === fromHttp.rev, "HTTP delta at b");
 
   // Nacks: a stale ifRev, too many ops, an invalid op. Nothing applied, no delta.
-  const before = boards.get("mixed").rev;
+  const before = boards.revision("mixed")!.rev;
   a.send({ type: "tx", board: "mixed", id: "t-stale", ifRev: 0, ops: [{ op: "delete", ids: ["shape"] }] });
   expect(await a.next((m) => m.type === "nack" && m.id === "t-stale", "stale")).toMatchObject({
     code: "precondition_failed",
@@ -132,7 +132,7 @@ test("the sender gets an ack, everyone else a delta; HTTP and socket clients see
   expect(await a.next((m) => m.type === "nack" && m.id === "t-big", "too many")).toMatchObject({ code: "too_large" });
   a.send({ type: "tx", board: "mixed", id: "t-bad", ops: [{ op: "set", id: "shape", fields: { version: 5 } }] });
   expect(await a.next((m) => m.type === "nack" && m.id === "t-bad", "invalid")).toMatchObject({ code: "invalid" });
-  expect(boards.get("mixed").rev).toBe(before);
+  expect(boards.revision("mixed")!.rev).toBe(before);
   // The socket is still usable after nacks.
   a.send({ type: "tx", board: "mixed", id: "t-del", ops: [{ op: "delete", ids: ["shape"] }] });
   expect(await a.next((m) => m.type === "ack" && m.id === "t-del", "delete ack")).toMatchObject({ rev: before + 1 });
@@ -157,7 +157,7 @@ test("acks and deltas arrive in revision order, one revision per message, under 
   }
   await Promise.all(sends);
   await boards.get("order").settled();
-  const final = () => boards.get("order").rev;
+  const final = () => boards.revision("order")!.rev;
   for (const c of [a, b])
     await until(() => {
       const last = c.inbox.filter((m) => m.type === "ack" || m.type === "delta").at(-1);

@@ -77,7 +77,7 @@ test("hello grants server-undo only to clients that ask; others' undo and redo a
   expect(n.inbox.some((m) => m.type === "history")).toBe(false);
   expect(n.inbox.slice(mark).filter((m) => m.type !== "pong")).toEqual([]);
   expect(stored("cap", "n1")?.isDeleted).toBe(false);
-  expect(boards.get("cap").rev).toBe(ack.rev as number);
+  expect(boards.revision("cap")!.rev).toBe(ack.rev as number);
   // A server-undo client cannot undo another client's edit either: it has nothing on its own stack.
   const { history, after } = await step(a, "cap", "undo");
   expect(history).toMatchObject({ canUndo: false, canRedo: false });
@@ -147,22 +147,32 @@ test("undo of a create, a set and a delete, then redo of each", async () => {
   const r = await step(a, "csd", "undo");
   expect(r.history).toMatchObject({ canUndo: false, canRedo: true });
   expect(stored("csd", "e")?.isDeleted).toBe(true);
-  // The v1 raw model follows (REST reads it).
-  expect(boards.get("csd").store.elements.has("e")).toBe(false);
+  // Shorthand reads follow the committed deletion.
+  expect(
+    boards
+      .get("csd")
+      .shorthandElements()
+      .some((e) => e.id === "e"),
+  ).toBe(false);
 
   await step(a, "csd", "redo");
   expect(stored("csd", "e")).toMatchObject({ isDeleted: false, x: 3 });
-  expect(boards.get("csd").store.elements.has("e")).toBe(true);
+  expect(
+    boards
+      .get("csd")
+      .shorthandElements()
+      .some((e) => e.id === "e"),
+  ).toBe(true);
   await step(a, "csd", "redo");
   expect(stored("csd", "e")).toMatchObject({ x: 40, strokeColor: "#ff0000" });
   const last = await step(a, "csd", "redo");
   expect(last.history).toMatchObject({ canUndo: true, canRedo: false });
   expect(stored("csd", "e")?.isDeleted).toBe(true);
   // Nothing left to redo: history only, no transaction.
-  const rev = boards.get("csd").rev;
+  const rev = boards.revision("csd")!.rev;
   const none = await step(a, "csd", "redo");
   expect(none.after.filter((m) => m.type === "delta")).toEqual([]);
-  expect(boards.get("csd").rev).toBe(rev);
+  expect(boards.revision("csd")!.rev).toBe(rev);
 });
 
 test("undoGroup makes one step; a new tx clears redo; blocks undo too", async () => {
@@ -295,7 +305,7 @@ test("revision order holds with undos mixed into concurrent writes", async () =>
     if (i % 3) b.send({ type: "undo", board: "ord" });
     if (i % 4 === 0) a.send({ type: "redo", board: "ord" });
   }
-  const final = () => boards.get("ord").rev;
+  const final = () => boards.revision("ord")!.rev;
   const live = (c: Client) => c.inbox.filter((m) => m.board === "ord" && (m.type === "ack" || m.type === "delta"));
   for (const c of [a, b]) await until(() => live(c).at(-1)?.rev === final() && live(c).length > 2 * n, "caught up");
   await Bun.sleep(50);

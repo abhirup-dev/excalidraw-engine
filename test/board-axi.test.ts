@@ -232,7 +232,7 @@ test("bare and canvas aliases accept legacy stdin patches and arrange flags, boa
     expect(JSON.parse(result.text)).toMatchObject({ created: 2 });
     const aligned = await legacy(["arrange", "align", "--ids", "a,b", "--to", "left"]);
     expect(JSON.parse(aligned.text)).toMatchObject({ aligned: true, successCount: 2 });
-    expect(engine.boards.get(board).store.get("b").x).toBe(20);
+    expect(engine.boards.get(board).shorthandElement("b").x).toBe(20);
     expect((await legacy(["apply", "-"], "{}")).code).toBe(2);
     const v2 = await run(
       ["board", "arrange", "-", "--board", board, "--json"],
@@ -240,7 +240,7 @@ test("bare and canvas aliases accept legacy stdin patches and arrange flags, boa
       "excalidraw",
     );
     expect(v2.code).toBe(0);
-    expect(engine.boards.get(board).store.get("a").x).toBe(19);
+    expect(engine.boards.get(board).shorthandElement("a").x).toBe(19);
   }
 }, 15000);
 
@@ -254,11 +254,11 @@ test("legacy apply is atomic across create, update and delete on a v2 board", as
   ];
   expect((await apply({ create, update: [{ id: "missing", x: 20 }] })).code).not.toBe(0);
   expect(engine.boards.revision("atomic")?.rev).toBe(0);
-  expect(engine.boards.get("atomic").store.list()).toHaveLength(0);
+  expect(engine.boards.get("atomic").shorthandElements()).toHaveLength(0);
   const result = await apply({ create, update: [{ id: "a", set: { x: 30 } }], delete: ["b"] });
   expect(result.code, result.err).toBe(0);
   expect(engine.boards.revision("atomic")?.rev).toBe(1);
-  expect(engine.boards.get("atomic").store.list()).toMatchObject([{ id: "a", x: 30 }]);
+  expect(engine.boards.get("atomic").shorthandElements()).toMatchObject([{ id: "a", x: 30 }]);
 }, 15000);
 
 test("both CLI grammars edit the same elements through shared operations", async () => {
@@ -273,12 +273,12 @@ test("both CLI grammars edit the same elements through shared operations", async
   expect((await old(["update", "r", "--set", '{"x":10}'])).code).toBe(0);
   expect(JSON.parse((await modern("get", "r")).text).element.x).toBe(10);
   expect((await old(["arrange", "lock", "--ids", "r,missing"])).code).not.toBe(0);
-  expect(engine.boards.get("mixed").store.get("r").locked).toBeFalsy();
+  expect(engine.boards.get("mixed").shorthandElement("r").locked).toBeFalsy();
   expect((await old(["delete", "r"])).code).toBe(0);
   expect((await modern("get", "r")).code).toBe(1);
   expect((await old(["import", "-", "--replace"], JSON.stringify({ elements: [rect] }))).code).toBe(0);
   expect((await modern("delete", "r")).code).toBe(0);
-  expect(engine.boards.get("mixed").store.list()).toHaveLength(0);
+  expect(engine.boards.get("mixed").shorthandElements()).toHaveLength(0);
 }, 20000);
 
 test("the live skill leads a fresh CLI session from compact graph to one scoped detail", async () => {

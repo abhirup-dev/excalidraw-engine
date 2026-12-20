@@ -1,10 +1,10 @@
-// Boards load from the canonical store on first use. Each live board projects a read-only shorthand
-// model for agent queries and drafts. All writes share one queue per board. Shorthand edits derive
-// ops from an isolated draft and commit through the same transaction path as socket edits.
+// SQLite holds board state. Shorthand edits build an isolated draft in the same per-board queue
+// as socket edits, then commit the derived operations through the same transaction path.
 
-import { rawView, viewDependents } from "../board/shorthand.ts";
+import { layerOrder } from "../board/order.ts";
+import { rawView } from "../board/shorthand.ts";
 import { cameraShot } from "../board/shot.ts";
-import { Board, type BoardElement, BoardError, type BoardState, type Snapshot } from "../board/store.ts";
+import { Board, type BoardElement, BoardError, type SavedState, type Snapshot } from "../board/store.ts";
 import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 import type { CanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
@@ -13,7 +13,7 @@ import { resumable } from "../core/gc.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { attachMedia, detachMedia, filesOf, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
-import { type BoardRow, type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
+import { type BoardRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyChunked, applyTx, type Op, type TxOptions, type TxOutcome } from "../core/tx.ts";
 import {
   type Author,
@@ -32,7 +32,6 @@ import {
   tooManyOps,
 } from "../protocol/index.ts";
 import { Metrics } from "./metrics.ts";
-import type { RawElement } from "./seeds.ts";
 import { BoardUndo } from "./undo.ts";
 
 /** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
@@ -81,13 +80,38 @@ export interface Core {
   readonly mirror?: { changed(board: string): void } | undefined;
 }
 
-/** A stored snapshot as the raw model keeps it. */
-const rawSnapshot = (s: SnapshotRow, inline: (e: CanonicalElement) => BoardElement): Snapshot => ({
-  name: s.name,
-  createdAt: new Date(s.createdAt).toISOString(),
-  elements: s.elements.map(inline),
-  ...(s.blocks.length ? { blocks: s.blocks } : {}),
+const historyChanged = (rev?: number) => ({
+  type: "nack" as const,
+  code: "precondition_failed",
+  message: "Board history changed. Read a fresh export.",
+  rev,
 });
+
+const revisionChanged = (rev: number) => ({
+  type: "nack" as const,
+  code: "precondition_failed",
+  message: "Revision changed",
+  rev,
+});
+
+interface DraftOptions {
+  readonly blocks?: boolean;
+  readonly snapshot?: string;
+  readonly inlineImages?: ReadonlySet<string>;
+}
+
+const projectShorthand = (
+  canonical: ReadonlyMap<string, CanonicalElement>,
+  view: (e: BoardElement) => BoardElement = (e) => e,
+): BoardElement[] => {
+  const get = (id: string) => canonical.get(id) as unknown as BoardElement | undefined;
+  const elements: BoardElement[] = [];
+  for (const e of canonical.values()) {
+    const raw = rawView(e as unknown as BoardElement, get);
+    if (raw) elements.push(view(raw));
+  }
+  return elements;
+};
 
 /** One ack for transactions applied one after the other: the last one's revision and history, all they changed. */
 const covering = (tx: string, acks: readonly Ack[]): Ack => {
@@ -119,15 +143,7 @@ class Live {
   get busy() {
     return !!(this.jobs || this.reviewers.size || this.v2.size);
   }
-  readonly store: Board;
   readonly reviewers = new Set<{ close(code: number, reason: string): void; send(data: string): unknown }>();
-  /** Live canonical elements by id. */
-  readonly prepared = new Map<string, CanonicalElement>();
-  rev = 0;
-  /** Raw elements, blocks and snapshots as of the last successful derivation, by identity. */
-  private readonly seen = new Map<string, unknown>();
-  private readonly seenBlocks = new Map<string, unknown>();
-  private readonly seenSnapshots = new Map<string, unknown>();
   /** Every change of this board runs here, one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
   /** The canonical store this board commits to. */
@@ -144,119 +160,91 @@ class Live {
     this.canon = core.store;
     this.blobs = core.blobs;
     this.undo = new BoardUndo(this.canon, id);
-    const row = this.canon.board(id);
-    this.store = new Board(
-      () => {},
-      () => {},
-      row ? this.stored() : undefined,
-      () => false,
-    );
-    // What the store already holds needs no derivation.
-    if (row) this.markSeen();
   }
 
-  /** A canonical element (or its shorthand view) with inline images for the agent draft. */
   private inline(e: CanonicalElement | BoardElement, snapshot?: string): BoardElement {
-    return { ...(this.blobs ? attachMedia(e, this.blobs, this.id, snapshot) : e) } as unknown as BoardElement;
+    return (this.blobs ? attachMedia(e, this.blobs, this.id, snapshot) : e) as unknown as BoardElement;
   }
 
-  /** A canonical element by id, as the raw view reads it. */
-  private readonly canonical = (id: string) => this.prepared.get(id) as unknown as BoardElement | undefined;
-
-  /**
-   * Shows `ids`, and the elements whose raw view depends on them, in the raw model as the store holds them (see
-   * src/board/shorthand.ts: generated labels folded into their container's `label`), and marks them derived.
-   */
-  private project(ids: Iterable<string>): void {
-    const all = new Set<string>();
-    const lookup = (id: string) => this.canonical(id) ?? this.store.elements.get(id);
-    for (const id of ids) {
-      all.add(id);
-      for (const dep of viewDependents(id, lookup)) all.add(dep);
-    }
-    const kept: BoardElement[] = [];
-    const gone: string[] = [];
-    for (const id of all) {
-      const e = this.canonical(id);
-      const view = e && rawView(e, this.canonical);
-      if (view) kept.push(this.inline(view));
-      else if (this.store.elements.has(id)) gone.push(id);
-    }
-    this.store.adopt(kept, gone);
-    for (const id of all) {
-      const el = this.store.elements.get(id);
-      if (el) this.seen.set(id, el);
-      else this.seen.delete(id);
-    }
-  }
-
-  /**
-   * The board as the store holds it, as the raw model carries it; also sets the canonical map and revision. An image
-   * whose file cannot be read stays without it rather than failing.
-   */
-  private stored(): BoardState {
-    const row = this.canon.board(this.id);
-    if (row) this.rev = row.rev;
-    this.prepared.clear();
-    for (const { element } of this.canon.elements(this.id)) this.prepared.set(element.id, element);
-    const inline = (e: CanonicalElement | BoardElement): BoardElement => {
-      try {
-        return this.inline(e);
-      } catch {
-        return { ...e } as unknown as BoardElement;
-      }
-    };
-    const elements = [...this.prepared.values()].flatMap((e) => {
-      const view = rawView(e as unknown as BoardElement, this.canonical);
-      return view ? [inline(view)] : [];
-    });
-    return {
-      elements,
-      blocks: this.canon.blocks(this.id),
-      snapshots: this.canon.snapshotList(this.id).map(({ name, createdAt, elementCount }) => {
-        let scene: Snapshot | undefined;
-        const read = () => (scene ??= rawSnapshot(this.canon.snapshot(this.id, name)!, (e) => this.inline(e, name)));
-        return {
-          name,
-          createdAt: new Date(createdAt).toISOString(),
-          elementCount,
-          get elements() {
-            return read().elements;
-          },
-          get blocks() {
-            return read().blocks ?? [];
-          },
-        };
-      }),
-    };
-  }
-
-  /** Marks everything the raw model holds as derived. */
-  private markSeen(): void {
-    this.seen.clear();
-    this.seenBlocks.clear();
-    this.seenSnapshots.clear();
-    for (const [key, el] of this.store.elements) this.seen.set(key, el);
-    for (const [key, block] of this.store.blocks) this.seenBlocks.set(key, block);
-    for (const [name, snap] of this.store.snapshots) this.seenSnapshots.set(name, snap);
-  }
-
-  /**
-   * Runs the steps after a commit (publishing it, showing it in the raw model). The commit stands whatever happens:
-   * if a step throws, rebuild the projection and canonical map from the store before the next draft uses them.
-   */
-  private afterCommit(steps: () => void): void {
+  /** A missing or unreadable live image leaves its file reference intact. */
+  withImage(e: BoardElement): BoardElement {
     try {
-      steps();
+      return this.inline(e);
+    } catch {
+      return e;
+    }
+  }
+
+  private canonicalElements(): Map<string, CanonicalElement> {
+    const elements = new Map<string, CanonicalElement>();
+    for (const element of this.canon.liveElements(this.id)) elements.set(element.id, element);
+    return elements;
+  }
+
+  shorthandElements(): BoardElement[] {
+    return layerOrder(projectShorthand(this.canonicalElements()));
+  }
+
+  shorthandElement(id: string): BoardElement {
+    return this.canon.read(() => {
+      const get = (key: string): BoardElement | undefined => {
+        const element = this.canon.element(this.id, key)?.element;
+        return element && !element.isDeleted ? (element as unknown as BoardElement) : undefined;
+      };
+      const element = get(id);
+      const view = element && rawView(element, get);
+      if (!view) throw new BoardError(`Element with ID ${id} not found`, 404);
+      return this.withImage(view);
+    });
+  }
+
+  blocks(): DiagramBlock[] {
+    return this.canon.blocks(this.id);
+  }
+
+  comments() {
+    return this.core.comments?.read(this.id).threads ?? [];
+  }
+
+  block(id: string): DiagramBlock {
+    const block = this.canon.block(this.id, id);
+    if (!block) throw new BoardError(`Diagram block "${id}" not found`, 404);
+    return block;
+  }
+
+  private readSnapshot(name: string): Snapshot | undefined {
+    const row = this.canon.snapshot(this.id, name);
+    if (!row) return;
+    return {
+      name: row.name,
+      createdAt: new Date(row.createdAt).toISOString(),
+      elements: row.elements.map((e) => this.inline(e, name)),
+      ...(row.blocks.length ? { blocks: row.blocks } : {}),
+    };
+  }
+
+  snapshot(name: string): Snapshot {
+    return this.canon.read(() => {
+      const snapshot = this.readSnapshot(name);
+      if (!snapshot) throw new BoardError(`Snapshot "${name}" not found`, 404);
+      return snapshot;
+    });
+  }
+
+  snapshotList() {
+    return this.canon.snapshotList(this.id).map(({ name, createdAt, elementCount }) => ({
+      name,
+      createdAt: new Date(createdAt).toISOString(),
+      elementCount,
+    }));
+  }
+
+  /** A commit stands even if publication or export fails. */
+  private publish(ack: Ack, origin?: V2Sub): void {
+    try {
+      this.committed(ack, origin);
     } catch (e) {
-      this.log(`${this.id} warning: a step after commit failed (${String(e)}); rebuilt the board model from the store`);
-      const state = this.stored();
-      this.store.restore({
-        elements: new Map(state.elements.map((e) => [e.id, e])),
-        blocks: new Map(state.blocks.map((b) => [b.id, b])),
-        snapshots: new Map(state.snapshots.map((snap) => [snap.name, snap])),
-      });
-      this.markSeen();
+      this.log(`${this.id} warning: a step after commit failed (${String(e)})`);
     }
   }
 
@@ -294,7 +282,8 @@ class Live {
     const subscribers = this.v2.size;
     if (!subscribers) throw new BoardError("Open the board in a viewer first", 409);
     await this.settled();
-    const shot = cameraShot(body, this.prepared as unknown as ReadonlyMap<string, CanvasElement>);
+    const scene = body.action === "focus" || body.action === "fit" ? this.canonicalElements() : new Map();
+    const shot = cameraShot(body, scene as unknown as ReadonlyMap<string, CanvasElement>);
     const wire = JSON.stringify({ ...shot, board: this.id });
     for (const sub of this.v2) sub.send(wire);
     return { success: true, subscribers, shot };
@@ -302,11 +291,11 @@ class Live {
 
   /** A missed revision requires a fresh subscription. A failed socket must not
    * prevent the other sockets or the export mirror from receiving this commit. */
-  private deliver(peer: V2Sub, frame: () => string): void {
+  private deliver(peer: V2Sub, rev: number, frame: () => string): void {
     try {
       peer.send(frame());
     } catch (error) {
-      this.log(`${this.id} warning: delivery failed at revision ${this.rev}: ${String(error)}`);
+      this.log(`${this.id} warning: delivery failed at revision ${rev}: ${String(error)}`);
       try {
         peer.close?.(4010, "Resubscribe after missed revision");
       } catch (closeError) {
@@ -315,10 +304,9 @@ class Live {
     }
   }
 
-  /** Updates the canonical map, sends the v2 delta, and notifies the export mirror. */
-  private committed(ack: Ack, origin?: V2Sub, hasFiles = false): void {
+  /** Sends the v2 delta and notifies the export mirror. */
+  private committed(ack: Ack, origin?: V2Sub): void {
     if (ack.noop) return;
-    this.rev = ack.rev;
     const duration = performance.now() - this.started;
     this.metrics.commits++;
     this.metrics.commitMs += duration;
@@ -333,23 +321,6 @@ class Live {
       bytes: Buffer.byteLength(JSON.stringify(ack)),
     });
     this.undo.observe(ack);
-    for (const e of ack.elements) {
-      if (e.isDeleted) this.prepared.delete(e.id);
-      else this.prepared.set(e.id, e);
-    }
-    if (hasFiles && this.blobs) {
-      // File-only changes must also refresh the inline images used by agent drafts.
-      const changed = new Set(this.blobs.files(this.id, ack.rev - 1).map((f) => f.fileId));
-      if (changed.size) {
-        const adopted = new Set(ack.elements.map((e) => e.id));
-        const refresh = [...this.prepared.values()].flatMap((e) =>
-          e.type === "image" && typeof e.fileId === "string" && changed.has(e.fileId) && !adopted.has(e.id)
-            ? [e.id]
-            : [],
-        );
-        if (refresh.length) this.project(refresh);
-      }
-    }
     if (this.v2.size) {
       let data: string | undefined;
       const encode = () => {
@@ -359,7 +330,7 @@ class Live {
       };
       for (const sub of this.v2)
         if (sub !== origin)
-          this.deliver(sub, () => {
+          this.deliver(sub, ack.rev, () => {
             const wire = encode();
             this.metrics.deltaBytes += Buffer.byteLength(wire);
             return wire;
@@ -512,7 +483,8 @@ class Live {
     // Old stores may have indivisible metadata or elements. Isolate each on output only.
     // Preserve the normal budget for every new write and every splittable snapshot.
     const recoveryLimit = 2 * MAX_MESSAGE_BYTES;
-    if (firstBytes > recoveryLimit) throw new BoardError("Snapshot metadata exceeds 8 MiB. Export via HTTP to recover.");
+    if (firstBytes > recoveryLimit)
+      throw new BoardError("Snapshot metadata exceeds 8 MiB. Export via HTTP to recover.");
     let part: CanonicalElement[] = [];
     const parts = [part];
     let bytes = firstBytes;
@@ -554,7 +526,7 @@ class Live {
       if (!row || row.archived || (epoch !== undefined && epoch !== row.epoch))
         return { review: comments.read(this.id), conflict: true };
       const ack = comments.commit(this.id, change, who);
-      if (ack) this.afterCommit(() => this.committed(ack));
+      if (ack) this.publish(ack);
       return { review: comments.read(this.id), conflict: !ack };
     });
   }
@@ -589,7 +561,7 @@ class Live {
         });
         return { ref, ack };
       });
-      this.afterCommit(() => this.committed(ack, undefined, true));
+      this.publish(ack);
       return ref;
     });
   }
@@ -607,6 +579,7 @@ class Live {
     images: object[] = [],
     /** The ops were derived from shorthand (agentTx) and may be split to fit the count and byte limits. */
     chunked = false,
+    ifEpoch?: string,
   ): ServerMessageV2 {
     const nack = (code: NackCodeV2, message: string, rev?: number): ServerMessageV2 => ({
       type: "nack",
@@ -628,7 +601,8 @@ class Live {
       );
     const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
     const options = (stagedFiles?: number): TxOptions => ({
-      create: true,
+      create: ifEpoch === undefined,
+      ...(ifEpoch === undefined ? {} : { ifEpoch }),
       sizeProblem: (ack) => this.writeSizeProblem(ack, !chunked, !!stagedFiles),
       hasFile: (id) => {
         if (!this.blobs) return true;
@@ -687,9 +661,7 @@ class Live {
     if (!preview && out.ok && out.duplicate) this.metrics.duplicate++;
     if (!out.ok) return nack(out.code, out.message, out.rev);
     if (!preview && !out.duplicate && !out.noop) {
-      // Published first: committed() updates the canonical map the raw model is projected from.
-      for (const ack of chunks) this.afterCommit(() => this.committed(ack, sub, images.length > 0));
-      this.afterCommit(() => this.adopt(out, m.ops));
+      for (const ack of chunks) this.publish(ack, sub);
       if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
     return ackMessage(out);
@@ -786,8 +758,7 @@ class Live {
         { create: true },
       );
       if (out.ok) {
-        this.afterCommit(() => this.committed(out));
-        this.afterCommit(() => this.adopt(out, ops));
+        this.publish(out);
         this.undo.done(client, from === "undo" ? "redo" : "undo", inverse);
         conflict = taken?.conflict ?? [];
         if (conflict.length)
@@ -799,33 +770,14 @@ class Live {
     return this.v2History(sub, conflict);
   }
 
-  /** Update the agent draft projection with the transaction result. */
-  private adopt(ack: Ack, ops: readonly Op[]): void {
-    this.store.adopt([], [], ack.blocks ?? []);
-    this.project(ack.elements.map((e) => e.id));
-    for (const { id, block } of ack.blocks ?? []) {
-      if (block) this.seenBlocks.set(id, this.store.blocks.get(id));
-      else this.seenBlocks.delete(id);
-    }
-    for (const op of ops) {
-      if (op.op !== "snapshot.save") continue;
-      const row = this.canon.snapshot(this.id, op.name);
-      if (!row) continue;
-      const snap = rawSnapshot(row, (e) => this.inline(e, row.name));
-      this.store.adoptSnapshot(snap);
-      this.seenSnapshots.set(op.name, snap);
-    }
-  }
-
-  private async deriveOps(model: Board) {
-    const raw = new Map(model.elements);
-    const changed = [...raw].flatMap(([id, el]) => (this.seen.get(id) === el ? [] : [id]));
-    const removed = [...this.seen.keys()].filter((id) => !raw.has(id));
-    const blocks = new Map(model.blocks);
-    const putBlocks = [...blocks.values()].filter((b) => this.seenBlocks.get(b.id) !== b);
-    const dropBlocks = [...this.seenBlocks.keys()].filter((id) => !blocks.has(id));
+  private async deriveOps(model: Board, baseline: SavedState, canonical: ReadonlyMap<string, CanonicalElement>) {
+    const raw = model.elements;
+    const changed = [...raw].flatMap(([id, el]) => (baseline.elements.get(id) === el ? [] : [id]));
+    const removed = [...baseline.elements.keys()].filter((id) => !raw.has(id));
+    const putBlocks = [...model.blocks.values()].filter((b) => baseline.blocks.get(b.id) !== b);
+    const dropBlocks = [...baseline.blocks.keys()].filter((id) => !model.blocks.has(id));
     const saveSnapshots = [...model.snapshots].flatMap(([name, snap]) =>
-      this.seenSnapshots.get(name) === snap ? [] : [name],
+      baseline.snapshots.get(name) === snap ? [] : [name],
     );
 
     // The layout SDK may iterate on coordinates. Reject non-finite values
@@ -840,14 +792,7 @@ class Live {
       }
     }
     const ops =
-      changed.length || removed.length
-        ? (
-            await ingest(
-              { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: new Map(this.prepared) },
-              this.convert,
-            )
-          ).ops
-        : [];
+      changed.length || removed.length ? (await ingest({ changed, removed, raw, canonical }, this.convert)).ops : [];
     // A block's source and geometry commit together; snapshots see the state after this derivation.
     ops.push(
       ...putBlocks.map((block): Op => ({ op: "block.put", block })),
@@ -857,78 +802,119 @@ class Live {
     return ops;
   }
 
-  // Prepare shorthand against an isolated projection. Neither async layout nor a preview mutates the live board.
+  /** Read the revision and replay receipt before materializing the shorthand scene. */
+  private async prepareShorthand(
+    who: Author,
+    input: Extract<ClientMessageV2, { type: "tx" }>,
+    preview: boolean,
+    edit: (draft: Board, images: object[]) => Promise<void>,
+    ifEpoch: string | undefined,
+    options: DraftOptions,
+  ) {
+    const prepared = this.canon.read(() => {
+      const row = this.canon.board(this.id);
+      if (!row) throw new BoardError("No board", 404);
+      if (row.archived || (ifEpoch !== undefined && row.epoch !== ifEpoch))
+        return { reply: historyChanged(row.rev) } as const;
+      const retry = this.canon.findTx(this.id, who.client, input.id);
+      if (retry) {
+        if (!preview) this.metrics.duplicate++;
+        const ack = retry.ack as Partial<Ack>;
+        return {
+          reply: {
+            type: "ack" as const,
+            rev: retry.rev,
+            elements: ack.elements ?? [],
+            blocks: ack.blocks ?? [],
+            results: ack.results ?? [],
+            duplicate: true,
+          },
+        } as const;
+      }
+      if (input.ifRev !== undefined && row.rev !== input.ifRev) {
+        if (!preview) this.metrics.rejected++;
+        return { reply: revisionChanged(row.rev) } as const;
+      }
+      const canonical = this.canonicalElements();
+      const elements = projectShorthand(canonical, (el) =>
+        options.inlineImages?.has(el.id) ? this.withImage(el) : el,
+      );
+      const snapshot = options.snapshot === undefined ? undefined : this.readSnapshot(options.snapshot);
+      const draft = new Board(undefined, undefined, {
+        elements,
+        blocks: options.blocks === false ? [] : this.canon.blocks(this.id),
+        snapshots: snapshot ? [snapshot] : [],
+      });
+      return { row, canonical, draft } as const;
+    });
+    if (prepared.reply) return { reply: prepared.reply };
+    const { draft, canonical, row } = prepared;
+    const baseline = draft.save();
+    const images: object[] = [];
+    await edit(draft, images);
+    const ops = await this.deriveOps(draft, baseline, canonical);
+    return { row, images, ops };
+  }
+
   agentTx(
     who: Author,
     input: Extract<ClientMessageV2, { type: "tx" }>,
     preview: boolean,
     edit?: (draft: Board, images: object[]) => Promise<void>,
     ifEpoch?: string,
+    draftOptions: DraftOptions = {},
   ) {
     return this.run(async () => {
       let m = input;
-      const images: object[] = [];
+      let images: object[] = [];
+      let epoch = ifEpoch;
       const sub: V2Sub = { client: { id: who.client, kind: "agent" }, actor: who.actor, send() {} };
-      const row = this.canon.board(this.id);
-      if (!row) throw new BoardError("No board", 404);
-      // Check inside the queue, before replaying a receipt from another history.
-      if (row.archived || (ifEpoch !== undefined && row.epoch !== ifEpoch))
-        return {
-          type: "nack" as const,
-          code: "precondition_failed",
-          message: "Board history changed. Read a fresh export.",
-          rev: row.rev,
-        };
-      const retry = this.canon.findTx(this.id, who.client, m.id);
-      if (edit && retry) {
-        if (!preview) this.metrics.duplicate++;
-        const ack = retry.ack as Partial<Ack>;
-        return {
-          type: "ack" as const,
-          rev: retry.rev,
-          elements: ack.elements ?? [],
-          blocks: ack.blocks ?? [],
-          results: ack.results ?? [],
-          duplicate: true,
-        };
-      }
       if (edit) {
-        if (m.ifRev !== undefined && row.rev !== m.ifRev) {
-          if (!preview) this.metrics.rejected++;
-          return { type: "nack" as const, code: "precondition_failed", message: "Revision changed", rev: row.rev };
-        }
-        const draft = new Board();
-        draft.restore(this.store.save());
-        await edit(draft, images);
-        const ops = await this.deriveOps(draft);
+        const prepared = await this.prepareShorthand(who, input, preview, edit, ifEpoch, draftOptions);
+        if (prepared.reply) return prepared.reply;
+        const { row, ops } = prepared;
+        images = prepared.images;
         if (!ops.length && !images.length) {
           // A retry must not re-derive a previously empty clear against newer work.
-          const ack = { rev: row.rev, elements: [], blocks: [], results: [] };
-          if (!preview)
-            this.canon.recordTx(
-              {
-                board: this.id,
-                epoch: row.epoch,
-                rev: row.rev,
-                txId: m.id,
-                ...who,
-                at: Date.now(),
-                summary: { ops: {}, changed: 0 },
-                ack,
-              },
-              true,
-            );
-          return { type: "ack" as const, ...ack };
+          return this.canon.atomic(() => {
+            const current = this.canon.board(this.id);
+            if (!current || current.archived || current.epoch !== row.epoch) return historyChanged(current?.rev);
+            if (current.rev !== row.rev) {
+              if (!preview) this.metrics.rejected++;
+              return revisionChanged(current.rev);
+            }
+            const ack = { rev: row.rev, elements: [], blocks: [], results: [] };
+            if (!preview)
+              this.canon.recordTx(
+                {
+                  board: this.id,
+                  epoch: row.epoch,
+                  rev: row.rev,
+                  txId: m.id,
+                  ...who,
+                  at: Date.now(),
+                  summary: { ops: {}, changed: 0 },
+                  ack,
+                },
+                true,
+              );
+            return { type: "ack" as const, ...ack };
+          });
         }
-        m = { ...m, ops };
+        m = { ...m, ops, ifRev: row.rev };
+        epoch = row.epoch;
+      } else {
+        const row = this.canon.board(this.id);
+        if (!row) throw new BoardError("No board", 404);
+        if (row.archived || (ifEpoch !== undefined && row.epoch !== ifEpoch)) return historyChanged(row.rev);
       }
-      if (!preview) return this.v2Commit(sub, m, false, images, edit !== undefined);
+      if (!preview) return this.v2Commit(sub, m, false, images, edit !== undefined, epoch);
       // Roll back even the transaction receipt. Suppress all post-commit publication.
       const rollback = {};
       let result: ServerMessageV2 | undefined;
       try {
         this.canon.atomic(() => {
-          result = this.v2Commit(sub, m, true, images, edit !== undefined);
+          result = this.v2Commit(sub, m, true, images, edit !== undefined, epoch);
           throw rollback;
         });
       } catch (e) {
@@ -947,12 +933,9 @@ class Live {
       rev: row.rev,
       epoch: row.epoch,
       elements,
-      blocks: since === undefined ? this.canon.blocks(this.id) : this.canon.blocksSince(this.id, since),
+      blocks: since === undefined ? this.blocks() : this.canon.blocksSince(this.id, since),
       files: portable && this.blobs ? filesOf(elements, this.blobs, this.id) : this.filesFor(elements, since),
-      comments:
-        since === undefined
-          ? (this.core.comments?.read(this.id).threads ?? [])
-          : (this.core.comments?.since(this.id, since) ?? []),
+      comments: since === undefined ? this.comments() : (this.core.comments?.since(this.id, since) ?? []),
     };
   }
 }
@@ -1091,24 +1074,17 @@ export class Registry {
     return this.get(id).camera(body);
   }
 
-  board(id: string): Board {
-    return this.get(id).store;
-  }
-
   info(id: string): BoardInfo {
     const b = this.live.get(id) ?? this.get(id);
-    return { id, elements: b.store.elements.size, viewers: b.v2.size };
+    return { id, elements: this.core.store.liveElementCount(id), viewers: b.v2.size };
   }
 
   list(): BoardInfo[] {
-    const live = new Set(this.live.keys());
     const archived = new Set(this.archived());
-    const active = [...live].filter((id) => this.exists(id)).map((id) => this.info(id));
-    const stored = this.core.store
+    return this.core.store
       .boardList()
-      .filter((b) => !live.has(b.id) && !archived.has(b.id))
-      .map((b) => ({ ...b, viewers: 0 }));
-    return active.concat(stored);
+      .filter((b) => !archived.has(b.id))
+      .map((b) => ({ ...b, viewers: this.live.get(b.id)?.v2.size ?? 0 }));
   }
 
   /** Sends the current snapshot or resume delta, then subscribes to updates. */

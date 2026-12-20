@@ -345,6 +345,24 @@ function historySlots(ordered: ReadonlyMap<string, BoardElement>, touched: Reado
   return slots;
 }
 
+/** Type, bounding box (x_min..y_max on the element's x/y) and exact-match string filters. */
+export function searchElements(elements: readonly BoardElement[], query: URLSearchParams): BoardElement[] {
+  const bound = (k: string, d: number) => (query.has(k) ? Number(query.get(k)) : d);
+  const [x0, x1] = [bound("x_min", -Infinity), bound("x_max", Infinity)];
+  const [y0, y1] = [bound("y_min", -Infinity), bound("y_max", Infinity)];
+  const type = query.get("type");
+  const exact = [...query].filter(([k]) => !["type", "x_min", "x_max", "y_min", "y_max"].includes(k));
+  return elements.filter(
+    (e) =>
+      (!type || e.type === type) &&
+      num(e.x) >= x0 &&
+      num(e.x) <= x1 &&
+      num(e.y) >= y0 &&
+      num(e.y) <= y1 &&
+      exact.every(([k, v]) => e[k] === v),
+  );
+}
+
 export class Board {
   readonly elements = new Map<string, BoardElement>();
   readonly snapshots = new Map<string, Snapshot>();
@@ -354,8 +372,6 @@ export class Board {
     private readonly onChange: () => void = () => {},
     private readonly onSnapshot: () => void = () => {},
     state?: BoardState,
-    /** False outside a write: a board that projects a store refuses edits that would not be committed. */
-    private readonly canWrite: () => boolean = () => true,
   ) {
     if (state) this.load(state);
   }
@@ -373,22 +389,9 @@ export class Board {
     return [...this.elements.values()];
   }
 
-  private writable(): void {
-    if (!this.canWrite()) throw new BoardError("The board model changed outside a write", 409);
-  }
-
-  /** The current state, for `restore` (element and block objects are shared, never mutated in place). */
+  /** Keeps the original object references for change detection after an edit. */
   save(): SavedState {
     return { elements: new Map(this.elements), blocks: new Map(this.blocks), snapshots: new Map(this.snapshots) };
-  }
-
-  /** Puts back a state from `save` (a write that failed to commit). No onChange. */
-  restore(saved: SavedState): void {
-    this.setElements(saved.elements.values());
-    this.blocks.clear();
-    for (const [id, b] of saved.blocks) this.blocks.set(id, b);
-    this.snapshots.clear();
-    for (const [name, snap] of saved.snapshots) this.snapshots.set(name, snap);
   }
 
   get(id: string): BoardElement {
@@ -398,7 +401,6 @@ export class Board {
   }
 
   create(body: Record<string, unknown>, restoreMember = false): BoardElement {
-    this.writable();
     const el = this.fresh(body);
     this.assertNew([el], false, restoreMember);
     if (isLinear(el) && (el.start || el.end || !Array.isArray(el.points)))
@@ -411,7 +413,6 @@ export class Board {
 
   /** Creates many at once; `replace` swaps the whole scene, validated before anything is dropped. */
   batch(bodies: unknown, replace = false, blockData?: unknown): BoardElement[] {
-    this.writable();
     if (!Array.isArray(bodies)) throw new BoardError("Expected an array of elements");
     const created = bodies.map((b) => this.fresh(b as Record<string, unknown>));
     this.assertNew(created, replace);
@@ -437,7 +438,6 @@ export class Board {
   }
 
   update(id: string, body: Record<string, unknown>, editorRoutes?: ReadonlySet<string>): BoardElement {
-    this.writable();
     check(body, false);
     const old = this.get(id);
     const el: BoardElement = {
@@ -479,14 +479,12 @@ export class Board {
   }
 
   remove(id: string): void {
-    this.writable();
     this.get(id);
     this.elements.delete(id);
     this.onChange();
   }
 
   clear(): number {
-    this.writable();
     const count = this.elements.size;
     this.elements.clear();
     this.blocks.clear();
@@ -494,26 +492,7 @@ export class Board {
     return count;
   }
 
-  /** Type, bounding box (x_min..y_max on the element's x/y) and exact-match string filters. */
-  search(query: URLSearchParams): BoardElement[] {
-    const bound = (k: string, d: number) => (query.has(k) ? Number(query.get(k)) : d);
-    const [x0, x1] = [bound("x_min", -Infinity), bound("x_max", Infinity)];
-    const [y0, y1] = [bound("y_min", -Infinity), bound("y_max", Infinity)];
-    const type = query.get("type");
-    const exact = [...query].filter(([k]) => !["type", "x_min", "x_max", "y_min", "y_max"].includes(k));
-    return this.list().filter(
-      (e) =>
-        (!type || e.type === type) &&
-        num(e.x) >= x0 &&
-        num(e.x) <= x1 &&
-        num(e.y) >= y0 &&
-        num(e.y) <= y1 &&
-        exact.every(([k, v]) => e[k] === v),
-    );
-  }
-
   saveSnapshot(name: unknown): Snapshot {
-    this.writable();
     if (!name || typeof name !== "string") throw new BoardError("Snapshot name is required");
     const snap = {
       name,
@@ -554,7 +533,6 @@ export class Board {
     after: DiagramBlock | undefined,
     generated?: readonly BoardElement[],
   ): BoardChange {
-    this.writable();
     if (this.blocks.get(id) !== before) throw new BoardError(`Diagram block "${id}" changed. Retry the command.`, 409);
 
     const nextElements = generated
@@ -576,7 +554,6 @@ export class Board {
     this.onChange();
 
     const restore = (wanted: readonly HistorySlot[], block: DiagramBlock | undefined) => {
-      this.writable();
       // Restore only this step's changes. Preserve elements edited elsewhere since the step was recorded.
       const merged = new Map([...this.elements].filter(([key]) => !touched.has(key)));
       const insertions = new Map<string | undefined, BoardElement[]>();
@@ -634,27 +611,10 @@ export class Board {
     return nextElements;
   }
 
-  /**
-   * Takes elements and blocks committed elsewhere (complete elements from a v2 transaction) as they are: no
-   * shorthand rules, no rerouting, no onChange. `removed` ids are dropped; a null block is deleted.
-   */
-  adopt(
-    elements: readonly BoardElement[],
-    removed: readonly string[],
-    blocks: readonly { id: string; block: DiagramBlock | null }[] = [],
-  ): void {
-    for (const id of removed) this.elements.delete(id);
+  /** Replaces elements as they are, without rerouting or onChange. */
+  adopt(elements: readonly BoardElement[]): void {
     for (const el of elements) this.elements.set(el.id, el);
-    for (const { id, block } of blocks) {
-      if (block) this.blocks.set(id, block);
-      else this.blocks.delete(id);
-    }
     this.syncOrder();
-  }
-
-  /** Records a snapshot taken elsewhere (the store's) without onSnapshot. */
-  adoptSnapshot(snap: Snapshot): void {
-    this.snapshots.set(snap.name, snap);
   }
 
   private syncOrder(): void {

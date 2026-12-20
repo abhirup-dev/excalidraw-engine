@@ -73,7 +73,7 @@ test("a resent tx returns the original ack and applies nothing twice, also after
   // A resend on the same connection (the ack was lost): the stored ack, flagged, no new revision, no delta.
   await a.send(tx);
   expect(a.last()).toEqual({ ...original, duplicate: true });
-  expect(e.boards.get("dd").rev).toBe(1);
+  expect(e.boards.revision("dd")!.rev).toBe(1);
   expect(deltas()).toBe(1);
 
   // Some later change, then a restart.
