@@ -293,6 +293,15 @@ async function liveEdits({ rest, page, tab2, pushed }: Run) {
   await rest("POST", "/add", { element: box(pushed, 0, "smoke") });
   await untilScene(page, "REST add visible", (v) => v.some((e) => e.id === pushed));
   check("REST add appears live", true, pushed);
+  if (new URL(page.url()).pathname.startsWith("/b/")) {
+    const marked = () => page.evaluate((id) => Boolean(
+      (globalThis as unknown as { reviewEditor: EditorApi }).reviewEditor.getAppState()
+        .collaborators.get("agent:latest")?.selectedElementIds?.[id],
+    ), pushed);
+    await eventually("agent selection visible", marked, Boolean);
+    await eventually("agent selection cleared", marked, (value) => !value);
+    check("agent edits are highlighted briefly", true);
+  }
   await rest("POST", "/update", { target: pushed, fields: { x: 200 } });
   await untilScene(page, "REST move visible", (v) => v.find((e) => e.id === pushed)?.x === 200);
   check("REST update appears live", true);

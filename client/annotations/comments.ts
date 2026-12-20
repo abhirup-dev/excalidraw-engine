@@ -22,6 +22,7 @@ declare global {
   interface Window {
     reviewEditor?: Editor;
     excalidrawZHelper: { _api: Editor };
+    currentReview?: () => string | null;
     submitReview?: (value: string) => boolean;
     reviewConnecting?: boolean;
     agentComments?: {
@@ -39,6 +40,7 @@ declare global {
 const uid = randomId;
 function mount(file: string, api: Editor) {
   const key = "agentboards:review:v1:" + file;
+  const current = () => window.currentReview ? window.currentReview() : localStorage.getItem(key);
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:9999;overflow:hidden";
   document.body.append(host);
@@ -92,7 +94,7 @@ function mount(file: string, api: Editor) {
   }
   function load() {
     try {
-      const next = localStorage.getItem(key);
+      const next = current();
       review = readReview(next);
       raw = next;
       error = "";
@@ -118,7 +120,7 @@ function mount(file: string, api: Editor) {
       return false;
     }
     try {
-      if (error || localStorage.getItem(key) !== raw) throw Error();
+      if (error || current() !== raw) throw Error();
       const labels = Object.create(null);
       for (const t of threads)
         for (const id of [...t.ids, ...t.messages.flatMap((m) => m.links)])
@@ -128,7 +130,7 @@ function mount(file: string, api: Editor) {
         notice("Wait for comments to sync, then retry");
         return false;
       }
-      localStorage.setItem(key, next);
+      if (!window.submitReview) localStorage.setItem(key, next);
       raw = next;
       review = { threads, labels };
       return true;
@@ -604,17 +606,15 @@ function mount(file: string, api: Editor) {
     },
     { capture: true, signal: events.signal },
   );
-  window.addEventListener(
-    "storage",
-    (e) => {
-      if (e.key === key || e.key === null) {
-        load();
-        render();
-        note.textContent = error;
-      }
-    },
-    { signal: events.signal },
-  );
+  function refreshReview() {
+    load();
+    render();
+    note.textContent = error;
+  }
+  if (window.currentReview) window.addEventListener("review-changed", refreshReview, { signal: events.signal });
+  else window.addEventListener("storage", (e) => {
+    if (e.key === key || e.key === null) refreshReview();
+  }, { signal: events.signal });
   const off = api.onChange(() => {
     if (!frame)
       frame = requestAnimationFrame(() => {

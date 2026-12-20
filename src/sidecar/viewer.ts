@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { type DiscussionMessage, discussionMessageSchema } from "../core/comments-schema.ts";
+import { type DiscussionMessage, discussionMessageSchema } from "../protocol/discussion.ts";
 import { MAX_REVIEW } from "../protocol/ops.ts";
 import { acceptsGzip } from "./encoding.ts";
 

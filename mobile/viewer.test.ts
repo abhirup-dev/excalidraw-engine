@@ -497,7 +497,7 @@ test("discussion quota rejection saves the draft and ignores a stale reply to it
   try {
     const url = `${engine.base}/b/discussion-limit`;
     expect((await fetch(`${engine.base}/v2/boards/discussion-limit`, { method: "POST" })).status).toBe(201);
-    const key = `agentboards:review:v1:${url}`;
+    const key = `agentboards:drafts:${url}`;
     const review = { version: 4, value: null, epoch: "epoch" };
     const connection = Promise.withResolvers<WebSocketRoute>();
     const attempts: string[] = [];
@@ -515,11 +515,11 @@ test("discussion quota rejection saves the draft and ignores a stale reply to it
         const value = JSON.stringify({ threads: [{ id: "t", ids: [], resolved: false, created: 1,
           messages: [{ id: "m", text, created: 1, links: [] }] }], labels: {} });
         if (!window.submitReview?.(value)) throw new Error("Discussion submission failed");
-        localStorage.setItem(key, value);
+        if (localStorage.getItem(key)) throw Error("Unexpected discussion mirror");
         return value;
       }, { key, text });
     const storage = () => page.evaluate((key) => ({
-      review: localStorage.getItem(key),
+      review: window.currentReview?.(),
       pending: localStorage.getItem(`${key}:pending`),
       recovered: Object.keys(localStorage).filter((k) => k.startsWith(`${key}:conflict:`)).map((k) => localStorage.getItem(k)),
     }), key);
@@ -547,6 +547,7 @@ test("discussion quota rejection saves the draft and ignores a stale reply to it
     await eventually("new draft acknowledged", storage, (state) => state.pending === null);
     expect(await storage()).toEqual({ review: value, pending: null, recovered: [first] });
     expect(attempts).toEqual([first, next, next]);
+    expect(await page.evaluate(() => Object.values(localStorage).includes(window.currentReview?.()))).toBe(false);
   } finally {
     await page.close();
     await engine.stop();
@@ -695,3 +696,35 @@ test("sync details export only this board's recovered edits after a reload", asy
     await rm(scratch,{recursive:true,force:true});
   }
 },30000);
+
+test("the local board list opens an editor whose section follows the viewport", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "viewer-sections-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  const page = await browser.newPage();
+  try {
+    await fetch(engine.base + "/v2/boards/sections", { method: "POST" });
+    await page.goto(engine.base);
+    await page.locator('a[href="/b/sections"]').click({ timeout: 5000 });
+    await page.locator("#status[data-live=true]").waitFor({ timeout: 8000 });
+    await page.evaluate(() => {
+      const api = (window as any).reviewEditor;
+      api.updateScene({ elements: ["First", "Second"].map((name, i) => ({
+        id: name, type: "frame", name, x: i * 4000, y: 0, width: 800, height: 600,
+        version: 1, versionNonce: i + 1, angle: 0, groupIds: [], frameId: null, isDeleted: false,
+        locked: false, opacity: 100, boundElements: null, seed: 1, updated: Date.now(),
+      })) });
+    });
+    const menu = page.getByLabel("Table of contents");
+    await menu.waitFor({ timeout: 4000 });
+    for (const id of ["Second", "First"]) {
+      await page.evaluate((target) => (window as any).reviewEditor.setViewport({
+        target, fit: "scale-down", animation: false,
+      }), id);
+      await eventually("section after viewport change", () => menu.inputValue(), (value) => value === id);
+    }
+  } finally {
+    await page.close();
+    await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 30000);

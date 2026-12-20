@@ -70,6 +70,7 @@ export function connectBoard(
   let cursor: { x: number; y: number } | null = null;
   let last = "",
     timer: number | undefined;
+  let highlight: number | undefined;
   const peers = new Map<string, unknown>();
   function renderPeers() {
     api.updateScene({ collaborators: new Map(peers) } as Parameters<typeof api.updateScene>[0]);
@@ -97,6 +98,24 @@ export function connectBoard(
     version: viewerVersion,
     onRecovery(record) {
       if (!stopped) notice((record.reason === "too_large" ? "An edit was too large to sync." : "Board history changed.") + " Download saved edits from Sync details.");
+    },
+    // CLI requests have no persistent presence socket. Show just the latest
+    // committed agent edit, bounded like a live selection, then clear it.
+    onDelta({ tx, elements }) {
+      if (stopped || tx?.actor.kind !== "agent" || !elements.length) return;
+      const ids = elements.filter(e => !e.isDeleted).slice(0, MAX_PRESENCE_IDS);
+      window.clearTimeout(highlight);
+      const key = "agent:latest";
+      if (ids.length) {
+        peers.set(key, {
+          username: tx.actor.name ?? tx.client,
+          selectedElementIds: Object.fromEntries(ids.map(e => [e.id, true])),
+        });
+        highlight = window.setTimeout(() => {
+          if (peers.delete(key)) renderPeers();
+        }, 1500);
+      } else peers.delete(key);
+      renderPeers();
     },
     onAck(ack) {
       if (stopped || ack.duplicate) return;
@@ -155,6 +174,7 @@ export function connectBoard(
       stopped = true;
       off();
       window.clearTimeout(timer);
+      window.clearTimeout(highlight);
       session.stop();
       reviews?.close();
       window.clearTimeout(retry);

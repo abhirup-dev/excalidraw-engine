@@ -7,7 +7,7 @@ import { Session, type SessionOptions, type BoardState, type Recovery } from "./
 import type { ExcalidrawBinding } from "./excalidraw-binding.ts";
 
 export function browserSession(
-  opts: Pick<SessionOptions, "url" | "board" | "caps" | "onMessage" | "onStatus" | "onRecovery" | "onAck"> & {
+  opts: Pick<SessionOptions, "url" | "board" | "caps" | "onMessage" | "onStatus" | "onRecovery" | "onAck" | "onDelta"> & {
     kind: string;
     version: string;
     binding: ExcalidrawBinding;
@@ -67,6 +67,10 @@ export function browserSession(
       ...(onStatus && { onStatus }),
       onRecovery,
       ...binding.handlers,
+      onDelta(delta) {
+        binding.handlers.onDelta?.(delta);
+        opts.onDelta?.(delta);
+      },
       onAck(ack) {
         binding.handlers.onAck?.(ack);
         opts.onAck?.(ack);

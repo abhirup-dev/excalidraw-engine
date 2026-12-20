@@ -1,6 +1,6 @@
 import { applyComments, commentDiff, readReview, type Review, type Thread } from "../protocol/comments.ts";
 import { type Author, MAX_REVIEW } from "../protocol/ops.ts";
-import { type DiscussionChange, discussionChangeSchema } from "./comments-schema.ts";
+import { type DiscussionChange, discussionChangeSchema } from "../protocol/discussion.ts";
 import type { SqliteStore } from "./store.ts";
 import type { Ack } from "./tx.ts";
 

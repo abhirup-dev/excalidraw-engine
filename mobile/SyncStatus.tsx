@@ -34,7 +34,7 @@ export function SyncStatus({ status: s, recoveries }: Props) {
     return () => {
       active = false;
     };
-  }, [open, recoveries]);
+  }, [open, recoveries, s?.epoch]);
   const state = s?.state ?? "connecting";
   const label = state === "pending" ? "Saving" : state[0].toUpperCase() + state.slice(1);
   const text = (s?.storageError ? "Storage error" : label) + (s?.pending ? " · " + s.pending + " pending" : "");

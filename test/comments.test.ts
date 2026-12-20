@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Comments } from "../src/core/comments.ts";
-import { discussionMessageSchema } from "../src/core/comments-schema.ts";
+import { discussionMessageSchema } from "../src/protocol/discussion.ts";
 import { SqliteStore } from "../src/core/store.ts";
 import { openDatabase } from "../src/core/schema.ts";
 import { Registry } from "../src/sidecar/boards.ts";

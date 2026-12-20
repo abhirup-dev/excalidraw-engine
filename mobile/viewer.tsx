@@ -1,3 +1,5 @@
+import { discussionMessageSchema, discussionReplySchema } from "../src/protocol/discussion";
+import { MAX_REVIEW } from "../src/protocol/ops";
 import {commentDiff} from "../src/protocol/comments";
 import {readReview} from "../client/annotations/model";
 import {randomId} from "../client/id";
@@ -49,6 +51,7 @@ function leave() {
   globals.agentComments?.stop();
   delete globals.reviewEditor;
   delete globals.submitReview;
+  delete window.currentReview;
   current = "";
 }
 function home() {
@@ -82,7 +85,8 @@ function launch(raw: string) {
   let socket: WebSocket | undefined;
   const { socket: socketUrl, reviewScope } = boardConnection(link);
   const loading = loadSnapshot(board, socketUrl);
-  const reviewKey = "agentboards:review:v1:" + reviewScope;
+  const reviewKey = "agentboards:drafts:" + reviewScope;
+  let currentReview: string | null = null;
   const pendingKey = reviewKey + ":pending";
   let version = -1, epoch="";
   function notice(message: string) {
@@ -117,29 +121,43 @@ function launch(raw: string) {
     if (current !== url || api) return;
     api = editor;
     globals.reviewEditor = api;
-    globals.submitReview = (value: string) => {
-      if (value.length > 500000) {
+    window.currentReview = () => currentReview;
+    window.submitReview = (value: string) => {
+      if (new TextEncoder().encode(value).length > MAX_REVIEW) {
         notice("Discussion is too large to sync.");
         return false;
       }
       if (socket?.readyState !== 1 || version < 0 || localStorage.getItem(pendingKey)) return false;
       const next=readReview(value);
       const msg = JSON.stringify({
-        epoch, version, requestId:randomId(),ops:commentDiff(readReview(localStorage.getItem(reviewKey)),next),labels:next.labels
+        epoch, version, requestId:randomId(),ops:commentDiff(readReview(currentReview),next),labels:next.labels
       });
       localStorage.setItem(pendingKey, msg);
       socket.send(msg);
+      currentReview = value;
       return true;
     };
     function onDiscussionSocket(ws: WebSocket) {
       socket = ws;
       version = -1;
     }
-    function onControl({ review, accepted, rejected, error }: any) {
-      if (!review) return;
-      const saved = localStorage.getItem(pendingKey);
+    function onControl(raw: unknown) {
+      const frame = discussionReplySchema.safeParse(raw);
+      if (!frame.success) {notice("Invalid discussion response.");return;}
+      const {review,accepted,rejected,error} = frame.data;
+      let saved = localStorage.getItem(pendingKey);
+      let pending;
+      if (saved) {
+        try {pending = discussionMessageSchema.parse(JSON.parse(saved));}
+        catch {
+          localStorage.setItem(reviewKey + ":conflict:" + Date.now(), saved);
+          localStorage.removeItem(pendingKey);
+          saved = null;
+          notice("An unreadable draft was saved for recovery.");
+        }
+      }
       if (typeof rejected === "string") {
-        if (!saved || JSON.parse(saved).requestId !== rejected) return;
+        if (!saved || pending?.requestId !== rejected) return;
         localStorage.setItem(`${reviewKey}:conflict:${Date.now()}:${rejected}`, saved);
         localStorage.removeItem(pendingKey);
         notice(`${error} Your draft was saved locally.`);
@@ -148,9 +166,8 @@ function launch(raw: string) {
       version = review.version;
       epoch = review.epoch;
       reviewStatus(false);
-      if (saved && typeof rejected !== "string") {
-        const pending = JSON.parse(saved);
-        if (!(accepted && pending.requestId===accepted) && review.value !== pending.value) {
+      if (saved && pending && typeof rejected !== "string") {
+        if (pending.requestId !== accepted) {
           if (epoch && epoch === pending.epoch && version === pending.version) {
             socket!.send(saved);
             return;
@@ -161,10 +178,9 @@ function launch(raw: string) {
         localStorage.removeItem(pendingKey);
       }
       // Acknowledging our own write must not replace the focused composer.
-      if ((review.value || null) === localStorage.getItem(reviewKey)) return;
-      if (review.value) localStorage.setItem(reviewKey, review.value);
-      else localStorage.removeItem(reviewKey);
-      window.dispatchEvent(new StorageEvent("storage", { key: reviewKey }));
+      if (review.value === currentReview) return;
+      currentReview = review.value;
+      window.dispatchEvent(new Event("review-changed"));
     }
     globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, onDiscussionSocket, onControl, reviewStatus, loading, report);
   }
