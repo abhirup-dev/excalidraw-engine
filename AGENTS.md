@@ -2,7 +2,7 @@
 
 ## Greenfield V2 engine
 
-Build only for V2. Breaking old clients is intentional. The engine and shared web layer come first. Herdr, ExcalidrawZ and Android can adapt independently. Never gate engine changes on their rollout.
+Build only for V2. V1 is retired. The [V2 client contract](docs/PROTOCOL-v2.md#contract-freeze) is frozen at v0.2.0 (42065e9). Preserve released V2 behavior. Run `bun test test/v2-contract.test.ts` and review any differences before changing a public interface. The engine and shared web layer come first. Herdr, ExcalidrawZ and Android can adapt independently. Never gate engine changes on their rollout.
 
 - One engine owns the board CLI, HTTP API and WebSocket protocol. Use `/v2/boards` and `/v2`. Keep ordinary browser links at `http://<host>:3077/b/<id>`. Use the shared session, binding and outbox for clients.
 - Delete superseded code and tests that exercise only retired behavior. Do not add compatibility wrappers, parallel protocols, migration hints, redirects, automatic conversion on open or fallback switches. Fix failures in current V2 behavior and retain regression tests for them.

@@ -1,6 +1,6 @@
 # Project Instructions for AI Agents
 
-Read [AGENTS.md](AGENTS.md) first and apply its greenfield V2 rules to all delegated work. Old clients may break. Remove obsolete behavior and tests. Never add migration glue or make an engine change wait for a client release. See Beads for current status.
+Read [AGENTS.md](AGENTS.md) first and apply its greenfield V2 rules to all delegated work. V1 clients may break. Preserve the frozen V2 contract from v0.2.0 and run `bun test test/v2-contract.test.ts` when touching it. Remove obsolete behavior and tests. Never add migration glue or make an engine change wait for a client release. See Beads for current status.
 
 This file provides instructions and context for AI coding agents working on this project.
 

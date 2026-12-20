@@ -4,6 +4,24 @@ The engine's acknowledged, resumable sync protocol. Design and rationale: `docs/
 Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` (ops), both exported from
 `src/protocol/index.ts` for the engine and for clients. Tests: `test/protocol-v2.test.ts`.
 
+## Contract freeze
+
+Clients target release `v0.2.0` (commit `42065e9`), WebSocket protocol **2** and
+[HTTP v2](HTTP-v2.md) agent API **1**. These numbers are independent of the SQLite schema.
+Preserve board addresses, message and operation shapes, HTTP status codes, error and retry semantics,
+revision and epoch guards, replay receipts, resume behavior and the engine-owned `board` command syntax.
+Storage layout, rendering internals and help wording can change independently.
+
+The [release fixture](../test/fixtures/v2-0.2.0.json) records Zod input shapes, limits, capabilities,
+media types and CLI signatures. Run `bun test test/v2-contract.test.ts` for the focused check.
+Use `bun test/support/v2-contract.ts` to inspect the current definitions. The fixture is a baseline,
+not a schema to edit by hand. JSON Schema cannot capture all refinements or behavior. Run
+`bun run check` and `bun run test:conformance` for the executable protocol and browser tests.
+
+Review even additive differences against the released readers and writers. Keep the release fixture
+intact and cover any approved extension with compatibility tests. A breaking change requires an
+explicit decision and a new version of the affected interface. Do not restore V1 fallbacks.
+
 ## Transport
 
 - JSON text frames over a WebSocket at `ws://<host>:<port>/v2` (same port and Host/Origin checks as the rest of the

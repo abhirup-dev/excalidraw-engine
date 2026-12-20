@@ -314,7 +314,7 @@ export const resultsSchema = z
     }),
   )
   .readonly();
-const serverMessageSchema = z.discriminatedUnion("type", [
+export const serverMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("welcome"),
     protocol: z.int(),
