@@ -81,7 +81,9 @@ function ribbon(path: SvgElement): Skeleton {
     ...pointsSize(relative),
     points: relative,
     backgroundColor: fill(path),
-    strokeColor: "none",
+    // The interactive canvas skips the fill for SVG's "none" stroke.
+    strokeColor: fill(path),
+    strokeWidth: 1,
     fillStyle: "solid",
     roughness: 0,
     opacity: 45,

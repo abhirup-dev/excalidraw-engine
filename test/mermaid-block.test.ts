@@ -64,7 +64,8 @@ describe("Mermaid blocks", () => {
     expect(ribbons).toHaveLength(3);
     for (const ribbon of ribbons) {
       expect(ribbon.points[0]).toEqual(ribbon.points.at(-1));
-      expect(ribbon.paints?.map((paint) => paint.kind)).toEqual(["fill"]);
+      expect(ribbon.strokeColor).toBe(ribbon.backgroundColor);
+      expect(ribbon.paints?.map((paint) => paint.kind)).toEqual(["fill", "stroke"]);
     }
     expect(live.some((e) => e.type === "text" && e.text === "Cache 60")).toBe(true);
   });
