@@ -17,6 +17,11 @@ trap 'stop_engine; rm -rf "$home"' EXIT
 # the packaged file passes the Mac bridge regression instead of a fresh build.
 (cd "$dir" && sha256sum -c SHA256SUMS)
 [[ -n $(awk '$2=="agent-boards-bridge.js"' "$dir/SHA256SUMS") ]]
+# A checkout build would embed the development version instead of the release.
+mkdir "$home/source"
+tar -xzf "$dir/agent-boards-$tag.tar.gz" -C "$home/source"
+(cd "$home/source" && bun build src/excalidrawz/entry.ts --target browser --format iife --outfile "$home/rebuilt.js")
+cmp "$home/rebuilt.js" "$dir/agent-boards-bridge.js"
 corrupt=$(mktemp -d "$home/corrupt.XXXXXXXX")
 cp "$dir"/* "$corrupt/"
 echo >> "$corrupt/agent-boards-bridge.js"
