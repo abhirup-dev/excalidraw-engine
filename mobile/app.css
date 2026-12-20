@@ -207,3 +207,37 @@ form.launch input[aria-invalid="true"] {
 #app:has(form.launch) {
   overflow: auto;
 }
+
+#app > header button.sync-trigger {
+  display: block;
+  min-height: 22px;
+  max-width: 100%;
+  padding: 0;
+  background: transparent;
+  border-radius: 4px;
+  text-align: left;
+}
+.sync-panel {
+  width: min(380px, 92vw);
+  max-height: 85dvh;
+  padding: 20px;
+  color: var(--ab-ink);
+  background: var(--ab-bg);
+  border: 1px solid var(--ab-line);
+  border-radius: 20px;
+  box-shadow: var(--ab-shadow);
+  overflow-wrap: anywhere;
+}
+.sync-panel::backdrop { background: rgb(20 18 30 / 42%); }
+.sync-panel form, .sync-panel dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 10px;
+}
+.sync-panel h2 { font: var(--ab-title); margin: 0; }
+.sync-panel h3 { font: var(--ab-strong); }
+.sync-panel dl { padding-block: 14px; border-block: 1px solid var(--ab-line); }
+.sync-panel dt { color: var(--ab-muted); }
+.sync-panel dd { margin: 0; max-width: 42vw; text-align: right; }
+.sync-panel button { background: var(--ab-tonal); color: var(--ab-on-tonal); }

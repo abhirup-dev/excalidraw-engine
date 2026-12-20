@@ -4,6 +4,8 @@ import {randomId} from "../client/id";
 import "./boot";
 import { Contents } from "./Contents";
 import React from "react";
+import { SyncStatus } from "./SyncStatus";
+import type { SessionStatus } from "../client/session";
 import { Header, Launch } from "./Shell";
 import { connectBoard, loadSnapshot } from "./web-board";
 import { frameShot, interpolateCamera } from "../src/canvas/camera";
@@ -111,7 +113,7 @@ function launch(raw: string) {
     resetContents?.();
     fit();
   }
-  function connect(editor: ExcalidrawImperativeAPI) {
+  function connect(editor: ExcalidrawImperativeAPI, report: (s:SessionStatus)=>void) {
     if (current !== url || api) return;
     api = editor;
     globals.reviewEditor = api;
@@ -164,18 +166,20 @@ function launch(raw: string) {
       else localStorage.removeItem(reviewKey);
       window.dispatchEvent(new StorageEvent("storage", { key: reviewKey }));
     }
-    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, onDiscussionSocket, onControl, reviewStatus, loading);
+    globals.agentBoardSync = connectBoard(api, board, socketUrl, fit, notice, onDiscussionSocket, onControl, reviewStatus, loading, report);
   }
   function comment(id?: string) {
     if (!api || globals.agentBoardSync?.status.phase === "blocked") return;
     window.toggleAgentComments(reviewScope, id);
   }
+  const recoveries = () => globals.agentBoardSync?.recoveries() ?? Promise.resolve([]);
   function Board() {
+    const [status,report]=React.useState<SessionStatus>();
     const theme = useBoardTheme();
     const [ready, setReady] = React.useState(false);
     return (
       <React.Fragment>
-        <Header onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
+        <Header sync={<SyncStatus status={status} recoveries={recoveries} />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
           {ready ? (
             <Contents board={board} api={api} register={registerContents} fit={fit} />
           ) : (
@@ -187,7 +191,7 @@ function launch(raw: string) {
           <Excalidraw
             onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
-              connect(editor);
+              connect(editor,report);
               setReady(true);
             }}
             theme={theme}

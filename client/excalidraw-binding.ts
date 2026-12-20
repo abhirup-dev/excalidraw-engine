@@ -73,8 +73,10 @@ export interface BindingOptions {
   /** Repairs bindings and fills defaults before elements reach the editor (restoreElements with repairBindings). */
   readonly restore?: (elements: EditorElement[]) => readonly EditorElement[];
   readonly files?: FileTransport;
-  /** Element types the editor shows; others stay on the board untouched. Default: every type but `selection`. */
+  /** Element types the editor can edit. Default: every known type but `selection`. */
   readonly types?: readonly string[];
+  /** Pass unsupported elements to the adapter without capturing its changes to them. */
+  readonly displayUnknown?: boolean;
   /**
    * Editor changes within this window become one transaction, with each element's changes merged into one op (a
    * slider or a drag's rerouted arrows send ~10 transactions a second, not one per frame). Default 100 ms; 0 sends
@@ -170,11 +172,14 @@ export function orderedForRestore(elements: readonly EditorElement[]): EditorEle
 }
 
 /** Live elements no longer point at deleted ones (restore treats tombstones as existing ids). */
-export function withoutDeletedBindings(elements: readonly EditorElement[]): EditorElement[] {
+export function withoutDeletedBindings(
+  elements: readonly EditorElement[],
+  shouldRepair?: (element: EditorElement) => boolean,
+): EditorElement[] {
   const deleted = new Set(elements.filter((e) => e.isDeleted).map((e) => e.id));
   if (!deleted.size) return [...elements];
   return elements.map((el) => {
-    if (el.isDeleted) return el;
+    if (el.isDeleted || shouldRepair?.(el) === false) return el;
     const next: Record<string, unknown> = { ...el };
     let changed = false;
     if (deleted.has(el.containerId as string)) {
@@ -257,15 +262,15 @@ export class ExcalidrawBinding {
   private shadow = new Map<string, CanonicalElement>();
   /** The editor's elements as of the last capture or apply. */
   private baseline = new Map<string, EditorElement>();
-  /** Held gesture ids. True means the local create was rejected, so discard its remaining drag. */
+  /** Held gesture ids. True means the remaining gesture must be discarded. */
   private readonly held = new Map<string, boolean>();
-  private readonly fileInfo = new Map<string, FileInfo>();
+  private fileInfo = new Map<string, FileInfo>();
   private readonly downloaded = new Map<string, string>();
   private readonly fetching = new Set<string>();
   private applying = false;
   private unsubscribe: (() => void) | null = null;
   private chain: Promise<void> = Promise.resolve();
-  private queued = 0;
+  private readonly queued = new Set<Op[]>();
   /** Element ids of each transaction sent and not yet acknowledged, by tx id: what a nack reverts. */
   private readonly unacked = new Map<string, string[]>();
   /** The pending coalesced capture, if any. */
@@ -277,7 +282,11 @@ export class ExcalidrawBinding {
   }
 
   /** Session callbacks: spread into the session's options. */
-  readonly handlers: Pick<SessionOptions, "onSnapshot" | "onDelta" | "onAck" | "onNack" | "onOversize"> = {
+  readonly handlers: Pick<
+    SessionOptions,
+    "onBeforeEpochChange" | "onSnapshot" | "onDelta" | "onAck" | "onNack" | "onOversize"
+  > = {
+    onBeforeEpochChange: () => this.beforeEpochChange(),
     onSnapshot: (state: BoardState) => this.snapshot(state),
     onDelta: (delta: Delta) => this.remote(delta.elements, delta.files),
     onAck: (ack: Ack) => {
@@ -351,7 +360,7 @@ export class ExcalidrawBinding {
   }
 
   /** Turns editor changes since the baseline into one transaction (elements mid-gesture wait). */
-  private capture(): void {
+  private capture(epochChanging = false): void {
     if (this.timer !== null) {
       (this.opts.timers ?? realTimers).clear(this.timer);
       this.timer = null;
@@ -361,7 +370,7 @@ export class ExcalidrawBinding {
     const active = activeIds(this.editor.getAppState());
     const ops: Op[] = [];
     for (const id of new Set([...this.baseline.keys(), ...current.keys()])) {
-      if (active.has(id) || this.held.get(id) === true) continue;
+      if ((!epochChanging && active.has(id)) || this.held.get(id) === true) continue;
       const before = this.baseline.get(id);
       const after = current.get(id);
       if (before === after) continue;
@@ -370,7 +379,15 @@ export class ExcalidrawBinding {
       if ((after && !this.types.has(after.type)) || (before && !this.types.has(before.type))) continue;
       ops.push(...this.diff(id, before, after));
     }
-    if (ops.length) this.send(ops);
+    if (epochChanging) {
+      // Reconcile these ids when the old gesture ends, without treating its
+      // remaining events as edits to the replacement scene.
+      for (const id of active) this.held.set(id, true);
+    }
+    if (ops.length) {
+      if (epochChanging) this.transact(ops);
+      else this.send(ops);
+    }
   }
 
   private diff(id: string, before: EditorElement | undefined, after: EditorElement | undefined): Op[] {
@@ -411,24 +428,24 @@ export class ExcalidrawBinding {
   /** Sends in capture order; a transaction that uses an image not yet on the engine waits for its upload. */
   private send(ops: Op[]): void {
     const uploads = this.uploadsFor(ops);
-    if (!uploads.length && this.queued === 0) {
+    if (!uploads.length && !this.queued.size) {
       this.transact(ops);
       return;
     }
-    this.queued++;
+    this.queued.add(ops);
     this.chain = this.chain
       .then(() => Promise.all(uploads))
       .then(
-        () => this.transact(ops),
+        () => {
+          if (this.queued.delete(ops)) this.transact(ops);
+        },
         (e) => {
+          if (!this.queued.delete(ops)) return;
           // Not sent: the editor must not keep showing what the engine will never have.
           this.opts.onError?.(e);
           this.revert(idsOf(ops));
         },
-      )
-      .finally(() => {
-        this.queued--;
-      });
+      );
   }
 
   private transact(ops: Op[]): void {
@@ -455,16 +472,17 @@ export class ExcalidrawBinding {
   private uploadsFor(ops: readonly Op[]): Promise<void>[] {
     const files = this.opts.files;
     if (!files) return [];
+    const fileInfo = this.fileInfo;
     const out: Promise<void>[] = [];
     for (const op of ops) {
       const fileId =
         op.op === "create" ? op.element.fileId : op.op === "set" ? (op.fields.fileId as unknown) : undefined;
-      if (typeof fileId !== "string" || this.fileInfo.has(fileId)) continue;
+      if (typeof fileId !== "string" || fileInfo.has(fileId)) continue;
       const file = this.editor.getFiles()[fileId];
       if (!file) continue;
       out.push(
         files.upload(file).then(() => {
-          this.fileInfo.set(fileId, { hash: "", mime: file.mimeType, size: 0 });
+          fileInfo.set(fileId, { hash: "", mime: file.mimeType, size: 0 });
         }),
       );
     }
@@ -475,6 +493,18 @@ export class ExcalidrawBinding {
     this.shadow = new Map(state.elements.map((e) => [e.id, e]));
     this.noteFiles(state.files);
     this.apply([...this.shadow.keys()], true);
+  }
+
+  private beforeEpochChange(): void {
+    // The session is barred from sending until the snapshot is applied. Put
+    // even captures awaiting uploads into the old outbox, for recovery only.
+    const queued = [...this.queued];
+    this.queued.clear();
+    this.chain = Promise.resolve();
+    for (const ops of queued) this.transact(ops);
+    this.capture(true);
+    this.unacked.clear();
+    this.fileInfo = new Map();
   }
 
   private remote(elements: readonly CanonicalElement[], files: Readonly<Record<string, FileInfo>>): void {
@@ -498,6 +528,12 @@ export class ExcalidrawBinding {
     const active = activeIds(this.editor.getAppState());
     const pending = overlays(this.session?.pending ?? []);
     const current = this.read();
+    if (this.opts.displayUnknown) {
+      for (const id of active) {
+        const element = this.shadow.get(id) ?? current.get(id);
+        if (element && !this.types.has(element.type)) active.delete(id);
+      }
+    }
     const touched = new Set([...ids, ...pending.keys(), ...this.held.keys()]);
     if (full) for (const id of current.keys()) touched.add(id);
     // Keep the editor's own objects for unchanged elements. The baseline is an
@@ -520,9 +556,9 @@ export class ExcalidrawBinding {
       }
       this.held.delete(id);
       const cur = current.get(id);
-      if (cur && !this.types.has(cur.type)) continue;
       const server = this.shadow.get(id);
-      if (server && !this.types.has(server.type)) continue;
+      if (!this.opts.displayUnknown && ((cur && !this.types.has(cur.type)) || (server && !this.types.has(server.type))))
+        continue;
       const overlay = pending.get(id);
       const orphan = undoLocal && !server && !overlay?.created;
       const value = this.merge(server, orphan ? undefined : overlay, cur, full || orphan);
@@ -584,13 +620,18 @@ export class ExcalidrawBinding {
         this.applying = false;
       }
       // What was just applied is not a local edit; elements mid-gesture keep their old baseline.
+      // Replacement content can have the same clock as its local predecessor.
+      for (const el of isolated) this.baseline.delete(el.id);
       for (const [id, el] of this.read()) if (!active.has(id)) this.baseline.set(id, el);
     }
     this.fetchFiles();
   }
 
   private restoreScene(elements: EditorElement[]) {
-    const cleaned = withoutDeletedBindings(elements);
+    const cleaned = withoutDeletedBindings(
+      elements,
+      this.opts.displayUnknown ? (element) => this.types.has(element.type) : undefined,
+    );
     return this.opts.restore?.(cleaned) ?? cleaned;
   }
 

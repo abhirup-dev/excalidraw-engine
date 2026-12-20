@@ -38,6 +38,8 @@ export interface SessionStatus {
   readonly board: string;
   readonly epoch: string | null;
   readonly rev: number | null;
+  /** Most recent acknowledgement in this epoch. */
+  readonly lastAck: { readonly id: string; readonly rev: number } | null;
   /** Transactions sent or queued and not yet acknowledged. */
   readonly pending: number;
   readonly role: Role | null;
@@ -109,6 +111,8 @@ export interface SessionOptions {
   readonly now?: () => number;
   /** Something worth a log line that changes nothing (default console.warn): e.g. a message type this app does not know. */
   onWarning?(message: string): void;
+  /** Flushes edits against the old epoch before a replacement snapshot settles the outbox. */
+  onBeforeEpochChange?(): void;
   /** A whole new state replaces the client's copy (first sync, or resume was not possible). */
   onSnapshot?(state: BoardState, info: { readonly epochChanged: boolean }): void;
   /** Changes by others: live deltas and resume deltas (tx null). Apply outside local undo. */
@@ -177,6 +181,7 @@ export class Session {
   private readonly unknownTypes = new Set<string>();
   private epoch: string | null;
   private rev: number | null;
+  private lastAck: SessionStatus["lastAck"] = null;
   private role: Role | null = null;
   private server: SessionStatus["server"] = null;
   private state: SessionState = "offline";
@@ -209,6 +214,7 @@ export class Session {
       board: this.opts.board,
       epoch: this.epoch,
       rev: this.rev,
+      lastAck: this.lastAck,
       pending: this.outbox.list().length,
       role: this.role,
       server: this.server,
@@ -221,6 +227,7 @@ export class Session {
   start(initial?: BoardState): void {
     if (!this.stopped) return;
     if (initial) {
+      if (initial.epoch !== this.epoch) this.lastAck = null;
       this.epoch = initial.epoch;
       this.rev = initial.rev;
       this.settle();
@@ -593,6 +600,12 @@ export class Session {
     };
     this.parts = [];
     const epochChanged = this.epoch !== null && this.epoch !== state.epoch;
+    if (epochChanged) {
+      this.syncing = true;
+      this.inFlight.clear();
+      this.opts.onBeforeEpochChange?.();
+      this.lastAck = null;
+    }
     this.epoch = state.epoch;
     this.rev = state.rev;
     // Edits made against another epoch leave the outbox before the surface sees the new state.
@@ -608,6 +621,7 @@ export class Session {
       this.rev = msg.rev;
       this.opts.onDelta?.(msg);
       if (this.syncing) this.synced();
+      else this.emit();
       return;
     }
     if (this.syncing || this.rev === null) return;
@@ -615,11 +629,13 @@ export class Session {
     if (msg.from > this.rev) return this.resync(`missed revisions ${this.rev + 1}-${msg.from}`);
     this.rev = msg.rev;
     this.opts.onDelta?.(msg);
+    this.emit();
   }
 
   private ack(msg: Ack): void {
     this.inFlight.delete(msg.id);
     this.outbox.remove(msg.id);
+    this.lastAck = { id: msg.id, rev: msg.rev };
     this.opts.onAck?.(msg);
     if (!msg.duplicate && !this.syncing && this.rev !== null) {
       if (msg.rev - 1 === this.rev) this.rev = msg.rev;

@@ -646,3 +646,49 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     await rm(scratch,{recursive:true,force:true});
   }
 }, 25000);
+
+test("sync details export only this board's recovered edits after a reload", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "mobile-sync-"));
+  const engine = await spawnEngine(scratch,{env:{AGENT_BOARDS_VIEWER_DIR:buildDir!}});
+  const page = await browser.newPage({ viewport:{width:390,height:844},colorScheme:"dark" });
+  try {
+    await fetch(engine.base+"/v2/boards/sync",{method:"POST"});
+    await page.goto(engine.base+"/b/sync");
+    const live = page.locator("#status[data-live=true]");
+    await live.waitFor({timeout:10000});
+    await page.evaluate(async () => {
+      const key = location.origin.replace(/^http/,"ws") + "/v2#sync";
+      await new Promise<void>((resolve,reject)=>{
+        const request=indexedDB.open("agent-boards-outbox");
+        request.onerror=()=>reject(request.error);
+        request.onsuccess=()=>{
+          const db=request.result;
+          const t=db.transaction("recovery","readwrite");
+          for(const suffix of ["#2","-other"]) t.objectStore("recovery").add({
+            key:key+suffix,epoch:"before",newEpoch:"after",savedAt:new Date().toISOString(),txs:[{id:"offline"+suffix,ops:[]}]
+          });
+          t.oncomplete=()=>{db.close();resolve();};
+          t.onabort=()=>reject(t.error);
+        };
+      });
+    });
+    await page.reload();
+    await live.waitFor({timeout:10000});
+    await page.getByRole("button",{name:/Sync details/}).click();
+    const panel=page.getByRole("dialog",{name:"Board sync"});
+    await panel.getByText("Pending changes").waitFor();
+    const button=panel.getByRole("button",{name:"Download JSON"});
+    await button.waitFor({timeout:5000});
+    expect(await button.count()).toBe(1);
+    const [download]=await Promise.all([page.waitForEvent("download"),button.click()]);
+    const record=await Bun.file(await download.path()).json();
+    expect(record.txs[0].id).toBe("offline#2");
+    await panel.getByRole("button",{name:"Close"}).click();
+    expect(await panel.isVisible()).toBe(false);
+  } finally {
+    await page.close();
+    engine.proc.kill();
+    await engine.proc.exited;
+    await rm(scratch,{recursive:true,force:true});
+  }
+},30000);

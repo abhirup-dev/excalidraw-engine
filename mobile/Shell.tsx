@@ -2,11 +2,13 @@ import React from "react";
 
 export function Header({
   children,
+  sync,
   onFit,
   onComments,
   onBack,
 }: {
   children: React.ReactNode;
+  sync: React.ReactNode;
   onBack: () => void;
   onFit: () => void;
   onComments: () => void;
@@ -27,9 +29,7 @@ export function Header({
       </button>
       <div className="title">
         {children}
-        <small id="status" role="status" data-live="false">
-          Connecting…
-        </small>
+        {sync}
       </div>
       <button type="button" className="tonal" title="Fit drawing" aria-label="Fit drawing" onClick={onFit}>
         <svg viewBox="0 0 24 24">

@@ -1,13 +1,13 @@
 // One durable session per open editor. Hosts provide the UI and the editor adapter.
 import { randomId } from "./id.ts";
-import { outboxKey, type Outbox } from "./outbox.ts";
+import { MAX_SLOTS, outboxKey, type Outbox } from "./outbox.ts";
 import { IndexedDbStorage } from "./outbox-idb.ts";
 import { watchAbandoned } from "./recover-outbox.ts";
-import { Session, type SessionOptions, type BoardState } from "./session.ts";
+import { Session, type SessionOptions, type BoardState, type Recovery } from "./session.ts";
 import type { ExcalidrawBinding } from "./excalidraw-binding.ts";
 
 export function browserSession(
-  opts: Pick<SessionOptions, "url" | "board" | "caps" | "onMessage" | "onStatus"> & {
+  opts: Pick<SessionOptions, "url" | "board" | "caps" | "onMessage" | "onStatus" | "onRecovery" | "onAck"> & {
     kind: string;
     version: string;
     binding: ExcalidrawBinding;
@@ -19,6 +19,7 @@ export function browserSession(
   },
 ) {
   const { url, board, binding, notice, kind, version, caps, onMessage, onStatus } = opts;
+  const key = outboxKey(url, board);
   const storage = new IndexedDbStorage();
   let session: Session | undefined, box: Outbox | undefined;
   let stopRecovery: (() => void) | undefined;
@@ -36,16 +37,23 @@ export function browserSession(
     const id = localStorage.getItem("agentboards:install") ?? randomId();
     localStorage.setItem("agentboards:install", id);
     const client = { id, kind, version };
-    box = await storage.claim(outboxKey(url, board));
+    box = await storage.claim(key);
     const initial = await opts.loading;
     if (stopped) {
       await box.close();
       storage.close();
       return;
     }
-    const onRecovery = (record: { location: string; reason?: string }) =>
-      notice((record.reason === "too_large" ? "An offline edit was too large to sync." : "Earlier edits may conflict with newer work.") +
-        " Recovery copy saved at " + record.location);
+    const onRecovery = (record: Recovery) => {
+      if (opts.onRecovery) opts.onRecovery(record);
+      else {
+        const message =
+          record.reason === "too_large"
+            ? "An offline edit was too large to sync."
+            : "Earlier edits may conflict with newer work.";
+        notice(message + " Recovery copy saved at " + record.location);
+      }
+    };
     function recover() {
       stopRecovery = watchAbandoned({ url, board, client, onWarning: notice, onRecovery });
     }
@@ -59,6 +67,10 @@ export function browserSession(
       ...(onStatus && { onStatus }),
       onRecovery,
       ...binding.handlers,
+      onAck(ack) {
+        binding.handlers.onAck?.(ack);
+        opts.onAck?.(ack);
+      },
       onSnapshot(state, info) {
         if (!fitted && opts.accept && !opts.accept(state)) {
           stop();
@@ -89,6 +101,15 @@ export function browserSession(
   return {
     get status() {
       return session?.status ?? { state: "connecting" as const };
+    },
+    async recoveries(): Promise<Omit<Recovery, "location">[]> {
+      const keys = new Set(Array.from({ length: MAX_SLOTS }, (_, i) => (i === 0 ? key : `${key}#${i + 1}`)));
+      const reader = new IndexedDbStorage();
+      try {
+        return (await reader.recoveries()).filter((record) => keys.has(record.key));
+      } finally {
+        reader.close();
+      }
     },
     send(message: Parameters<Session["sendBoardMessage"]>[0]) {
       session?.sendBoardMessage(message);

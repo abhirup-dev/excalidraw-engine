@@ -1,6 +1,8 @@
+import { createUnknownElementAdapter } from "./unknown-elements";
 import { snapshot } from "./snapshot-cache";
 import { browserSession } from "../client/browser-session";
-import { version } from "../package.json";
+import { viewerVersion } from "./SyncStatus";
+import type { SessionStatus } from "../client/session";
 import { restoreElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from "../client/excalidraw-binding";
@@ -25,6 +27,7 @@ export function connectBoard(
   onControl: (data: unknown) => void,
   reviewStatus: (connecting: boolean) => void,
   loading: ReturnType<typeof loadSnapshot>,
+  report: (status: SessionStatus) => void,
 ) {
   const url = new URL("/v2", socketUrl).href;
   let stopped = false;
@@ -33,11 +36,11 @@ export function connectBoard(
   const transport = httpFiles(url, board);
   let painted: Promise<void> | undefined;
   const binding = new ExcalidrawBinding({
-    editor: api as unknown as EditorApi,
-    restore: (elements) =>
+    displayUnknown: true,
+    ...createUnknownElementAdapter(api as unknown as EditorApi, (elements) =>
       restoreElements(elements as unknown as Parameters<typeof restoreElements>[0], null, {
         repairBindings: true,
-      }) as unknown as EditorElement[],
+      }) as unknown as EditorElement[]),
     files: {
       ...transport,
       async download(id, info) {
@@ -91,7 +94,16 @@ export function connectBoard(
     url,
     board,
     kind: "web",
-    version: process.env.AGENT_BOARDS_RELEASE_VERSION || version,
+    version: viewerVersion,
+    onRecovery(record) {
+      if (!stopped) notice((record.reason === "too_large" ? "An edit was too large to sync." : "Board history changed.") + " Download saved edits from Sync details.");
+    },
+    onAck(ack) {
+      if (stopped || ack.duplicate) return;
+      const conflicts = ack.results.flatMap(r => r.status === "gone" ? [r.id + " was already deleted"] :
+        r.overwrote?.length ? ["Your edit overwrote " + r.overwrote.join(", ") + " on " + r.id] : []);
+      if (conflicts.length) notice(conflicts.slice(0,3).join(". ") + (conflicts.length > 3 ? " and " + (conflicts.length-3) + " more." : "."));
+    },
     caps: ["presence"],
     binding,
     notice,
@@ -123,10 +135,7 @@ export function connectBoard(
         }
       }
       if (s.state === "live") publish();
-      const el = document.getElementById("status")!;
-      el.dataset.live = String(s.state === "live" && !s.storageError);
-      el.textContent = s.storageError || (s.state === "live" ? "Live" : s.pending ? s.pending + " pending" : s.state);
-      el.title = s.detail || el.textContent;
+      report(s);
       document.getElementById("editor")!.inert =
         s.rev === null || s.state === "read-only" || s.state === "incompatible";
       if (s.state === "read-only" && s.detail) notice("Editing unavailable. " + s.detail);
@@ -138,6 +147,7 @@ export function connectBoard(
       cursor = { x, y };
       publish();
     },
+    recoveries: session.recoveries,
     get status() {
       return session.status;
     },
