@@ -33,13 +33,18 @@ test("Mac adapter uses v2 across ports, preserves unsent work, and detaches on f
         })
       ).ok,
     ).toBe(true);
-    const bundle = await Bun.build({
-      entrypoints: [join(import.meta.dir, "../src/excalidrawz/entry.ts")],
-      target: "browser",
-      format: "iife",
-      minify: true,
-    });
-    const content = await bundle.outputs[0]!.text();
+    // The release smoke test (scripts/release-smoke.sh) runs the packaged bridge instead of a fresh build.
+    const bridge = async () => {
+      if (process.env.MAC_BRIDGE_FILE) return Bun.file(process.env.MAC_BRIDGE_FILE).text();
+      const built = await Bun.build({
+        entrypoints: [join(import.meta.dir, "../src/excalidrawz/entry.ts")],
+        target: "browser",
+        format: "iife",
+        minify: true,
+      });
+      return built.outputs[0]!.text();
+    };
+    const content = await bridge();
     const p = await browser.newPage();
     const sockets: string[] = [];
     p.on("websocket", (ws) => sockets.push(ws.url()));

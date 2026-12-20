@@ -3,7 +3,8 @@
 set -euo pipefail
 tag=$1
 dir=$(cd "$2" && pwd)
-home=$(mktemp -d)
+root=$(cd "$(dirname "$0")/.." && pwd)
+home=$(cd "$(mktemp -d)" && pwd -P)
 other=v0.0.0-rollback-probe
 [[ $tag != "$other" ]] || other=v0.0.0-rollback-probe2
 export AGENT_BOARDS_INSTALL_DIR="$home/app" AGENT_BOARDS_NO_SERVICE=1
@@ -12,6 +13,15 @@ stop_engine() {
   if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; unset pid; fi
 }
 trap 'stop_engine; rm -rf "$home"' EXIT
+# The bridge ships beside the archive under the same manifest, which rejects a corrupt copy, and
+# the packaged file passes the Mac bridge regression instead of a fresh build.
+(cd "$dir" && shasum -a 256 -c SHA256SUMS)
+[[ -n $(awk '$2=="agent-boards-bridge.js"' "$dir/SHA256SUMS") ]]
+corrupt=$(mktemp -d "$home/corrupt.XXXXXXXX")
+cp "$dir"/* "$corrupt/"
+echo >> "$corrupt/agent-boards-bridge.js"
+if (cd "$corrupt" && shasum -a 256 -c --status SHA256SUMS); then echo "Accepted corrupt bridge" >&2; exit 1; fi
+(cd "$root" && MAC_BRIDGE_FILE="$dir/agent-boards-bridge.js" bun test mobile/mac-bridge.test.ts)
 "$(dirname "$0")/release.sh" "$other" "$home/other"
 cd "$home"
 app="$home/app/current"
