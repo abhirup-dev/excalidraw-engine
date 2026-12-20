@@ -30,7 +30,7 @@ describe("Mermaid blocks", () => {
 
   test("keeps participant identity when inserting a message", async () => {
     const initial = "sequenceDiagram\nparticipant A as API\nparticipant B as Auth\nA->>B: Validate\nB-->>A: OK";
-    const updated = initial.replace("B-->>A", "A->>B: Fetch role\nB-->>A");
+    const updated = initial.replace("B-->>A", "A->>B: Log login event\nB-->>A");
     const before = await compileMermaidBlock(initial, "auth");
     const after = await compileMermaidBlock(updated, "auth");
     const anchors = (elements: typeof before) => elements.filter((e) => e.type === "rectangle").map((e) => e.id);
@@ -41,7 +41,9 @@ describe("Mermaid blocks", () => {
       (e) => e.type === "arrow" && message?.groupIds[0] && e.groupIds.includes(message.groupIds[0]),
     );
     expect(message!.y + message!.height).toBeLessThan(arrow!.y);
-    expect(live.some((e) => e.type === "text" && e.text === "Fetch role")).toBe(true);
+    const login = live.find((e) => e.type === "text" && e.text === "Log login event")!;
+    const shaft = live.find((e) => e.type === "arrow" && e.groupIds.includes(login.groupIds[0]))!;
+    expect(shaft.y - login.y - login.height).toBeGreaterThanOrEqual(12);
   });
 
   test("retains native wrapping for multiline sequence messages", async () => {

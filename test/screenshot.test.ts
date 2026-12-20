@@ -461,3 +461,8 @@ describe("board screenshot CLI end-to-end", () => {
     expect(JSON.parse((await runCli(["status", ...scope])).out).rev).toBe(1);
   });
 });
+
+test("font fallback for symbols does not misidentify the language", async () => {
+  const result = await render([{ id: "symbol", type: "text", x: 0, y: 0, text: "Menu — ⋮" }], { format: "png" });
+  expect(result.warnings.some((w) => w.startsWith("system fonts were used"))).toBe(true);
+});

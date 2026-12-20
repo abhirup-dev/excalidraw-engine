@@ -71,7 +71,8 @@ function sequenceMessage(arrow: Skeleton, index: number): Skeleton[] {
       height,
       textAlign: "center",
       x: arrow.x + (span - width) / 2,
-      y: arrow.y - height - 6,
+      // Clear the angled arrowhead as well as the horizontal shaft.
+      y: arrow.y - height - 12,
       groupIds,
     },
   ];

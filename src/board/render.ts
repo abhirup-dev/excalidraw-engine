@@ -29,11 +29,16 @@ export const prepare = (elements: readonly object[]): Promise<Record<string, unk
   renderPool().run("prepare", elements);
 
 /** A PNG (base64) or SVG of the elements. */
-export const render = (
+export const render = async (
   elements: readonly object[],
   options: RenderOptions,
   files: Record<string, unknown> = {},
-): Promise<RenderResult> => renderPool().run("render", elements, options, files);
+): Promise<RenderResult> => {
+  const result = await renderPool().run<RenderResult>("render", elements, options, files);
+  // Upstream's font fallback also covers symbols such as ⋮, regardless of script.
+  result.warnings = result.warnings.map((w) => w.replace(/^non-Latin text detected: /, ""));
+  return result;
+};
 
 /** Mermaid source of a detected diagram type, as Excalidraw skeletons with the converter's own ids. */
 export const convertMermaid = (source: string, type: string, options: MermaidOptions = {}): Promise<Skeleton[]> =>
