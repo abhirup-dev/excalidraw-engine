@@ -6,6 +6,11 @@ Use the engine origin, such as `http://127.0.0.1:3077` locally or
 networks. Use JSON bodies with `Content-Type: application/json` and give
 each writer a stable `X-Client-Id` for retry tracking.
 
+Check `GET /v2/health` before using the shorthand commands below. Require
+`service: "herdr-draw-sidecar"`, protocol range covering 2 and `agentApi >= 1`.
+An older engine can accept a destructive command without returning the
+shorthand receipt the CLI expects. Stop before sending any edits in that case.
+
 ## Create and edit a board
 
 1. `GET /v2/boards` returns `boards` with ID, element and viewer counts, plus
@@ -48,6 +53,9 @@ All paths below are relative to `/v2/boards/ID/`.
 | `export?portable=1` | Canonical scene with inline file dictionary for transport |
 | `changes?since=N&epoch=E` | Changes since N, including tombstones |
 | `wait?since=N&epoch=E&timeout=30000` | Changes or `timedOut: true` after at most 60000 ms |
+| `search` | Matching shorthand elements and count |
+| `blocks` or `blocks?target=ID` | All diagram blocks or a single block with its source |
+| `snapshots` or `snapshots?name=NAME` | Named snapshot summaries or one saved scene |
 | `log?after=N` | Audit entries after revision N |
 
 For a 409 precondition failure, read the current state and compare epochs.
@@ -72,6 +80,28 @@ to `clear` after replacing E with the current epoch. An incomplete pair returns
 
 `DELETE /v2/boards/ID` archives the board. `POST /v2/boards/ID/restore`
 reactivates it under a new epoch. Neither is a named snapshot operation.
+
+## Shorthand edits and recovery
+
+- `patch` applies `create`, `update` and `delete` arrays in order. Each update
+  carries an element ID and either direct fields or a `set` object. Send
+  `shorthand: true` for `created` and `updated` elements. With `append`, the
+  same flag returns `created`. The request limit for `patch`, `append`,
+  `replace` and `import` is 32 MiB including base64. Raw `tx` accepts at most
+  2,000 operations and requires uploaded images.
+- `block` accepts `put` (default), `move`, `detach` or `remove` as its
+  `action`. Use `expectedSource` on put to guard against another edit.
+  Detach keeps the drawing. Remove deletes its members.
+- `clear` returns `cleared`. Saving a named snapshot reports a shorthand
+  element count. Listing and restoring use stored counts, which can include
+  generated labels. A duplicate receipt omits action-specific fields.
+  Read the current state separately if needed.
+- The compatibility CLI checks the current epoch and revision immediately
+  before destructive writes. This protects the interval after that check.
+  To protect work since an earlier read, supply that read's guards via HTTP.
+  If the response is lost, inspect the board before rerunning a CLI command.
+  Each invocation generates a new request ID. A viewer's undo history belongs
+  to its session and cannot be relied on to reverse another writer's edits.
 
 ## Package entry points
 
