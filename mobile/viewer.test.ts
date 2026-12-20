@@ -737,8 +737,20 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   try {
     await fetch(engine.base + "/v2/boards/desktop", { method: "POST" });
-    await page.goto(engine.base + "/b/desktop");
+    const url = engine.base + "/b/desktop";
+    const drawing = JSON.stringify({ id: "tall", type: "rectangle", x: 0, y: 0, width: 1200, height: 4200 });
+    const seed = Bun.spawn([process.execPath, "cli/board.ts", "add", drawing, "--target", url], { cwd: root });
+    expect(await seed.exited).toBe(0);
+    await page.goto(url);
     await page.locator("#status[data-live=true]").waitFor();
+    const camera = () => page.evaluate(() => {
+      const s = (window as any).reviewEditor.getAppState();
+      return { x: s.offsetLeft + (s.scrollX + 600) * s.zoom.value,
+        y: s.offsetTop + s.scrollY * s.zoom.value, zoom: s.zoom.value };
+    });
+    const toolbar = await page.locator(".App-toolbar").first().boundingBox();
+    const fitted = await eventually("drawing below toolbar", camera,
+      v => v.zoom < 1 && v.y > toolbar!.y + toolbar!.height);
     const sync = page.getByRole("button", { name: /Sync details/ });
     await sync.click();
     const details = page.getByRole("dialog", { name: "Board sync" });
@@ -755,10 +767,19 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     const library = button("Library");
     await library.click();
     await button("Library actions").waitFor();
+    await eventually("fitted drawing shifts left of Library", camera, v => v.x < fitted.x - 80);
     // macOS accessibility targets the outer button instead of its nested icon.
     await library.dispatchEvent("pointerdown", { bubbles: true });
     await library.evaluate(el => (el as HTMLButtonElement).click());
     await button("Library actions").waitFor({ state: "hidden" });
+    await eventually("recenter after Library closes", camera, v => Math.abs(v.x - fitted.x) < 2);
+    await button("Zoom in").click();
+    const manual = await eventually("manual zoom", camera, v => v.zoom > fitted.zoom + 0.05);
+    await library.click();
+    await button("Library actions").waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await camera()).toEqual(manual);
+    await page.locator(".sidebar").getByRole("button", { name: "Close", exact: true }).click();
     await button("Comments").click();
     await button("New comment").click();
     await page.getByText(/Click a shape on the canvas to attach/).waitFor();

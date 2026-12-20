@@ -1,4 +1,5 @@
-import { registerComments } from "../client/annotations/native-panel";
+import { nativeComments, registerComments } from "../client/annotations/native-panel";
+import { fitController, visibleOffsets } from "./fit";
 import { discussionMessageSchema, discussionReplySchema } from "../src/protocol/discussion";
 import { MAX_REVIEW } from "../src/protocol/ops";
 import {commentDiff} from "../src/protocol/comments";
@@ -42,13 +43,22 @@ const globals = window as any;
 globals.agentBoardCamera = { frameShot, interpolateCamera };
 globals.agentBoardFlowPoint = flowPoint;
 let current = "";
+// Fits the open board to what is visible, on load, on request and as panels come and go.
+let controller: ReturnType<typeof fitController> | undefined;
 const nav = navigation({ current: () => current, open: launch, home });
+function release() {
+  if (!controller) return;
+  window.removeEventListener("agent-comments-visibility", controller.released);
+  controller.stop();
+  controller = undefined;
+}
 function reviewStatus(connecting: boolean) {
   if (window.reviewConnecting === connecting) return;
   window.reviewConnecting = connecting;
   window.dispatchEvent(new Event("review-connection"));
 }
 function leave() {
+  release();
   globals.agentBoardSync?.stop();
   globals.agentComments?.stop();
   delete globals.reviewEditor;
@@ -97,14 +107,10 @@ function launch(raw: string) {
     el.textContent = message;
   }
   function fit() {
-    const target = api?.getSceneElements();
-    if (target?.length)
-      api.setViewport({
-        target,
-        fit: "scale-down",
-        animation: false,
-        offsets: { ui: true, left: 20, right: 20, top: 20, bottom: innerWidth < 700 ? 105 : 20 },
-      });
+    controller?.fit();
+  }
+  function offsets() {
+    return visibleOffsets(api, document.querySelector("#editor .excalidraw") ?? document.getElementById("editor")!);
   }
   let resetContents: (() => void) | undefined;
   function registerContents(back: () => boolean, reset: () => void) {
@@ -123,6 +129,9 @@ function launch(raw: string) {
     if (current !== url || api) return;
     api = editor;
     globals.reviewEditor = api;
+    // The native inspector resizes the canvas. The web comments panel moves the camera itself.
+    controller = fitController(api, offsets, () => !nativeComments && !!globals.agentComments?.visible);
+    window.addEventListener("agent-comments-visibility", controller.released);
     window.currentReview = () => currentReview;
     window.submitReview = (value: string) => {
       if (new TextEncoder().encode(value).length > MAX_REVIEW) {
@@ -205,7 +214,7 @@ function launch(raw: string) {
       <React.Fragment>
         <Header url={url} sync={<Status />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
           {ready ? (
-            <Contents board={board} api={api} register={registerContents} fit={fit} />
+            <Contents board={board} api={api} register={registerContents} fit={fit} offsets={offsets} />
           ) : (
             <strong>{board}</strong>
           )}

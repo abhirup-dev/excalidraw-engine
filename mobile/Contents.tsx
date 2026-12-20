@@ -1,5 +1,5 @@
 import { getSceneVersion, getVisibleSceneBounds } from "@excalidraw/excalidraw";
-import type { ExcalidrawImperativeAPI, Zoom } from "@excalidraw/excalidraw/types";
+import type { ExcalidrawImperativeAPI, Offsets, Zoom } from "@excalidraw/excalidraw/types";
 import React from "react";
 import { contents, destination, type Section, sectionAtViewport } from "../client/contents";
 import "./contents.css";
@@ -9,6 +9,8 @@ type Props = {
   api: ExcalidrawImperativeAPI;
   register: (back: () => boolean, reset: () => void) => () => void;
   fit: () => void;
+  /** Insets of the UI covering the canvas right now. */
+  offsets: () => Offsets;
 };
 
 const NAV_ANIMATION_MS = 260;
@@ -24,7 +26,7 @@ const sameSection = (s: Section, o: Section) =>
   s.bounds.width === o.bounds.width &&
   s.bounds.height === o.bounds.height;
 
-export function Contents({ board, api, register, fit }: Props) {
+export function Contents({ board, api, register, fit, offsets }: Props) {
   const [sections, setSections] = React.useState(() => contents(api.getSceneElements()));
   const [active, setActive] = React.useState("");
   const sectionsRef = React.useRef<Section[]>(sections);
@@ -112,11 +114,11 @@ export function Contents({ board, api, register, fit }: Props) {
         target,
         fit: "scale-down",
         animation: duration ? { duration } : false,
-        offsets: { ui: true, left: 16, right: 16, top: 24, bottom: innerWidth < 700 ? 105 : 24 },
+        offsets: offsets(),
       });
       return true;
     },
-    [api, commitActive, fit],
+    [api, commitActive, fit, offsets],
   );
 
   React.useEffect(
