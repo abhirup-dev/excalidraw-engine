@@ -67,7 +67,7 @@ assert_conflict_refused() {
   if "$dir/install-release.sh" install --integrate "$tag" 2>"$home/conflict.log"; then
     echo "Accepted integration conflict: $1" >&2; exit 1
   fi
-  grep -q "Integration conflict:" "$home/conflict.log"
+  grep -q "Integration conflict:" "$home/conflict.log" || { cat "$home/conflict.log" >&2; exit 1; }
   [[ ! -e "$home/app/versions/$tag" ]]
   [[ $(readlink "$app") == "$home/app/versions/$other" ]]
 }

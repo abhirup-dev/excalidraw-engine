@@ -41,9 +41,10 @@ integration_links() {
     for (const [path,rel] of links) {
       const target = resolve(root,"current",rel);
       const parent = dirname(path);
-      const info = lstatSync(path,{throwIfNoEntry:false});
-      if (info?.isSymbolicLink() && readlinkSync(path) === target) continue;
-      if (info || (existsSync(parent) && !statSync(parent).isDirectory())) {
+      const blocked = existsSync(parent) && !statSync(parent).isDirectory();
+      const info = !blocked && lstatSync(path,{throwIfNoEntry:false});
+      if (info && info.isSymbolicLink() && readlinkSync(path) === target) continue;
+      if (info || blocked) {
         console.error("Integration conflict: refusing to overwrite", path);
         process.exit(1);
       }
