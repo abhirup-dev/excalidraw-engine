@@ -139,10 +139,26 @@ export function diagnose(i: DoctorInputs): Check[] {
         i.health?.schema === SCHEMA_VERSION,
       detail: "protocol " + (protocol?.max ?? "unknown") + ", schema " + (i.health?.schema ?? "unknown"),
     });
-    // The registration table outlives the service. Previous runs cannot describe this build.
+    // The registration table outlives the service. Report previous runs separately from this build.
     const started = Date.parse(i.health?.startedAt ?? "");
     for (const c of clients) {
-      if (c.lastSeen !== undefined && c.lastSeen < started) continue;
+      if (c.lastSeen !== undefined && c.lastSeen < started) {
+        checks.push({
+          name: "historical client version",
+          ok: true,
+          info: true,
+          detail:
+            c.kind +
+            " " +
+            c.id +
+            ": " +
+            (c.version || "unreported") +
+            " (last seen " +
+            new Date(c.lastSeen).toISOString() +
+            ")",
+        });
+        continue;
+      }
       checks.push({
         name: "client version",
         ok: c.version === i.health?.version,
