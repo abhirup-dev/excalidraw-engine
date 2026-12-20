@@ -11,7 +11,9 @@ Set `BOARD` and `BOARD_URL`, or pass `--board NAME --target http://host:3077`. U
 - `"text"` on a shape is its label. `fontFamily`, `fontSize`, `verticalAlign` (`top`/`middle`/`bottom`) and
   `textAlign` (`left`/`center`/`right`) next to it style the label.
   If `board get ID --json` shows a nested `label`, update its owner with
-  `board update ID '{"label":{"fontFamily":3}}'`. Omitted label fields are preserved.
+  `board update ID '{"label":{"fontFamily":3}}'`. Omitted label fields are preserved except for a matching
+  stroke color. If the shape and label share a color, changing the shape stroke updates both.
+  Set `label.strokeColor` in the same update to keep a specific text color.
   Use `{"label":null}` to remove it. Generated children such as `ID-label` and `ID:label`
   appear in exports only. For a separately addressable imported text element, use its own ID.
 - Arrows: for `add`, bind to shapes with `startElementId` / `endElementId`. To change a binding with
