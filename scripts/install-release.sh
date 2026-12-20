@@ -52,8 +52,10 @@ schema_check() (
 )
 schema_check "$dest"
 # Boot on a disposable loopback port before changing the selected build.
+# Resolve before isolating HOME, where a version manager cannot find its installation.
+bun_bin=$(bun -p 'process.execPath')
 env -i HOME="$stage" PATH="$PATH" AGENT_BOARDS_CONFIG="$stage/config.toml" AGENT_BOARDS_STATE_DIR="$stage/state" AGENT_BOARDS_STORE_DIR="$stage/store" AGENT_BOARDS_PORT=0 AGENT_BOARDS_LISTEN=127.0.0.1 \
-  bun "$dest/src/sidecar/main.ts" >"$stage/probe.log" 2>&1 &
+  "$bun_bin" "$dest/src/sidecar/main.ts" >"$stage/probe.log" 2>&1 &
 probe=$!
 stop_probe() { kill "$probe" 2>/dev/null || true; wait "$probe" || true; }
 trap 'stop_probe; rm -rf "$stage"' EXIT
