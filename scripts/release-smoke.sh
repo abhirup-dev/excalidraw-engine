@@ -30,6 +30,11 @@ echo >> "$corrupt/agent-boards-bridge.js"
 if (cd "$corrupt" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then echo "Accepted corrupt bridge" >&2; exit 1; fi
 (cd "$root" && MAC_BRIDGE_FILE="$dir/agent-boards-bridge.js" bun test mobile/mac-bridge.test.ts)
 "$(dirname "$0")/release.sh" "$other" "$home/other"
+# Keep the real Bun binary reachable once HOME moves to the disposable directory.
+bun_dir=$(dirname "$(bun -p 'process.execPath')")
+export PATH="$bun_dir:$PATH"
+export HOME="$home"
+mkdir -p "$home/.agents" "$home/.claude"
 cd "$home"
 app="$home/app/current"
 start_engine() {
@@ -47,10 +52,57 @@ start_engine() {
   cat "$home/log"; exit 1
 }
 "$home/other/install-release.sh" install "$other"
+# Without --integrate, no CLI or agent skill links are created.
+[[ ! -e "$home/.local/bin/board" && ! -L "$home/.local/bin/board" ]]
+[[ ! -e "$home/.agents/skills/excalidraw-live" && ! -L "$home/.agents/skills/excalidraw-live" ]]
+[[ ! -e "$home/.claude/skills/excalidraw-live" && ! -L "$home/.claude/skills/excalidraw-live" ]]
+[[ ! -e "$home/.codex" ]]
 start_engine "$other"
 bun "$app/cli/board.ts" create --board smoke
 stop_engine
-"$dir/install-release.sh" install "$tag"
+# Reject invalid flags and refuse to clobber unrelated files/links before installing.
+if "$dir/install-release.sh" rollback --integrate "$other" 2>/dev/null; then echo "Accepted --integrate on rollback" >&2; exit 1; fi
+if "$dir/install-release.sh" install --unknown "$tag" 2>/dev/null; then echo "Accepted unknown flag" >&2; exit 1; fi
+assert_conflict_refused() {
+  if "$dir/install-release.sh" install --integrate "$tag" 2>"$home/conflict.log"; then
+    echo "Accepted integration conflict: $1" >&2; exit 1
+  fi
+  grep -q "Integration conflict:" "$home/conflict.log"
+  [[ ! -e "$home/app/versions/$tag" ]]
+  [[ $(readlink "$app") == "$home/app/versions/$other" ]]
+}
+mkdir -p "$home/.local/bin" "$home/.agents/skills" "$home/.claude/skills" "$home/.codex"
+echo "keep" >"$home/.local/bin/board"
+assert_conflict_refused "regular board file"
+[[ $(cat "$home/.local/bin/board") == "keep" ]]
+rm -f "$home/.local/bin/board"
+ln -s "$home/unrelated-board" "$home/.local/bin/board"
+assert_conflict_refused "unrelated board symlink"
+[[ $(readlink "$home/.local/bin/board") == "$home/unrelated-board" ]]
+rm -f "$home/.local/bin/board"
+ln -s "$home/missing-skill" "$home/.claude/skills/excalidraw-live"
+assert_conflict_refused "dangling unrelated skill symlink"
+[[ $(readlink "$home/.claude/skills/excalidraw-live") == "$home/missing-skill" ]]
+[[ ! -e "$home/.local/bin/board" && ! -L "$home/.local/bin/board" ]]
+rm -f "$home/.claude/skills/excalidraw-live"
+echo "keep" >"$home/.agents/skills/excalidraw-live"
+assert_conflict_refused "regular skill file"
+[[ $(cat "$home/.agents/skills/excalidraw-live") == "keep" ]]
+rm -f "$home/.agents/skills/excalidraw-live"
+echo "keep" >"$home/.codex/skills"
+assert_conflict_refused "non-directory skills parent"
+[[ $(cat "$home/.codex/skills") == "keep" ]]
+rm -rf "$home/.codex" "$home/.claude/skills"
+# Existing links through current are stable. A fresh install supplies the others.
+ln -s "$app/cli/board.ts" "$home/.local/bin/board"
+"$dir/install-release.sh" install --integrate "$tag"
+[[ $(readlink "$home/.local/bin/board") == "$app/cli/board.ts" ]]
+[[ $(readlink "$home/.agents/skills/excalidraw-live") == "$app/skills/excalidraw-live" ]]
+[[ $(readlink "$home/.claude/skills/excalidraw-live") == "$app/skills/excalidraw-live" ]]
+[[ ! -e "$home/.codex" ]]
+[[ $("$home/.local/bin/board" --version) == "${tag#v}" ]]
+test -s "$home/.agents/skills/excalidraw-live/SKILL.md"
+test -s "$home/.claude/skills/excalidraw-live/SKILL.md"
 start_engine "$tag"
 # Give the consumer its own package scope even when TMPDIR is inside the checkout.
 mkdir -p consumer/node_modules/@abhirup-dev
@@ -82,9 +134,25 @@ assert.equal(await runBoard(["status","--board","smoke","--json"]),0);
 console.log("Verified public package exports:",Object.keys(manifest.exports).length);
 EOF
 (cd consumer && bun probe.ts "$app" "${tag#v}")
-bun "$app/cli/board.ts" add '{"id":"after","type":"rectangle","x":0,"y":0}' --board smoke
+"$home/.local/bin/board" add '{"id":"after","type":"rectangle","x":0,"y":0}' --board smoke
 curl -fsS "$BOARD_URL/viewer.js" -o /dev/null
 stop_engine
+# Simulate supervisor failure during fresh install --integrate: no links are created.
+mkdir -p "$home/fail-pkg" "$home/fail-dist" "$home/fail-home/.claude"
+tar -xzf "$home/other/agent-boards-$other.tar.gz" -C "$home/fail-pkg"
+cat > "$home/fail-pkg/src/daemon/service.ts" <<'EOF'
+export function currentSpec() { return {}; }
+export function activateRelease() { throw Error("simulated install supervisor failure"); }
+EOF
+tar -C "$home/fail-pkg" -czf "$home/fail-dist/agent-boards-$other.tar.gz" .
+cp "$dir/install-release.sh" "$home/fail-dist/"
+(cd "$home/fail-dist" && sha256sum "agent-boards-$other.tar.gz" > SHA256SUMS)
+if HOME="$home/fail-home" AGENT_BOARDS_INSTALL_DIR="$home/fail-app" AGENT_BOARDS_NO_SERVICE=0 "$home/fail-dist/install-release.sh" install --integrate "$other" 2>"$home/fail-install.log"; then
+  echo "Accepted failed install activation" >&2; exit 1
+fi
+grep -q "simulated install supervisor failure" "$home/fail-install.log"
+[[ ! -e "$home/fail-home/.local/bin/board" && ! -L "$home/fail-home/.local/bin/board" ]]
+[[ ! -e "$home/fail-home/.claude/skills/excalidraw-live" && ! -L "$home/fail-home/.claude/skills/excalidraw-live" ]]
 previous="$home/app/versions/$other"
 cp "$previous/src/core/schema.ts" schema.original
 echo '/* simulated older reader */' >> "$previous/src/core/schema.ts"
@@ -110,14 +178,21 @@ fail_activation() {
 }
 fail_activation
 [[ $(readlink "$app") == "$home/app/versions/$tag" ]]
+[[ $("$home/.local/bin/board" --version) == "${tag#v}" ]]
 grep -q "Restored selection" failure.log
 cp "$app/src/core/schema.ts" current.original
 bun -e 'const f=process.argv[1];await Bun.write(f,(await Bun.file(f).text()).replace("SCHEMA_VERSION = MIGRATIONS.length","SCHEMA_VERSION = 1"))' "$app/src/core/schema.ts"
 fail_activation
 [[ $(readlink "$app") == "$previous" ]]
+[[ $("$home/.local/bin/board" --version) == "${other#v}" ]]
 grep -q "No safe previous reader" failure.log
 mv current.original "$home/app/versions/$tag/src/core/schema.ts"
 mv service.original "$previous/src/daemon/service.ts"
 "$dir/install-release.sh" rollback "$other"
+[[ $(readlink "$home/.local/bin/board") == "$app/cli/board.ts" ]]
+[[ $(readlink "$home/.agents/skills/excalidraw-live") == "$app/skills/excalidraw-live" ]]
+[[ $(readlink "$home/.claude/skills/excalidraw-live") == "$app/skills/excalidraw-live" ]]
+[[ $(cd "$home/.claude/skills/excalidraw-live" && pwd -P) == "$home/app/versions/$other/skills/excalidraw-live" ]]
+[[ $("$home/.local/bin/board" --version) == "${other#v}" ]]
 start_engine "$other"
-bun "$app/cli/board.ts" get after --board smoke --json
+"$home/.local/bin/board" get after --board smoke --json

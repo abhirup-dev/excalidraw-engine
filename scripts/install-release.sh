@@ -1,15 +1,69 @@
 #!/usr/bin/env bash
 # Install a checksummed archive or switch to a previously installed version.
 set -euo pipefail
+usage() {
+  echo "Usage: install-release.sh install [--integrate] vX.Y.Z | rollback vX.Y.Z" >&2
+  exit 2
+}
+action=${1:-}
+integrate=0
+tag=""
+shift || true
+for arg in "$@"; do
+  case "$arg" in
+    --integrate)
+      [[ $action == install ]] || usage
+      integrate=1
+      ;;
+    -*)
+      usage
+      ;;
+    *)
+      [[ -z $tag ]] || usage
+      tag=$arg
+      ;;
+  esac
+done
+[[ $action == install || $action == rollback ]] || usage
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || usage
 root=${AGENT_BOARDS_INSTALL_DIR:-$HOME/.local/share/agent-boards}
-tag=${2:?Usage: install-release.sh install|rollback vX.Y.Z}
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 2
+# Links always target current. Never replace a path owned by the user.
+integration_links() {
+  bun -e '
+    import {existsSync, lstatSync, mkdirSync, readlinkSync, statSync, symlinkSync} from "node:fs";
+    import {join, dirname, resolve} from "node:path";
+    const [root,mode] = process.argv.slice(1);
+    const home = process.env.HOME;
+    const links = [[join(home,".local/bin/board"), "cli/board.ts"]];
+    for (const dir of [".agents",".claude",".codex"]) {
+      if (existsSync(join(home,dir))) links.push([join(home,dir,"skills/excalidraw-live"), "skills/excalidraw-live"]);
+    }
+    for (const [path,rel] of links) {
+      const target = resolve(root,"current",rel);
+      const parent = dirname(path);
+      const info = lstatSync(path,{throwIfNoEntry:false});
+      if (info?.isSymbolicLink() && readlinkSync(path) === target) continue;
+      if (info || (existsSync(parent) && !statSync(parent).isDirectory())) {
+        console.error("Integration conflict: refusing to overwrite", path);
+        process.exit(1);
+      }
+      if (mode === "install") {
+        mkdirSync(parent,{recursive:true});
+        symlinkSync(target,path);
+      }
+    }
+  ' "$root" "$1"
+}
+if [[ $integrate == 1 ]]; then
+  [[ ${HOME:-} == /* ]] || usage
+  integration_links check
+fi
 mkdir -p "$root/versions"
 root=$(cd "$root" && pwd)
 dest="$root/versions/$tag"
 stage=$(mktemp -d "$root/.stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-case "$1" in
+case "$action" in
   install)
     dir=$(cd "$(dirname "$0")" && pwd)
     archive="agent-boards-$tag.tar.gz"
@@ -24,12 +78,16 @@ case "$1" in
       [[ $(cat RELEASE) == "$tag" && $(bun --version) == "$(cat .bun-version)" ]]
       bun install --frozen-lockfile --production --ignore-scripts
       test -s mobile/dist/viewer.js
+      if [[ $integrate == 1 ]]; then
+        test -x cli/board.ts
+        test -f skills/excalidraw-live/SKILL.md
+      fi
       bun cli/board.ts --version
     )
     mv "$stage/package" "$dest"
     ;;
   rollback) test -f "$dest/RELEASE" ;;
-  *) exit 2 ;;
+  *) usage ;;
 esac
 [[ $(bun --version) == "$(cat "$dest/.bun-version")" ]]
 # A rollback cannot undo a database migration. Inspect the target's own
@@ -102,4 +160,8 @@ if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
     fi
     exit 1
   fi
+fi
+if [[ $integrate == 1 ]]; then
+  integration_links install
+  echo "Linked board under $HOME/.local/bin and the skill for detected agents."
 fi
