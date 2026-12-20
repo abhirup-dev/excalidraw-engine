@@ -154,7 +154,6 @@ export class Outbox {
   private bytes = 0;
   private writes: Promise<void> = Promise.resolve();
   private writeError: unknown = null;
-  private recoveryFailed = false;
   private quarantine: Error | null = null;
   private release: (() => void) | null = null;
   /** The last storage write failure, while it can still matter (queued edits may not survive a reload). */
@@ -310,24 +309,8 @@ export class Outbox {
     this.ops = 0;
     this.bytes = 0;
     this.full = false;
-    let location = "";
-    // Publish the new epoch only after every old row has a durable recovery copy
-    // and has been removed. Further writes must never bypass a failed transition.
     this.queueEpoch = this.storedEpoch = epoch;
-    const saved = this.write(async () => {
-      try {
-        location = await this.storage.saveRecovery(record);
-        for (const seq of seqs) await this.storage.deleteTx(this.key, seq);
-        await this.storage.setEpoch(this.key, epoch);
-      } catch (error) {
-        this.quarantine = new Error(`Recovery failed. Reload before editing: ${String(error)}`);
-        throw this.quarantine;
-      }
-    });
-    return saved.then((ok) => {
-      if (!ok) throw this.writeError;
-      return { ...record, location };
-    });
+    return this.saveRecovery(record, seqs, true);
   }
 
   /**
@@ -353,16 +336,21 @@ export class Outbox {
     this.ops -= tx.ops.length;
     this.bytes -= sizeOf(tx);
     this.full = false;
+    return this.saveRecovery(record, [seq], false);
+  }
+
+  // Persist the copy before deleting any rows. A failed transition must never let
+  // a later write re-label surviving edits with the replacement board's epoch.
+  private saveRecovery(record: Omit<Recovery, "location">, seqs: number[], changeEpoch: boolean): Promise<Recovery> {
     let location = "";
-    // The record is durable before the row goes. A failed save leaves the row: it is recovered again after a reload.
     const saved = this.write(async () => {
       try {
         location = await this.storage.saveRecovery(record);
-        await this.storage.deleteTx(this.key, seq);
+        for (const seq of seqs) await this.storage.deleteTx(this.key, seq);
+        if (changeEpoch) await this.storage.setEpoch(this.key, record.newEpoch);
       } catch (error) {
-        // A later acknowledgement cannot fix the missing recovery copy.
-        this.recoveryFailed = true;
-        throw error;
+        this.quarantine = new Error(`Recovery failed. Reload before editing: ${String(error)}`);
+        throw this.quarantine;
       }
     });
     return saved.then((ok) => {
@@ -402,7 +390,7 @@ export class Outbox {
       })
       .then(
         () => {
-          if (this.storageError !== null && !this.recoveryFailed && !this.txs.length) this.setStorageError(null);
+          if (this.storageError !== null && !this.txs.length) this.setStorageError(null);
           return true;
         },
         (e) => {

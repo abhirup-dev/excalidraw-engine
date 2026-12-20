@@ -352,7 +352,7 @@ test("a persisted edit that fits alone is too large once its replay guard is add
   await (await left.open()).close();
 });
 
-test("a failed recovery save keeps the edit queued on disk and still replays what follows", async () => {
+test("a failed recovery save quarantines old rows across epoch changes", async () => {
   const inner = new MemoryStorage();
   let failing = true;
   const storage: OutboxStorage = {
@@ -386,9 +386,12 @@ test("a failed recovery save keeps the edit queued on disk and still replays wha
   expect(t.s.status).toMatchObject({ state: "live", pending: 0 });
   t.noRetry();
   t.s.stop();
-  await box.flush().catch(() => {}); // flush() rethrows the failed write; the ack's own write has landed
+  box.settle("replacement");
+  await expect(box.flush()).rejects.toThrow("disk full");
+  expect((await storage.load(BASE))?.epoch).toBe("e1");
+  expect(() => box.add(small("new"), "replacement")).toThrow("Reload");
   expect(box.storageError).toContain("disk full");
-  expect(ids(await storage.load(BASE))).toEqual(["huge"]);
+  expect(ids(await storage.load(BASE))).toEqual(["huge", "small-later"]);
 
   // After a reload it is still queued, and is recovered once storage takes the record.
   failing = false;
@@ -398,6 +401,7 @@ test("a failed recovery save keeps the edit queued on disk and still replays wha
   again.sync();
   await until(() => again.recovered.length === 1, "recovered after the reload");
   expect(again.recovered[0]?.txs.map((tx) => tx.id)).toEqual(["huge"]);
+  again.ack("small-later");
   expect(again.s.status).toMatchObject({ state: "live", pending: 0 });
   await againBox.flush();
   expect(ids(await storage.load(BASE))).toEqual([]);
