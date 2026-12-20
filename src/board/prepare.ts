@@ -19,14 +19,12 @@ function foldLabel(el: Input, type: string | undefined, existing?: Input): Input
   if (!type || type === "text") return el;
   const text = typeof el.text === "string" && el.text ? el.text : undefined;
   const styles = LABEL_KEYS.filter((k) => el[k] !== undefined);
+  if (text === undefined && !styles.length && !isRecord(el.label)) return el;
   const prior = isRecord(existing?.label) ? existing.label : undefined;
-  // Canonical labels store a concrete color even when inherited from the shape.
-  const followsStroke = typeof el.strokeColor === "string" && prior && prior.strokeColor === existing?.strokeColor;
-  if (!followsStroke && text === undefined && !styles.length && !isRecord(el.label)) return el;
   const own = isRecord(el.label) ? el.label : undefined;
   if (text === undefined && !prior && !own) return el;
   const rest: Input = { ...el };
-  const label: Input = { ...prior, ...(followsStroke ? { strokeColor: el.strokeColor } : {}), ...own };
+  const label: Input = { ...prior, ...own };
   if (text !== undefined) label.text = text;
   for (const k of styles) label[k] = el[k];
   for (const k of ["text", "label", ...styles]) delete rest[k];
@@ -68,6 +66,12 @@ export function prepareUpdate(updates: Input, knownType?: string, existing?: Inp
   const body: Input = { ...rest, points: points(raw), updatedAt: new Date().toISOString() };
   if (body.fontFamily !== undefined) body.fontFamily = normalizeFontFamily(body.fontFamily);
   const type = (typeof body.type === "string" ? body.type : undefined) ?? knownType;
+  // Canonical labels store a concrete color even when inherited from the shape.
+  // A distinct label color or an explicit override wins.
+  if (typeof body.strokeColor === "string" && isRecord(existing?.label) &&
+      existing.label.strokeColor === existing.strokeColor && (body.label === undefined || isRecord(body.label))) {
+    body.label = { strokeColor: body.strokeColor, ...(body.label ?? {}) };
+  }
   return foldLabel(body, type, existing);
 }
 
