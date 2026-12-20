@@ -1,3 +1,4 @@
+import { registerComments } from "../client/annotations/native-panel";
 import { discussionMessageSchema, discussionReplySchema } from "../src/protocol/discussion";
 import { MAX_REVIEW } from "../src/protocol/ops";
 import {commentDiff} from "../src/protocol/comments";
@@ -214,6 +215,7 @@ function launch(raw: string) {
             onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
               connect(editor, (s) => statusRef.current?.(s));
+              registerComments(() => comment());
               setReady(true);
             }}
             theme={theme}

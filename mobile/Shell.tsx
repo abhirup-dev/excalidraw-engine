@@ -1,3 +1,4 @@
+import { nativeComments } from "../client/annotations/native-panel";
 import React from "react";
 
 export function Header({
@@ -39,12 +40,12 @@ export function Header({
         </svg>
       </button>
       <ShareLink url={url} />
-      <button type="button" className="filled" aria-label="Comments" onClick={onComments}>
+      {!nativeComments && <button type="button" className="filled" aria-label="Comments" onClick={onComments}>
         <svg viewBox="0 0 24 24">
           <path d="M5 4h14q2 0 2 2v10q0 2-2 2h-8l-6 4v-4q-2 0-2-2V6q0-2 2-2ZM8 9h8m-8 4h5" />
         </svg>
         <span>Comments</span>
-      </button>
+      </button>}
     </header>
   );
 }

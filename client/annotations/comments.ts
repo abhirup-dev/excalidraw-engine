@@ -270,6 +270,7 @@ function mount(file: string, api: Editor) {
     camera0 = applied = undefined;
   }
   function usable(v: View) {
+    if (panel.native) return [v.width, v.height];
     if (panel.phone()) return [v.width, Math.max(80, v.height - panel.sheetHeight())];
     const panelWidth = matchMedia("(pointer:coarse) and (max-width:1100px)").matches
       ? Math.min(384, innerWidth * 0.44)

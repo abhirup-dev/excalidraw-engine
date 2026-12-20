@@ -1,9 +1,10 @@
 /// <reference lib="dom" />
 
+import { nativeComments, nativePanel } from "./native-panel";
 import css from "./comment-panel.css" with { type: "text" };
 import type { Message, Thread } from "./model";
 export type { Thread } from "./model";
-type State = {
+export type State = {
   threads: Thread[];
   active: string | null;
   composing: boolean;
@@ -14,7 +15,7 @@ type State = {
   layer: boolean;
   status: "" | "connecting" | "offline";
 };
-type Actions = {
+export type Actions = {
   previous(): void;
   undoJump(): boolean;
   close(): void;
@@ -80,6 +81,7 @@ function button(title: string, run: () => void, name?: Icon, caption = "", cls =
 }
 
 export function createPanel(root: ShadowRoot, actions: Actions) {
+  if (nativeComments) return nativePanel(actions);
   const style = element("style", "", css);
   const panel = element("aside", "comments");
   panel.hidden = true;
@@ -734,6 +736,7 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
       actions.resized();
   }
   return {
+    native: false,
     back,
     render,
     phone,
