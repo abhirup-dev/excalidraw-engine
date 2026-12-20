@@ -7,7 +7,7 @@ type Host = {
   boardPanel?: Actions;
   toggleBoardPanel?: () => void;
 };
-const host = window as Window & Host;
+const host = globalThis as typeof globalThis & Host;
 export const nativeComments = host.webkit?.messageHandlers?.boardComments;
 
 export function registerComments(toggle: () => void) {

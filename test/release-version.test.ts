@@ -59,3 +59,11 @@ test("staged bridge build embeds the stamped release version and rebuilds byte-i
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("the public comment panel can be imported without a browser", async () => {
+  const result = Bun.spawnSync([process.execPath, "-e", 'await import("./client/annotations/comment-panel.ts")'], {
+    cwd: repoRoot,
+  });
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+});
