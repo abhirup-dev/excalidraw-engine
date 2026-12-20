@@ -1,4 +1,17 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
 apply plugin: 'com.android.application'
+
+def engineVersion = new JsonSlurper().parse(rootProject.file('../../package.json')).version
+def tailnetSuffix = providers.environmentVariable('BOARDS_ANDROID_TAILNET_SUFFIX').orNull
+def emulatorAlias = providers.environmentVariable('BOARDS_ANDROID_EMULATOR_ALIAS').orNull
+if (tailnetSuffix != null && !(tailnetSuffix ==~ /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net/)) {
+    throw new GradleException('BOARDS_ANDROID_TAILNET_SUFFIX must be a lowercase MagicDNS tailnet name, such as example.ts.net')
+}
+if (emulatorAlias != null && (emulatorAlias != '1' || tailnetSuffix == null)) {
+    throw new GradleException('BOARDS_ANDROID_EMULATOR_ALIAS requires BOARDS_ANDROID_TAILNET_SUFFIX and must be 1 when set')
+}
 
 android {
     namespace = "dev.abhirup.agentboards"
@@ -8,7 +21,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 7
-        versionName "1.6"
+        versionName engineVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -17,11 +30,63 @@ android {
         }
     }
     buildTypes {
+        if (tailnetSuffix != null) {
+            tailnet {
+                initWith debug
+                applicationIdSuffix '.tailnet'
+                matchingFallbacks = ['debug']
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
+}
+
+// Keep the HTTP origin and allowlist out of Capacitor's shared sync output.
+abstract class GenerateTailnetConfig extends DefaultTask {
+    @Input abstract Property<String> getTailnetSuffix()
+    @Input abstract Property<Boolean> getEmulatorAlias()
+    @Input abstract Property<String> getApplicationId()
+    @InputFile abstract RegularFileProperty getCapacitorConfig()
+    @OutputDirectory abstract DirectoryProperty getAssets()
+    @OutputDirectory abstract DirectoryProperty getResources()
+
+    @TaskAction
+    void generate() {
+        def config = new JsonSlurper().parse(capacitorConfig.get().asFile)
+        config.appId = applicationId.get()
+        config.server = [androidScheme: 'http']
+        def asset = assets.file('capacitor.config.json').get().asFile
+        asset.parentFile.mkdirs()
+        asset.text = JsonOutput.toJson(config)
+
+        def network = resources.file('xml/tailnet_network_security.xml').get().asFile
+        network.parentFile.mkdirs()
+        def domains = ["<domain includeSubdomains=\"true\">${tailnetSuffix.get()}</domain>"]
+        if (emulatorAlias.get()) {
+            domains.add('<domain includeSubdomains="false">10.0.2.2</domain>')
+        }
+        network.text = """<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        ${domains.join('\n        ')}
+    </domain-config>
+</network-security-config>
+"""
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType('tailnet')) { variant ->
+    def generateConfig = tasks.register('generateTailnetConfig', GenerateTailnetConfig) {
+        it.capacitorConfig.set(layout.projectDirectory.file('src/main/assets/capacitor.config.json'))
+        it.applicationId.set(variant.applicationId)
+        it.tailnetSuffix.set(tailnetSuffix)
+        it.emulatorAlias.set(emulatorAlias == '1')
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(generateConfig) { it.assets }
+    variant.sources.res.addGeneratedSourceDirectory(generateConfig) { it.resources }
 }
 
 repositories {
