@@ -40,6 +40,7 @@ export const commands: Record<string, Spec> = {
     flags: changes,
     example: `'{"id":"box","type":"rectangle","x":0,"y":0}'`,
   }),
+  upload: spec("Upload an image and return its fileId for board image", { args: "FILE", example: "capture.png" }),
   image: spec("Place an uploaded image", {
     args: "JSON",
     flags: changes,
@@ -107,7 +108,7 @@ const argumentsHelp: Record<string, string> = {
   SOURCE: "Inline Mermaid source or - for stdin",
   NAME: "Checkpoint name",
   ACTION: "Service action (start, stop, restart or status)",
-  FILE: "Backup file path",
+  FILE: "Local file path",
   THREAD: "Comment thread ID",
   TEXT: "Reply text",
 };

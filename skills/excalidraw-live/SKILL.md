@@ -29,4 +29,4 @@ Save a checkpoint with `board snapshot before` ahead of large changes. Restore w
 
 ## Formats
 
-Use `board block put flow 'flowchart LR; A-->B'` for editable Mermaid. See [structured formats](references/visual-formats-structured.md) for diagram examples. Use `board image --help` to place an uploaded file ID. Use `board export --json` for a portable scene with image data.
+Use `board block put flow 'flowchart LR; A-->B'` for editable Mermaid. See [structured formats](references/visual-formats-structured.md) for diagram examples. For screenshot annotations, run `board upload capture.png --json` on the target board. Use the returned fileId in `board image '{"id":"shot","type":"image","fileId":"FILE_ID","x":0,"y":0,"width":1440,"height":900}'`. Preserve the screenshot aspect ratio. Add editable callouts after placing the image. Scale pixel coordinates by the displayed width divided by the original width, then add the image origin. Check the result in the viewer. Upload and placement are separate writes, so refresh the revision before a guarded placement. Use `board export --json` for a portable scene with image data.

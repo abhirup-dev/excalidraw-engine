@@ -188,23 +188,33 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
           string
         >
       )[cmd] ?? cmd;
-    const path =
-      host + "/v2/boards" + (board ? "/" + board + (route ? "/" + route : "") : "") + (query.size ? "?" + query : "");
+    const upload = cmd === "upload" ? Bun.file(pos[0]!) : undefined;
+    if (upload) {
+      check(await upload.exists(), "Image file does not exist");
+      check(upload.type.startsWith("image/") && upload.size > 0, "Expected a nonempty image file");
+    }
+    const path = upload
+      ? host + "/b/" + board + "/files"
+      : host + "/v2/boards" + (board ? "/" + board + (route ? "/" + route : "") : "") + (query.size ? "?" + query : "");
     const method =
       cmd === "archive"
         ? "DELETE"
         : ["home", "list", "status", "describe", "comments", "get", "export", "changes", "wait", "log"].includes(cmd)
           ? "GET"
           : "POST";
-    const body: Data | undefined = method === "POST" ? await payload(cmd, pos, o) : undefined;
+    const body: Data | undefined = method === "POST" && !upload ? await payload(cmd, pos, o) : undefined;
     const actor = settings.actorName;
     check(/^[\x20-\x7e]{1,128}$/.test(actor), "Set AGENT_BOARDS_ACTOR to 1–128 printable ASCII characters");
     let res: Response;
     try {
       res = await fetch(path, {
         method,
-        headers: { "content-type": "application/json", "x-client-id": "board-cli", "x-actor-name": actor },
-        ...(body ? { body: JSON.stringify(body) } : {}),
+        headers: {
+          "content-type": upload?.type ?? "application/json",
+          "x-client-id": "board-cli",
+          "x-actor-name": actor,
+        },
+        body: upload ?? (body ? JSON.stringify(body) : undefined),
         signal: AbortSignal.timeout(Number(o.timeout ?? 30000) + 5000),
         redirect: "error",
       });
@@ -243,6 +253,20 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         help: [hint],
       });
       return 1;
+    }
+    if (upload) {
+      const result = z
+        .object({
+          success: z.literal(true),
+          fileId: z.string().min(1),
+          hash: z.string().min(1),
+          size: z.literal(upload.size),
+          mime: z.string().startsWith("image/"),
+        })
+        .safeParse(data);
+      if (!result.success || result.data.fileId !== result.data.hash) throw invalid();
+      print({ board, ...result.data });
+      return 0;
     }
     if (!board) {
       const list = boardListSchema.safeParse(data);

@@ -1,3 +1,4 @@
+import { prepareElements } from "../src/board/editor-scene.ts";
 import { Registry } from "../src/sidecar/boards.ts";
 import { SqliteStore } from "../src/core/store.ts";
 import { afterAll, beforeEach, expect, test } from "bun:test";
@@ -557,4 +558,44 @@ test("repeated v1 image reads reuse the encoding until a hash changes", () => {
   blobs.attach("alpha", "image", blobs.put(GIF, "image/gif").hash);
   expect(fileEntry(blobs, "alpha", "image")?.mimeType).toBe("image/gif");
   expect(reads).toBe(2);
+});
+
+test("board upload and image place local screenshot bytes on the linked board", async () => {
+  const boards = new Registry(
+    (raw) => prepareElements(raw),
+    () => {},
+    { store: new SqliteStore(db), blobs },
+  );
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    websocket: { message() {} },
+    fetch: sidecarFetch(boards, "", () => {}, { blobs: blobRoutes(blobs, boards) }),
+  });
+  const run = async (...args: string[]) => {
+    const child = Bun.spawn([
+      process.execPath,
+      "cli/board.ts",
+      ...args,
+      "--target",
+      server.url.origin + "/b/alpha",
+      "--json",
+    ]);
+    const out = await new Response(child.stdout).text();
+    expect(await child.exited, out).toBe(0);
+    return JSON.parse(out);
+  };
+  try {
+    const path = join(root, "screen capture.png");
+    writeFileSync(path, PNG);
+    const { fileId } = await run("upload", path);
+    expect(blobs.file("alpha", fileId)?.hash).toBe(fileId);
+    expect(blobs.file("beta", fileId)).toBeFalsy();
+    await run("image", JSON.stringify({ type: "image", id: "shot", x: 0, y: 0, width: 100, height: 80, fileId }));
+    expect((await run("describe")).elements).toContainEqual(
+      expect.objectContaining({ id: "shot", type: "image", fileId }),
+    );
+  } finally {
+    server.stop(true);
+  }
 });
