@@ -11,7 +11,7 @@ const points = (p: unknown): [number, number][] | undefined =>
 const isRecord = (v: unknown): v is Input => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** Label styling given at the top level of a shape; Excalidraw only draws it on the label. */
-const LABEL_KEYS = ["fontSize", "verticalAlign", "textAlign"] as const;
+const LABEL_KEYS = ["fontSize", "fontFamily", "verticalAlign", "textAlign"] as const;
 
 /** A frame title is `name`. Any other shape's `text` is its label, and top-level label styling belongs on that label. */
 function foldLabel(el: Input, type: string | undefined, existing?: Input): Input {
@@ -19,7 +19,7 @@ function foldLabel(el: Input, type: string | undefined, existing?: Input): Input
   if (!type || type === "text") return el;
   const text = typeof el.text === "string" && el.text ? el.text : undefined;
   const styles = LABEL_KEYS.filter((k) => el[k] !== undefined);
-  if (text === undefined && !styles.length) return el;
+  if (text === undefined && !styles.length && !isRecord(el.label)) return el;
   const prior = isRecord(existing?.label) ? existing.label : undefined;
   const own = isRecord(el.label) ? el.label : undefined;
   if (text === undefined && !prior && !own) return el;

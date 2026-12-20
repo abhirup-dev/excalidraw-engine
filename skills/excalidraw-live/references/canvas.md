@@ -8,10 +8,12 @@ Set `BOARD` and `BOARD_URL`, or pass `--board NAME --target http://host:3077`. U
 
 - Give every element, arrows included, an `id` that says what it is (`api`, `api-db`). `add` refuses
   an id that already exists: change it with `update`.
-- `"text"` on a shape is its label. `fontSize`, `verticalAlign` (`top`/`middle`/`bottom`) and
+- `"text"` on a shape is its label. `fontFamily`, `fontSize`, `verticalAlign` (`top`/`middle`/`bottom`) and
   `textAlign` (`left`/`center`/`right`) next to it style the label.
-  On an imported scene, update an existing bound label using the text element ID whose `containerId`
-  points to that shape or arrow.
+  If `board get ID --json` shows a nested `label`, update its owner with
+  `board update ID '{"label":{"fontFamily":3}}'`. Omitted label fields are preserved.
+  Use `{"label":null}` to remove it. Generated children such as `ID-label` and `ID:label`
+  appear in exports only. For a separately addressable imported text element, use its own ID.
 - Arrows: for `add`, bind to shapes with `startElementId` / `endElementId`. To change a binding with
   `update`, use `"start":{"id":"shape-id"}` or `"end":{"id":"shape-id"}`.
   Set `"elbowed":true` and relative `points` in the same edit for a custom route. The router

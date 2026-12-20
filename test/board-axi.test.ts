@@ -360,3 +360,35 @@ test("invalid reads and mismatched receipts never look like successful commands"
     api.stop(true);
   }
 });
+
+test("partial label edits preserve bound text through preview and commit", async () => {
+  const scope = ["--board", "label-edit", "--json"];
+  const command = async (...args: string[]) => {
+    const response = await run([...args, ...scope]);
+    expect(response.code).toBe(0);
+    return JSON.parse(response.text);
+  };
+  await command("create");
+  await command(
+    "add",
+    JSON.stringify({
+      id: "box",
+      type: "rectangle",
+      x: 0,
+      y: 0,
+      text: "Keep me",
+      fontFamily: "helvetica",
+      fontSize: 22,
+    }),
+  );
+  const label = async () => (await command("get", "box")).element.label;
+  const edit = ["update", "box", '{"label":{"fontFamily":3}}'];
+  const preview = await command(...edit, "--dry-run");
+  expect(await label()).toMatchObject({ text: "Keep me", fontSize: 22, fontFamily: 2 });
+  await command(...edit);
+  const expected = { text: "Keep me", fontSize: 22, fontFamily: 3 };
+  expect(await label()).toMatchObject(expected);
+  expect(preview.elements).toContainEqual(expect.objectContaining(expected));
+  await command("update", "box", '{"label":null}');
+  expect(await label()).toBeUndefined();
+});
