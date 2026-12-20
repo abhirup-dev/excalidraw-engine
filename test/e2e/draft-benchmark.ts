@@ -44,7 +44,7 @@ async function web(i: number, expectedRev?: number) {
   const result = await registry.v2Transact(editor, {
     type: "tx",
     board,
-    id: "web-" + i,
+    id: `web-${i}`,
     ops: [{ op: "set", id: "probe", fields: { x: i } }],
   });
   assert.equal(result.type, "ack");
@@ -55,10 +55,10 @@ async function agent(i: number, n: number) {
   const t = performance.now();
   const response = await agentApi(
     registry,
-    new Request(engine.origin + "/v2/boards/large/update", {
+    new Request(`${engine.origin}/v2/boards/large/update`, {
       method: "POST",
-      headers: { "x-client-id": "agent-" + n, "content-type": "application/json" },
-      body: JSON.stringify({ id: "edit-" + i + "-" + n, target: "probe", fields: { y: 100 * i + n } }),
+      headers: { "x-client-id": `agent-${n}`, "content-type": "application/json" },
+      body: JSON.stringify({ id: `edit-${i}-${n}`, target: "probe", fields: { y: 100 * i + n } }),
     }),
     board,
     "update",
@@ -99,7 +99,9 @@ try {
   for (let i = 23; i <= 43; i++) {
     // Hold the first conversion so HTTP body parsing cannot let the editor jump the queue.
     const count = i === 43 ? 10 : 6;
-    const expectedRev = store.board(board)!.rev + count + 1;
+    const row = store.board(board);
+    assert.ok(row);
+    const expectedRev = row.rev + count + 1;
     const started = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
     gate = { started: started.resolve, hold: release.promise };
