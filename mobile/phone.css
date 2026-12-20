@@ -21,7 +21,7 @@
   #app > header .title strong {
     min-width: 0;
   }
-  #app > header .title small {
+  #app > header .title .sync-trigger {
     max-width: 45%;
     flex-shrink: 0;
   }

@@ -241,3 +241,13 @@ form.launch input[aria-invalid="true"] {
 .sync-panel dt { color: var(--ab-muted); }
 .sync-panel dd { margin: 0; max-width: 42vw; text-align: right; }
 .sync-panel button { background: var(--ab-tonal); color: var(--ab-on-tonal); }
+.sync-panel input {
+  width: 100%;
+  margin-bottom: 14px;
+  padding: 12px;
+  font: inherit;
+  background: var(--ab-surface);
+  border: 1px solid var(--ab-line);
+  border-radius: 8px;
+  color: inherit;
+}

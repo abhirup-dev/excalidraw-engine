@@ -3,12 +3,14 @@ import React from "react";
 export function Header({
   children,
   sync,
+  url,
   onFit,
   onComments,
   onBack,
 }: {
   children: React.ReactNode;
   sync: React.ReactNode;
+  url: string;
   onBack: () => void;
   onFit: () => void;
   onComments: () => void;
@@ -36,6 +38,7 @@ export function Header({
           <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5M8 8h8v8H8z" />
         </svg>
       </button>
+      <ShareLink url={url} />
       <button type="button" className="filled" aria-label="Comments" onClick={onComments}>
         <svg viewBox="0 0 24 24">
           <path d="M5 4h14q2 0 2 2v10q0 2-2 2h-8l-6 4v-4q-2 0-2-2V6q0-2 2-2ZM8 9h8m-8 4h5" />
@@ -89,5 +92,61 @@ export function Launch({ onSubmit }: { onSubmit: (raw: string) => boolean }) {
       )}
       <button type="submit">Open board</button>
     </form>
+  );
+}
+
+function ShareLink({ url }: { url: string }) {
+  const panel = React.useRef<HTMLDialogElement>(null);
+  const field = React.useRef<HTMLInputElement>(null);
+  const [feedback, setFeedback] = React.useState("");
+  const canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href;
+  const address = canonical && new URL(canonical).pathname === new URL(url).pathname ? canonical : url;
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(address).hostname);
+  const select = () => {
+    field.current?.focus();
+    field.current?.select();
+  };
+  async function copy() {
+    select();
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(address);
+      else if (!document.execCommand("copy")) throw Error();
+      setFeedback("Link copied");
+    } catch {
+      setFeedback("Use your device’s Copy command on the selected link.");
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="tonal"
+        aria-label="Share board"
+        title="Share board"
+        onClick={() => {
+          setFeedback("");
+          panel.current?.showModal();
+          select();
+        }}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2" />
+        </svg>
+      </button>
+      <dialog className="sync-panel" ref={panel} aria-labelledby="share-heading">
+        <form method="dialog">
+          <h2 id="share-heading">Share board</h2>
+          <button type="submit">Close</button>
+        </form>
+        <p>
+          {local ? "This address works only on this device." : "Anyone who can reach this engine can edit this board."}
+        </p>
+        <input aria-label="Board address" ref={field} readOnly value={address} onClick={select} />
+        <button type="button" onClick={copy}>
+          Copy link
+        </button>
+        <p aria-live="polite">{feedback}</p>
+      </dialog>
+    </>
   );
 }

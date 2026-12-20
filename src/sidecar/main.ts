@@ -20,7 +20,7 @@ import { Registry, WriteTooLarge } from "./boards.ts";
 import { type SocketData, sidecarFetch } from "./http.ts";
 import { acquireLock, LockHeld, lockPath, setLockPort } from "./lock.ts";
 import { type RawElement, withSeeds } from "./seeds.ts";
-import { probeTailnet, probeTailnetSync, type Tailnet } from "./tailnet.ts";
+import { boardOrigin, probeTailnet, probeTailnetSync, type Tailnet } from "./tailnet.ts";
 import { V2Server } from "./v2.ts";
 import { parseDiscussion } from "./viewer.ts";
 
@@ -163,6 +163,7 @@ export function startEngine(config = runtimeConfig()) {
   };
   const fetch = sidecarFetch(boards, settings.allowedOrigins, log.debug, {
     hosts: extraHosts,
+    shareOrigin: () => config.publicOrigin ?? (net && servers.has(net.ip) ? boardOrigin(boundPort, null, net) : undefined),
     viewerDir: config.viewerDir,
     blobs: blobRoutes(blobs, boards),
   });

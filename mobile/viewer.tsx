@@ -179,7 +179,7 @@ function launch(raw: string) {
     const [ready, setReady] = React.useState(false);
     return (
       <React.Fragment>
-        <Header sync={<SyncStatus status={status} recoveries={recoveries} />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
+        <Header url={url} sync={<SyncStatus status={status} recoveries={recoveries} />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
           {ready ? (
             <Contents board={board} api={api} register={registerContents} fit={fit} />
           ) : (

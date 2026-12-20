@@ -649,7 +649,7 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
 
 test("sync details export only this board's recovered edits after a reload", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "mobile-sync-"));
-  const engine = await spawnEngine(scratch,{env:{AGENT_BOARDS_VIEWER_DIR:buildDir!}});
+  const engine = await spawnEngine(scratch,{env:{AGENT_BOARDS_VIEWER_DIR:buildDir!,AGENT_BOARDS_PUBLIC_ORIGIN:"http://box.test:3077"}});
   const page = await browser.newPage({ viewport:{width:390,height:844},colorScheme:"dark" });
   try {
     await fetch(engine.base+"/v2/boards/sync",{method:"POST"});
@@ -674,6 +674,9 @@ test("sync details export only this board's recovered edits after a reload", asy
     });
     await page.reload();
     await live.waitFor({timeout:10000});
+    await page.getByRole("button",{name:"Share board"}).click();
+    expect(await page.getByLabel("Board address").inputValue()).toBe("http://box.test:3077/b/sync");
+    await page.keyboard.press("Escape");
     await page.getByRole("button",{name:/Sync details/}).click();
     const panel=page.getByRole("dialog",{name:"Board sync"});
     await panel.getByText("Pending changes").waitFor();

@@ -27,6 +27,7 @@ export type SocketData = { readonly tailscale?: string } & (
 export interface FetchOptions {
   readonly identity?: ReturnType<typeof peerLookup>;
   /** Extra host names this engine answers to (Tailscale IP, MagicDNS name, short name), without port. */
+  readonly shareOrigin?: () => string | undefined;
   readonly hosts?: () => Iterable<string>;
   /** The built web viewer; without it, browsers get no viewer pages. */
   readonly viewerDir?: string;
@@ -188,7 +189,8 @@ export function sidecarFetch(
           return reject("Board not found", 404);
         }
         if (!isLocalBoardId(id) || !boards.exists(id)) return reject("Board not found", 404);
-        return boardPage(opts.viewerDir, host);
+        const origin = LOOPBACK_HOSTS.includes(new URL(req.url).hostname) ? opts.shareOrigin?.() : undefined;
+        return boardPage(opts.viewerDir, host, origin && new URL("/b/" + id, origin).href);
       }
       const asset = await viewerAsset(opts.viewerDir, pathname, host, req.headers);
       if (asset) return asset;

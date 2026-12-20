@@ -70,14 +70,18 @@ export async function viewerAsset(
 }
 
 /** The viewer page for one board. */
-export async function boardPage(root: string, host: string): Promise<Response> {
+export async function boardPage(root: string, host: string, shareUrl?: string): Promise<Response> {
   const file = Bun.file(join(root, "index.html"));
   if (!(await file.exists()))
     return new Response("The web viewer is not built. Run: (cd mobile && bun run build)\n", {
       status: 503,
       headers: { "Content-Type": "text/plain; charset=utf-8" },
     });
-  return new Response(file, { headers: headers(host, "text/html; charset=utf-8") });
+  const page = new Response(file, { headers: headers(host, "text/html; charset=utf-8") });
+  if (!shareUrl) return page;
+  return new HTMLRewriter().on("head", {
+    element(head) { head.append(`<link rel="canonical" href="${esc(shareUrl)}">`, { html: true }); },
+  }).transform(page);
 }
 
 const esc = (s: string) =>
