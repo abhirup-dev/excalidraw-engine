@@ -4,7 +4,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { complete } from "../src/core/ingest.ts";
-import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
+import { type CanonicalElement, MAX_MESSAGE_BYTES, type ServerMessage, serverMessageProblems } from "../src/protocol/index.ts";
 import { Registry } from "../src/sidecar/boards.ts";
 import { UNDO_DEPTH } from "../src/sidecar/undo.ts";
 import { rect, startEngine, until } from "./support/v2-engine.ts";
@@ -225,6 +225,61 @@ test("undoGroup makes one step; a new tx clears redo; blocks undo too", async ()
   expect(blk()?.source).toBe("graph TD; A-->B");
   await step(a, "grp", "undo");
   expect(blk()).toBeUndefined();
+});
+
+test.each(["undo", "redo"] as const)("oversized grouped %s leaves the board and its history step intact", async (direction) => {
+  const board = `limit-${direction}`;
+  const a = await session(`a-${board}`);
+  const b = await session(`b-${board}`, []);
+  const note = "é".repeat(1_100_000);
+  expect(note.length * 2).toBeLessThan(MAX_MESSAGE_BYTES);
+  expect(Buffer.byteLength(note) * 2).toBeGreaterThan(MAX_MESSAGE_BYTES);
+  const data = (id: string, text: string) => set(id, { customData: { note: text } });
+  try {
+    await subscribe(a, board);
+    await subscribe(b, board);
+    await tx(b, board, [create("one"), create("two")]);
+    if (direction === "undo") {
+      for (const id of ["one", "two"]) await tx(b, board, [data(id, note)]);
+    }
+    for (const id of ["one", "two"])
+      await tx(a, board, [data(id, direction === "undo" ? "small" : note)], { undoGroup: "group" });
+    if (direction === "redo") await step(a, board, "undo");
+
+    const row = boards.revision(board)!;
+    // Drain the writer's deltas before verifying that the rejected step publishes nothing.
+    await b.next((m) => m.type === "delta" && m.rev === row.rev, "last committed delta");
+    const store = boards.read(board).canon;
+    const receipts = store.audit(board, 0, 20).map((t) => t.txId);
+    const storedBefore = [store.element(board, "one"), store.element(board, "two")];
+    const mark = b.inbox.length;
+    const rejected = await step(a, board, direction);
+    expect(rejected.after.map((m) => m.type)).toEqual(["history"]);
+    expect(serverMessageProblems(rejected.history)).toEqual([]);
+    expect(rejected.history).toMatchObject({
+      canUndo: direction === "undo",
+      canRedo: direction === "redo",
+      error: expect.stringContaining(`${MAX_MESSAGE_BYTES} bytes`),
+    });
+    expect(rejected.history.error).toContain("make smaller edits manually");
+    expect(boards.revision(board)).toEqual(row);
+    expect(store.audit(board, 0, 20).map((t) => t.txId)).toEqual(receipts);
+    expect([store.element(board, "one"), store.element(board, "two")]).toEqual(storedBefore);
+    b.send({ type: "ping", t: 1 });
+    await b.next((m) => m.type === "pong", "peer pong", mark);
+    expect(b.inbox.slice(mark).map((m) => m.type)).toEqual(["pong"]);
+
+    // Once a later writer owns one field, the retained step may revert the other within the limit.
+    await tx(b, board, [data("one", "peer")]);
+    const retried = await step(a, board, direction);
+    expect(retried.history).not.toHaveProperty("error");
+    expect(retried.after.map((m) => m.type)).toEqual(["delta", "history"]);
+    expect(stored(board, "one")?.customData).toEqual({ note: "peer" });
+    expect(stored(board, "two")?.customData).toEqual({ note });
+  } finally {
+    a.ws.close();
+    b.ws.close();
+  }
 });
 
 test(`the undo stack keeps the last ${UNDO_DEPTH} steps`, async () => {

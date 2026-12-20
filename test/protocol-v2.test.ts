@@ -109,6 +109,7 @@ const validServer: ServerMessage[] = [
   { type: "presence", board: "b", session: "s2", client, left: true },
   { type: "camera", board: "b", x: 0, y: 0, zoom: 1 },
   { type: "history", board: "b", canUndo: true, canRedo: false },
+  { type: "history", board: "b", canUndo: true, canRedo: false, error: "Undo exceeds the message limit" },
   { type: "ping" },
 ];
 
@@ -216,6 +217,7 @@ describe("server messages", () => {
     ["nack without retryable", { type: "nack", board: "b", id: "t", code: "invalid", message: "" }, /retryable/],
     ["presence without session", { type: "presence", board: "b", client }, /session/],
     ["history without flags", { type: "history", board: "b" }, /canUndo/],
+    ["history with a non-text error", { type: "history", board: "b", canUndo: true, canRedo: false, error: 413 }, /error/],
     ["unknown type", { type: "scene", board: "b" }, /unknown message type/],
   ];
   for (const [name, value, why] of invalid)

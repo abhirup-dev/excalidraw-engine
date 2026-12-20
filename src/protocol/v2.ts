@@ -227,6 +227,8 @@ export type ServerMessage =
       readonly canRedo: boolean;
       /** Ids this undo or redo deleted although another client had changed them since. */
       readonly conflict?: readonly string[];
+      /** Why the requested undo or redo failed. The step stays available. */
+      readonly error?: string;
     }
   | { readonly type: "ping" | "pong"; readonly t?: number };
 
@@ -489,6 +491,7 @@ export function serverMessageProblems(value: unknown): string[] {
         p.push("canUndo/canRedo: expected booleans");
       if (m.conflict !== undefined && !(Array.isArray(m.conflict) && m.conflict.every(isId)))
         p.push("conflict: expected an array of ids");
+      if (m.error !== undefined && typeof m.error !== "string") p.push("error: expected text");
       return p;
     case "ping":
     case "pong":

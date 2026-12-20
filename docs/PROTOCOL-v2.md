@@ -64,7 +64,7 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `nack` | `board`, `id`, `code`, `message`, `retryable`, `rev?` | Nothing was applied. |
 | `presence` | `board`, `session`, `client`, presence fields, `left?` | Another session's presence; `left: true` drops it. |
 | `camera` | `board`, shot fields | Agent-directed viewport move. Not stored. |
-| `history` | `board`, `canUndo`, `canRedo`, `conflict?` | For `server-undo` sessions only: after each of its `tx` (after the `ack`/`nack`) and in answer to each `undo`/`redo`. `conflict`: ids the undo or redo deleted although another client had changed them since. |
+| `history` | `board`, `canUndo`, `canRedo`, `conflict?`, `error?` | For `server-undo` sessions only: after each of its `tx` (after the `ack`/`nack`) and in answer to each `undo`/`redo`. `conflict`: ids the undo or redo deleted although another client had changed them since. |
 | `ping`, `pong` | `t?` | |
 
 ### Ops (inside `tx`)
@@ -116,6 +116,9 @@ including after a resume with no changes. Expiry leaves the committed scene inta
   its inverse onto the redo stack; `redo` mirrors it. The transaction has no client tx id, so every subscriber, the
   requester included, gets it as a `delta` (in revision order like any other); then the requester gets `history`.
   With nothing to undo or redo the answer is only `history`.
+  A refused step returns `history.error` with the reason and unchanged stack flags. Show the error
+  and leave the session connected. The engine retains the entire step for a later retry and
+  publishes no delta. A grouped step must fit in one delta.
 - Undo reverts only that client's own edits. A set keeps only the fields this client was the last to set; ops on an
   element another client has since deleted are dropped; undoing a create or restore always deletes the element,
   even one another client has changed since (later arrival wins; its id is listed in `history.conflict`, decision
@@ -327,7 +330,9 @@ The web comment panel sends `{epoch, version, requestId, ops, labels}` to
 `comment.put` supplies one thread with its messages, `comment.resolve` sets its resolved flag,
 and `comment.delete` removes the thread. The engine compares the discussion version, commits
 the changes in the board queue and advances the board revision once. A stale version returns
-the current discussion with `conflict:true`.
+the current discussion with `conflict:true`. A size refusal returns `{review, rejected, error}`
+only to the sender. Match `rejected` to the pending request ID, keep the draft and show the error.
+Do not replay the rejected change automatically. The discussion version and board revision stay unchanged.
 
 ### HTTP bootstrap
 

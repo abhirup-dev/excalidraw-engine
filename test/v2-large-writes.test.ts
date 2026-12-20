@@ -12,11 +12,13 @@ import { Session } from "../client/session.ts";
 import { run } from "../src/board/cli.ts";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { BlobStore } from "../src/core/blobs.ts";
+import { Comments } from "../src/core/comments.ts";
 import { complete } from "../src/core/ingest.ts";
 import { openDatabase } from "../src/core/schema.ts";
 import { SqliteStore } from "../src/core/store.ts";
 import { MAX_OPS } from "../src/core/tx.ts";
 import { MAX_ID_LENGTH, MAX_MESSAGE_BYTES, type ServerMessage, serverMessageProblems } from "../src/protocol/index.ts";
+import { blobRoutes } from "../src/sidecar/blob-routes.ts";
 import { Registry, type V2Sub } from "../src/sidecar/boards.ts";
 import { startEngine, until } from "./support/v2-engine.ts";
 
@@ -26,6 +28,7 @@ const dir = mkdtempSync(join(tmpdir(), "v2-large-"));
 const db = openDatabase(join(dir, "boards.db"));
 const store = new SqliteStore(db);
 const blobs = new BlobStore(db, join(dir, "blobs"));
+const comments = new Comments(store);
 const boards = new Registry(
   async (raw) => {
     const prepared = await prepareElements(raw);
@@ -44,7 +47,7 @@ const boards = new Registry(
       : prepared;
   },
   () => {},
-  { store, blobs },
+  { store, blobs, comments },
 );
 const engine = startEngine(boards);
 afterAll(() => {
@@ -168,6 +171,7 @@ async function cli(args: string[], stdin: string, board: string) {
 /** A session on the real /v2 socket. */
 type Msg = ServerMessage & Record<string, unknown>;
 type Delta = Extract<ServerMessage, { type: "delta" }>;
+type Snapshot = Extract<ServerMessage, { type: "snapshot" }>;
 async function session(id: string) {
   const ws = new WebSocket(engine.url);
   const inbox: Msg[] = [];
@@ -735,6 +739,115 @@ test("legacy snapshot metadata stays on part one and has a bounded HTTP recovery
     }
   }
 }, 20_000);
+
+/** Load multibyte blocks that leave exactly enough room for the supplied metadata. */
+function fillSnapshotMetadata(board: string, extra: Partial<Pick<Snapshot, "files" | "comments">>) {
+  const blocks = range(43).map((i) => ({
+    id: `diagram${i}`,
+    source: i < 42 ? "é".repeat(49_000) : "",
+    x: 0,
+    y: 0,
+    members: [`diagram${i}:node`],
+  }));
+  const snapshot = {
+    type: "snapshot",
+    board,
+    epoch: store.board(board)!.epoch,
+    rev: Number.MAX_SAFE_INTEGER,
+    part: Number.MAX_SAFE_INTEGER,
+    parts: Number.MAX_SAFE_INTEGER,
+    elements: [],
+    blocks,
+    files: {},
+    comments: [],
+    ...extra,
+  };
+  const remaining = MAX_MESSAGE_BYTES - Buffer.byteLength(JSON.stringify(snapshot));
+  blocks[42]!.source = "é".repeat(Math.floor(remaining / 2)) + "x".repeat(remaining % 2);
+  expect(Buffer.byteLength(JSON.stringify(snapshot))).toBe(MAX_MESSAGE_BYTES);
+  expect(JSON.stringify(snapshot).length).toBeLessThan(MAX_MESSAGE_BYTES);
+  for (const block of blocks) store.putBlock(board, block, 0);
+}
+
+test("a discussion write at the UTF-8 metadata limit succeeds and a larger one rolls back", async () => {
+  const board = await create();
+  const who = { client: "reviewer", actor: { kind: "human" } } as const;
+  const thread = {
+    id: "topic",
+    ids: ["shape"],
+    messages: [{ id: "reply", text: "議論", created: 1, links: [], author: who.actor }],
+    resolved: false,
+    created: 1,
+  };
+  fillSnapshotMetadata(board, { comments: [thread] });
+  const watch = await watcher("watch-discussion", board);
+  const peer = { send() {}, close() {} };
+  const live = boards.reviewerSubscribe(board, peer);
+  try {
+    const put = (version: number, text: string, label: string) =>
+      live.changeComments(
+        {
+          version,
+          ops: [{ op: "comment.put", thread: { ...thread, messages: [{ ...thread.messages[0]!, text }] } }],
+          labels: { shape: label },
+        },
+        who,
+      );
+    const initial = await put(0, "議論", "before");
+    expect(initial.conflict).toBe(false);
+    expect(watch.deltas()).toHaveLength(1);
+    const row = store.board(board);
+    const receipts = audit(board);
+    await expect(put(1, "議論x", "after")).rejects.toThrow("snapshot metadata");
+    expect(store.board(board)).toEqual(row);
+    expect(comments.read(board)).toEqual(initial.review);
+    expect(audit(board)).toEqual(receipts);
+    expect(watch.deltas()).toHaveLength(1);
+
+    expect((await put(1, "議", "after")).conflict).toBe(false);
+    expect(watch.deltas()).toHaveLength(2);
+  } finally {
+    boards.reviewerUnsubscribe(board, peer);
+    boards.v2Unsubscribe(watch.sub);
+  }
+});
+
+test("an upload that exceeds the UTF-8 metadata limit leaves the previous file and receipt intact", async () => {
+  const board = await create();
+  const initial = blobs.put(png(1), "image/png");
+  fillSnapshotMetadata(board, { files: { pic: initial } });
+  const watch = await watcher("watch-file", board);
+  const route = blobRoutes(blobs, boards);
+  const upload = (body: Uint8Array<ArrayBuffer>) =>
+    route(
+      new Request(`http://localhost/b/${board}/files?fileId=pic`, {
+        method: "POST",
+        headers: { "content-type": "image/png" },
+        body,
+      }),
+    );
+  try {
+    expect((await upload(png(1)))?.status).toBe(200);
+    const row = store.board(board);
+    const ref = blobs.file(board, "pic");
+    const receipts = audit(board);
+    const before = db.query("SELECT count(*) AS n FROM blobs").get();
+    const result = (await upload(new Uint8Array([...png(2), 0])))!;
+    expect(result.status).toBe(413);
+    expect(await result.json()).toMatchObject({ success: false, error: expect.stringContaining("snapshot metadata") });
+    expect(store.board(board)).toEqual(row);
+    expect(blobs.file(board, "pic")).toEqual(ref);
+    expect(db.query("SELECT count(*) AS n FROM blobs").get()).toEqual(before);
+    expect(audit(board)).toEqual(receipts);
+    expect(watch.deltas()).toHaveLength(1);
+
+    expect((await upload(png(2)))?.status).toBe(200);
+    expect(blobs.file(board, "pic")?.hash).not.toBe(ref?.hash);
+    expect(watch.deltas()).toHaveLength(2);
+  } finally {
+    boards.v2Unsubscribe(watch.sub);
+  }
+});
 
 test("a paused TCP reader does not block healthy sockets from receiving an 80 MB snapshot", async () => {
   const board = await create();

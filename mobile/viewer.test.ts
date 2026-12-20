@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Page, type WebSocketRoute } from "playwright";
 import { spawnEngine } from "../test/support/engine-process";
 import { chromiumExecutable } from "../test/support/chromium";
 
@@ -489,6 +489,63 @@ test("phone and tablet sync drawing, edits, comments and reload through the dire
     await rm(scratch, { recursive: true, force: true });
   }
 }, 60000);
+
+test("discussion quota rejection saves the draft and ignores a stale reply to it", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "mobile-discussion-limit-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  const page = await browser.newPage();
+  try {
+    const url = `${engine.base}/b/discussion-limit`;
+    expect((await fetch(`${engine.base}/v2/boards/discussion-limit`, { method: "POST" })).status).toBe(201);
+    const key = `agentboards:review:v1:${url}`;
+    const review = { version: 4, value: null, epoch: "epoch" };
+    const connection = Promise.withResolvers<WebSocketRoute>();
+    const attempts: string[] = [];
+    await page.routeWebSocket("**/v2/boards/discussion-limit/discussion", (route) => {
+      route.onMessage((frame) => attempts.push(String(frame)));
+      route.send(JSON.stringify({ review }));
+      connection.resolve(route);
+    });
+    await page.goto(url);
+    const route = await connection.promise;
+    await page.waitForFunction(() => window.reviewConnecting === false);
+
+    const submit = (text: string) =>
+      page.evaluate(({ key, text }) => {
+        const value = JSON.stringify({ threads: [{ id: "t", ids: [], resolved: false, created: 1,
+          messages: [{ id: "m", text, created: 1, links: [] }] }], labels: {} });
+        if (!window.submitReview?.(value)) throw new Error("Discussion submission failed");
+        localStorage.setItem(key, value);
+        return value;
+      }, { key, text });
+    const storage = () => page.evaluate((key) => ({
+      review: localStorage.getItem(key),
+      pending: localStorage.getItem(`${key}:pending`),
+      recovered: Object.keys(localStorage).filter((k) => k.startsWith(`${key}:conflict:`)).map((k) => localStorage.getItem(k)),
+    }), key);
+    await submit("first draft");
+    const first = await eventually("first draft sent", async () => attempts[0], Boolean);
+    const rejected = JSON.parse(first).requestId;
+    const refusal = { review, rejected, error: "Change exceeds the v2 message limit" };
+    route.send(JSON.stringify(refusal));
+    await page.getByRole("alert").filter({ hasText: "Your draft was saved locally." }).waitFor({ timeout: 3_000 });
+    expect(await storage()).toEqual({ review: null, pending: null, recovered: [first] });
+
+    const value = await submit("next draft");
+    const next = await eventually("next draft sent", async () => attempts[1], Boolean);
+    const accepted = JSON.parse(next).requestId;
+    expect(accepted).not.toBe(rejected);
+    route.send(JSON.stringify({ ...refusal, review: { ...review, version: 1 } }));
+    route.send(JSON.stringify({ review: { ...review, version: 5, value }, accepted }));
+    await eventually("new draft acknowledged", storage, (state) => state.pending === null);
+    expect(await storage()).toEqual({ review: value, pending: null, recovered: [first] });
+    expect(attempts).toEqual([first, next]);
+  } finally {
+    await page.close();
+    await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("Capacitor cold start, warm board switch and invalid links use the same isolated editor", async () => {
   const scratch=await mkdtemp(join(tmpdir(),"native-viewer-"));

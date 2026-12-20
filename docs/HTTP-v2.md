@@ -79,7 +79,9 @@ POST `snapshot` with `name` to save. POST `restore-snapshot` with `name`,
 the same read. For example, submit `{"id":"clear-1","ifEpoch":"E","ifRev":2}`
 to `clear` after replacing E with the current epoch. An incomplete pair returns
 409 `precondition_required`. Only use `force: true` for intentional unconditional writes. Upload image bytes to `POST /b/ID/files?fileId=F` before using
-`image` with an image `element` referencing F.
+`image` with an image `element` referencing F. HTTP 413 can mean the file exceeds the
+upload limit or that adding its reference would exceed the snapshot metadata budget.
+Read the response before retrying. The board revision and file mapping stay unchanged.
 
 `DELETE /v2/boards/ID` archives the board. `POST /v2/boards/ID/restore`
 reactivates it under a new epoch. Neither is a named snapshot operation.

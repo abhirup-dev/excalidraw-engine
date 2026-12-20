@@ -16,7 +16,7 @@ import { logger } from "../log/log.mjs";
 import type { Author } from "../protocol/index.ts";
 import { BUILD } from "../version.ts";
 import { blobRoutes } from "./blob-routes.ts";
-import { Registry } from "./boards.ts";
+import { Registry, WriteTooLarge } from "./boards.ts";
 import { type SocketData, sidecarFetch } from "./http.ts";
 import { acquireLock, LockHeld, lockPath, setLockPort } from "./lock.ts";
 import { type RawElement, withSeeds } from "./seeds.ts";
@@ -129,6 +129,17 @@ export function startEngine(config = runtimeConfig()) {
         if (!conflict) for (const peer of discussion.live.reviewers) if (peer !== ws) peer.send(JSON.stringify(frame));
       })
       .catch((error) => {
+        if (error instanceof WriteTooLarge) {
+          const { version, value } = comments.read(board);
+          ws.send(
+            JSON.stringify({
+              review: { version, value, epoch: discussion.epoch },
+              rejected: msg.requestId,
+              error: error.message,
+            }),
+          );
+          return;
+        }
         log(`${board} discussion refused: ${String(error)}`);
         ws.close(4000, "Invalid discussion");
       });

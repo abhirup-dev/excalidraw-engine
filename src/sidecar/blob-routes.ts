@@ -5,7 +5,7 @@
 //   POST /b/<board>/files[?fileId=]  raw image body (Content-Type image/*) or JSON {dataURL[, fileId]}
 // The handler answers null for any other path.
 import { restAuthor } from "../board/http.ts";
-import type { Registry } from "./boards.ts";
+import { type Registry, WriteTooLarge } from "./boards.ts";
 import { isBoardId } from "../protocol/index.ts";
 import { BlobError, type BlobStore, isFileId } from "../core/blobs.ts";
 import { decodeDataURL } from "../core/media.ts";
@@ -97,6 +97,7 @@ export function blobRoutes(
       return await route(req, board, match[2], tailscale);
     } catch (e) {
       if (e instanceof BlobError) return fail(e.message, e.status);
+      if (e instanceof WriteTooLarge) return fail(e.message, 413);
       throw e;
     }
   };

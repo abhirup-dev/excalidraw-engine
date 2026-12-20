@@ -205,22 +205,21 @@ export class BoardUndo {
   }
 
   /**
-   * Pops the client's top undo (or redo) step and returns the ops of it that are still the client's own to revert,
+   * Reads the client's top undo (or redo) step and returns the ops of it that are still the client's own to revert,
    * with the ids it deletes although another client has changed them since (`conflict`).
    */
-  take(client: string, from: Direction): { ops: Op[]; conflict: string[] } | null {
-    const s = this.stacks.get(client);
-    const step = s?.[from].pop();
-    if (!s || !step) return null;
-    s.open = undefined;
-    if (!s.undo.length && !s.redo.length) this.stacks.delete(client);
-    return this.guarded(client, step);
+  peek(client: string, from: Direction): { ops: Op[]; conflict: string[] } | null {
+    const step = this.stacks.get(client)?.[from].at(-1);
+    return step ? this.guarded(client, step) : null;
   }
 
-  /** The undo (or redo) transaction committed: its inverse goes on the other stack. */
-  done(client: string, onto: Direction, inv: Inverse | null): void {
-    if (!inv?.ops.length) return;
-    this.push(this.of(client)[onto], this.step(inv));
+  /** Consume the step after it succeeds or its guarded ops are all skipped. */
+  done(client: string, from: Direction, inv: Inverse | null): void {
+    const s = this.stacks.get(client);
+    if (!s?.[from].pop()) return;
+    s.open = undefined;
+    if (inv?.ops.length) this.push(s[from === "undo" ? "redo" : "undo"], this.step(inv));
+    if (!s.undo.length && !s.redo.length) this.stacks.delete(client);
   }
 
   private guarded(client: string, step: Step): { ops: Op[]; conflict: string[] } {

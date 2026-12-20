@@ -54,6 +54,8 @@ type SnapshotFrame = Extract<ServerMessageV2, { type: "snapshot" }>;
 const frameFits = (wire: string) => Buffer.byteLength(wire) <= MAX_MESSAGE_BYTES;
 const sizeMessage = `Change exceeds the v2 message limit of ${MAX_MESSAGE_BYTES} bytes`;
 
+export class WriteTooLarge extends Error {}
+
 const ackMessage = (ack: Ack, duplicate = ack.duplicate): Extract<ServerMessageV2, { type: "ack" }> => ({
   type: "ack",
   board: ack.board,
@@ -444,13 +446,13 @@ class Live extends BoardView {
     };
   }
 
-  private writeSizeProblem(ack: Ack, socketAck = false, stagedFiles = false): string | undefined {
+  private writeSizeProblem(ack: Ack, { socketAck = false, metadataChanged = false } = {}): string | undefined {
     if (socketAck && !frameFits(JSON.stringify(ackMessage(ack, true)))) return sizeMessage;
     if (ack.noop) return;
     const deltaBytes = Buffer.byteLength(this.encodeDelta(ack));
     if (deltaBytes > MAX_MESSAGE_BYTES) return sizeMessage;
     const bare = this.emptySnapshot({ epoch: ack.epoch, rev: Number.MAX_SAFE_INTEGER });
-    if ((stagedFiles || ack.blocks?.length) && !frameFits(JSON.stringify(this.snapshotMetadata(bare))))
+    if ((metadataChanged || ack.blocks?.length) && !frameFits(JSON.stringify(this.snapshotMetadata(bare))))
       return `${sizeMessage} (snapshot metadata)`;
     // A later snapshot must be able to carry each live element on its own.
     const elementBudget = MAX_MESSAGE_BYTES - Buffer.byteLength(JSON.stringify(bare));
@@ -569,22 +571,29 @@ class Live extends BoardView {
       const row = this.canon.board(this.id);
       if (!row || row.archived || (epoch !== undefined && epoch !== row.epoch))
         return { review: comments.read(this.id), conflict: true };
-      const ack = comments.commit(this.id, change, who);
+      const ack = this.canon.atomic(() => {
+        const committed = comments.commit(this.id, change, who);
+        if (committed) {
+          const problem = this.writeSizeProblem(committed, { metadataChanged: true });
+          if (problem) throw new WriteTooLarge(problem);
+        }
+        return committed;
+      });
       if (ack) this.publish(ack);
       return { review: comments.read(this.id), conflict: !ack };
     });
   }
 
-  /** Publish an upload as its own revision. Only immutable bytes may be staged before the commit. */
+  /** Publish an upload as its own revision. A rollback can leave unreferenced bytes for blob GC. */
   publishFile(fileId: string, bytes: Uint8Array, mime: string, who: Author) {
     return this.run(() => {
       const blobs = this.blobs;
       if (!blobs) throw new Error("File storage unavailable");
-      const blob = blobs.put(bytes, mime);
-      const id = fileId || blob.hash;
-      const existing = blobs.file(this.id, id);
-      if (existing?.hash === blob.hash) return existing;
       const { ref, ack } = this.canon.atomic(() => {
+        const blob = blobs.put(bytes, mime);
+        const id = fileId || blob.hash;
+        const existing = blobs.file(this.id, id);
+        if (existing?.hash === blob.hash) return { ref: existing };
         const row = this.canon.board(this.id);
         if (!row) throw new Error("Board missing during file upload");
         const at = Date.now();
@@ -592,6 +601,8 @@ class Live extends BoardView {
         const rev = row.rev + 1;
         const tx = crypto.randomUUID();
         const ack: Ack = { ok: true, board: this.id, epoch: row.epoch, rev, tx, ...who, results: [], elements: [] };
+        const problem = this.writeSizeProblem(ack, { metadataChanged: true });
+        if (problem) throw new WriteTooLarge(problem);
         this.canon.setRev(this.id, rev, at);
         this.canon.recordTx({
           board: this.id,
@@ -605,7 +616,7 @@ class Live extends BoardView {
         });
         return { ref, ack };
       });
-      this.publish(ack);
+      if (ack) this.publish(ack);
       return ref;
     });
   }
@@ -648,7 +659,7 @@ class Live extends BoardView {
     const options = (stagedFiles?: number): TxOptions => ({
       create: ifEpoch === undefined,
       ...(ifEpoch === undefined ? {} : { ifEpoch }),
-      sizeProblem: (ack) => this.writeSizeProblem(ack, !chunked, !!stagedFiles),
+      sizeProblem: (ack) => this.writeSizeProblem(ack, { socketAck: !chunked, metadataChanged: !!stagedFiles }),
       hasFile: (id) => {
         if (!this.blobs) return true;
         const ref = this.blobs.file(this.id, id);
@@ -781,28 +792,31 @@ class Live extends BoardView {
   private v2UndoNow(sub: V2Sub, from: "undo" | "redo"): ServerMessageV2 {
     const client = sub.client.id;
     const undo = this.history?.undo;
-    const taken = undo?.take(client, from);
-    const ops = taken?.ops ?? [];
-    let conflict: string[] = [];
-    if (undo && ops.length) {
+    const step = undo?.peek(client, from);
+    if (!undo || !step) return historyFrame(this.id, client, undo);
+    const { ops, conflict } = step;
+    if (ops.length) {
       const inverse = undo.prepare(ops);
       const out = applyTx(
         this.canon,
         this.id,
         { id: crypto.randomUUID(), client, actor: sub.actor, ops },
-        { create: true },
+        { create: true, sizeProblem: (ack) => this.writeSizeProblem(ack) },
       );
-      if (out.ok) {
-        this.publish(out);
-        undo.done(client, from === "undo" ? "redo" : "undo", inverse);
-        conflict = taken?.conflict ?? [];
-        if (conflict.length)
-          this.log(
-            `${this.id} ${from} for ${client} deleted elements another client had changed: ${conflict.join(", ")}`,
-          );
-      } else this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
-    }
-    if (undo?.empty) this.history = undefined;
+      if (!out.ok) {
+        this.metrics.rejected++;
+        this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
+        const error = out.code === "too_large"
+          ? `${out.message}. The step was kept. Retry after reducing the affected data, or make smaller edits manually.`
+          : out.message;
+        return { ...historyFrame(this.id, client, undo), error };
+      }
+      undo.done(client, from, inverse);
+      this.publish(out);
+      if (conflict.length)
+        this.log(`${this.id} ${from} for ${client} deleted elements another client had changed: ${conflict.join(", ")}`);
+    } else undo.done(client, from, null);
+    if (undo.empty) this.history = undefined;
     return historyFrame(this.id, client, this.history?.undo, conflict);
   }
 
@@ -966,7 +980,7 @@ const historyFrame = (
   client: string,
   undo?: BoardUndo,
   conflict: readonly string[] = [],
-): ServerMessageV2 => ({
+): Extract<ServerMessageV2, { type: "history" }> => ({
   type: "history",
   board,
   ...(undo?.history(client) ?? { canUndo: false, canRedo: false }),

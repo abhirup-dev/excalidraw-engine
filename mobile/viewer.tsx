@@ -133,13 +133,20 @@ function launch(raw: string) {
       socket = ws;
       version = -1;
     }
-    function onControl({ review,accepted }: any) {
+    function onControl({ review, accepted, rejected, error }: any) {
       if (!review) return;
+      const saved = localStorage.getItem(pendingKey);
+      if (typeof rejected === "string") {
+        if (!saved || JSON.parse(saved).requestId !== rejected) return;
+        localStorage.setItem(`${reviewKey}:conflict:${Date.now()}:${rejected}`, saved);
+        localStorage.removeItem(pendingKey);
+        notice(`${error} Your draft was saved locally.`);
+        if (review.epoch !== epoch || review.version < version) return;
+      }
       version = review.version;
       epoch = review.epoch;
       reviewStatus(false);
-      const saved = localStorage.getItem(pendingKey);
-      if (saved) {
+      if (saved && typeof rejected !== "string") {
         const pending = JSON.parse(saved);
         if (!(accepted && pending.requestId===accepted) && review.value !== pending.value) {
           if (epoch && epoch === pending.epoch && version === pending.version) {
