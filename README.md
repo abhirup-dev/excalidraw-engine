@@ -6,23 +6,23 @@ Agents use the `board` CLI and people use the web viewer to edit the same Excali
 Select the engine with `--target http://host:3077` or BOARD_URL and the board with `--board ID` or BOARD.
 The engine works headlessly. Run `board` for a read-only list, `board --help` for commands and
 `board add --help` for examples. Output defaults to TOON. Use `--json` for scripts and
-`board describe --full` for details. Existing `excalidraw canvas` scripts remain supported.
+`board describe --full` for details.
 
-Status: working prototype, being stabilized. The plan is in [docs/PLATFORM-PROPOSAL.md](docs/PLATFORM-PROPOSAL.md);
+The [greenfield V2 policy](AGENTS.md) guides engine development. Current
 work is tracked in Beads (`bd ready`, prefix `eng`). To get the issue database on a new machine run
 `scripts/beads-setup.sh`; see [docs/BEADS.md](docs/BEADS.md) for multi-machine setup and sync.
 
 ## Layout
 
-How the pieces fit, with the v1 and v2 data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+How the pieces fit, with the V2 data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 | Path | What |
 |---|---|
 | `src/protocol` | Shared types and checks: canonical elements, ops, Mermaid blocks, v2 messages ([PROTOCOL-v2.md](docs/PROTOCOL-v2.md)) |
 | `src/core` | The canonical store (SQLite), transactions, field merge, blobs, ingest, export; imports nothing from board, sidecar or HTTP code |
 | `src/legacy`, `src/legacy-import.ts` | v1 board files to canonical elements, and `excalidraw import` ([IMPORT.md](docs/IMPORT.md)) |
-| `src/board`, `src/canvas` | The v1 board model: element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
-| `src/sidecar` | The engine: REST, v1 and v2 WebSockets and the web viewer on 127.0.0.1 and the Tailscale IP (`:3077`), board queues, lock |
+| `src/board`, `src/canvas` | Element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
+| `src/sidecar` | The engine: V2 HTTP and WebSockets and the web viewer on 127.0.0.1 and the Tailscale IP (`:3077`), board queues, lock |
 | `src/backup.ts` | `excalidraw backup` / `restore` |
 | `src/log` | Shared logger |
 | `src/excalidrawz` | Sync script bundled into the ExcalidrawZ Mac app (board sync, camera and flow helpers) |
@@ -91,7 +91,7 @@ excalidraw doctor            # exit 1 if the service, process count, versions or
 
 The unit runs the Bun that ran `install` (absolute path) on this checkout, with `Restart=on-failure`; after a kill
 it is back within about 2 s. Re-run `daemon install` after moving the checkout or changing Bun, and
-`daemon restart` after pulling new engine code (`doctor` flags a version mismatch). The v2 CLI contacts the selected engine directly. Legacy canvas commands may request service startup.
+`daemon restart` after pulling new engine code (`doctor` flags a version mismatch). The v2 CLI contacts the selected engine directly.
 
 Agent smoke test:
 
@@ -169,7 +169,7 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `port` | `AGENT_BOARDS_PORT` | `3077` |
 | `listen` (list) | `AGENT_BOARDS_LISTEN` (comma list) | `["127.0.0.1", "tailscale"]` (`tailscale` = this machine's Tailscale IPv4, re-checked every 30 s off the event loop; the Tailscale IPv6 is never bound; why there is no tailnet listener, e.g. tailscale not installed, is logged once) |
 | `state_dir` | `AGENT_BOARDS_STATE_DIR` | `$XDG_STATE_HOME/herdr-draw` (`~/.local/state/herdr-draw`) |
-| `boards_dir` | `AGENT_BOARDS_BOARDS_DIR` | `<state_dir>/boards` (v1 board files: read for boards not yet in the store, never written) |
+| `boards_dir` | `AGENT_BOARDS_BOARDS_DIR` | `<state_dir>/boards` (explicit offline import source) |
 | `logs_dir` | `AGENT_BOARDS_LOGS_DIR` | `<state_dir>/logs` |
 | `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`excalidraw link` then uses the MagicDNS name) |
 | `store_dir` | `AGENT_BOARDS_STORE_DIR` | `$XDG_STATE_HOME/agent-boards` (the SQLite store `boards.db` and `blobs/`; the single-instance lock `.engine.lock`, which import, restore and doctor also read) |
@@ -178,9 +178,7 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `viewer_dir` | `AGENT_BOARDS_VIEWER_DIR` | `<repo>/mobile/dist` |
 
 Boards persist in the store, `<store_dir>/boards.db` (elements, blocks, snapshots, revisions) with images in
-`<store_dir>/blobs/`. The engine never writes `<boards_dir>`: a board the store does not have yet is read from
-`<boards_dir>/<board>.excalidraw` on first use and committed to the store by its first derivation (or move them all
-at once with `excalidraw import`, below). Set `export_dir` for readable `.excalidraw` copies. The engine reads legacy reviews from the old mobile database on first board load. New comments live in the board store.
+`<store_dir>/blobs/`. The daemon opens boards and discussions from SQLite. Set `export_dir` for readable `.excalidraw` copies.
 
 ## Browser smoke
 
@@ -201,11 +199,6 @@ viewer into a temp dir (`--dist <dir>` reuses a build). With `--url` the REST ba
 it is a board URL (`http://<host>:<port>/b/<board>`); `--restart` there needs `--restart-cmd`. Other flags:
 `--browser <path>` (default from `test/support/chromium.ts`), `--out <dir>`, `--headed`. `bun test` runs it once in
 strict restart mode (`test/e2e/smoke.test.ts`).
-
-## Known gaps (tracked)
-
-- Herdr consumes this package as a vendored tarball; the Mac app bundles `client/` at build time. Keep them in
-  step until releases are pinned.
 
 ## Continuous integration
 

@@ -1,15 +1,14 @@
+import { Registry } from "../src/sidecar/boards.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../src/board/cli.ts";
 import { prepareElements } from "../src/board/editor-scene.ts";
-import { handle } from "../src/board/http.ts";
 import { labelOverflowWarnings } from "../src/board/overflow.ts";
 import { describeScene, prepareElement, prepareUpdate } from "../src/board/prepare.ts";
 import { Board } from "../src/board/store.ts";
 import { measureTextWidth } from "../src/board/upstream/core/render/text-metrics.js";
-import { Registry } from "../src/sidecar/boards.ts";
 import { withSeeds } from "../src/sidecar/seeds.ts";
 import { startEngine } from "./support/v2-engine.ts";
 
@@ -277,34 +276,6 @@ test.serial("block put is replayable, preserves manual edits on move, and reject
     expect((await cli(["block", "source", "routing"])).out).toBe(revised);
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test.serial("a pre-v2 sidecar is rejected before any mutation", async () => {
-  const legacy = new Registry(convert);
-  await legacy.write("legacy", (b) => b.batch([rect()]), { client: "test", actor: { kind: "agent" } });
-  const requests: string[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(req) {
-      requests.push(`${req.method} ${new URL(req.url).pathname}`);
-      return handle(legacy, req);
-    },
-  });
-  try {
-    const url = `${server.url.origin}/b/legacy`;
-    const plain = JSON.stringify({ elements: [rect({ id: "plain" })] });
-    expect(await cli(["import", "-", "--replace"], plain, url)).toMatchObject({
-      code: 1,
-      out: "",
-      err: expect.stringContaining("does not support the v2 board API"),
-    });
-    expect(await cli(["add", "-"], JSON.stringify([rect({ id: "plain" })]), url)).toMatchObject({ code: 1, out: "" });
-    expect(requests).toEqual(["GET /v2/health", "GET /v2/health"]);
-    expect([...legacy.board("legacy").elements.keys()]).toEqual(["api"]);
-  } finally {
-    server.stop(true);
   }
 });
 

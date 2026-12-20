@@ -50,7 +50,14 @@ test("socket and REST actors reach peer deltas and bounded audit pages without a
       JSON.stringify({ type: "tx", board: "sample", id: "create", ops: [{ op: "create", element: rect("box") }] }),
     );
     expect(events.at(-1)).toMatchObject({ tx: { actor: { name: "Ada", kind: "human", tailscale: "user@test" } } });
-    expect((await request("/b/sample/api/elements/box", { method: "PUT", body: '{"x":23}' }))?.status).toBe(200);
+    expect(
+      (
+        await request("/v2/boards/sample/update", {
+          method: "POST",
+          body: '{"id":"move","target":"box","fields":{"x":23}}',
+        })
+      )?.status,
+    ).toBe(200);
     expect(events.at(-1)).toMatchObject({ tx: { actor: { name: "Bot", kind: "agent", tailscale: "peer@test" } } });
     const log = "/v2/boards/sample/log";
     const first = (await (await request(log + "?limit=1"))?.json()) as { entries: object[] };

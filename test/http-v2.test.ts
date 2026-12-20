@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { startEngine, rect } from "./support/v2-engine.ts";
+import { rect, startEngine } from "./support/v2-engine.ts";
+
 const engine = startEngine();
 afterAll(engine.stop);
 const root = engine.url.replace("ws:", "http:") + "/boards/";
@@ -98,22 +99,33 @@ test("coarse writes, Mermaid, images, rendering and camera", async () => {
   expect(await call("missing/status")).toMatchObject({ status: 404 });
 });
 
-test("legacy routes keep their bodies and point to the same v2 board", async () => {
-  const old = engine.url.replace("ws:", "http:").slice(0, -3) + "/b/compat/api/elements";
-  const created = await fetch(old, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id: "box", type: "rectangle", x: 0, y: 0 }),
-  });
-  expect(created.headers.get("deprecation")).toMatch(/^@\d+$/);
-  expect(created.headers.get("link")).toContain("/v2/boards/compat/status");
-  expect(await created.json()).toMatchObject({ success: true, element: { id: "box" } });
-  const status = await fetch(root + "compat/status");
-  expect(status.headers.has("deprecation")).toBe(false);
-  expect(await status.json()).toMatchObject({ rev: 1, elements: 1 });
-  const missing = await fetch(old + "/absent");
-  expect(missing.status).toBe(404);
-  expect(missing.headers.has("deprecation")).toBe(true);
+test("legacy REST endpoints cannot create boards or change V2 revisions", async () => {
+  const base = engine.server.url;
+  expect(await call("cutover", {})).toMatchObject({ status: 201 });
+  expect(await call("cutover/add", { id: "seed", element: rect("keep") })).toMatchObject({ rev: 1 });
+  for (const [method, path] of [
+    ["GET", "/"],
+    ["GET", "/boards"],
+    ["GET", "/b/cutover/health"],
+    ["GET", "/b/cutover/api/elements"],
+    ["POST", "/b/absent/api/elements"],
+    ["POST", "/b/cutover/api/elements"],
+    ["DELETE", "/b/cutover/api/elements/clear"],
+  ] as const) {
+    const response = await fetch(new URL(path, base), {
+      method,
+      redirect: "manual",
+      ...(method === "POST"
+        ? { headers: { "content-type": "application/json" }, body: JSON.stringify(rect("old")) }
+        : {}),
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.has("location")).toBe(false);
+    expect(response.headers.has("deprecation")).toBe(false);
+  }
+  expect(await call("absent/status")).toMatchObject({ status: 404 });
+  expect(await call("cutover/status")).toMatchObject({ rev: 1, elements: 1 });
+  expect(await call("cutover/get?id=keep")).toMatchObject({ element: { id: "keep" } });
 });
 
 test("v2 agent shorthand normalizes top-level text and both arrow endpoint forms", async () => {

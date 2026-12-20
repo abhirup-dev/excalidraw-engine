@@ -25,9 +25,6 @@ function engine(dir: string) {
   const boards = new Registry(
     async (raw) => raw as never,
     () => {},
-    undefined,
-    undefined,
-    undefined,
     { store },
   );
   const server = new V2Server(boards, { version: "test", instance: crypto.randomUUID() });

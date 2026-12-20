@@ -1,65 +1,20 @@
-// The v2 agent API completes the board operations the legacy CLI used over v1 HTTP (eng-2xt.18.10): mixed patches,
-// appended batches, snapshots, block edits, searches, camera and screenshots. Every request here runs against a
-// registry whose v1 write entry points throw, behind HTTP that refuses the v1 routes, so a shorthand write that
-// still dispatched through the v1 router would fail. The v1 routes remain the control for the resulting board.
+import { startEngine } from "./support/v2-engine.ts";
 import { afterAll, expect, test } from "bun:test";
-import { Glob } from "bun";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareElements } from "../src/board/editor-scene.ts";
-import { handle } from "../src/board/http.ts";
-import type { Board, BoardElement, Snapshot } from "../src/board/store.ts";
+import type { BoardElement, Snapshot } from "../src/board/store.ts";
 import { BlobStore } from "../src/core/blobs.ts";
 import { openDatabase } from "../src/core/schema.ts";
 import { SqliteStore } from "../src/core/store.ts";
 import { type Convert, Registry } from "../src/sidecar/boards.ts";
-import { type SocketData, sidecarFetch } from "../src/sidecar/http.ts";
-import { V2Server } from "../src/sidecar/v2.ts";
-
-/** The three v1 write entry points: a v2 request that reached one would fail loudly. */
-class NoV1 extends Registry {
-  override write(): never {
-    throw new Error("v1 write dispatch");
-  }
-  override change(): never {
-    throw new Error("v1 change dispatch");
-  }
-  override reset(): never {
-    throw new Error("v1 reset dispatch");
-  }
-}
-
-const LEGACY = /\/b\/[^/]+\/(?:api\/|health$)/;
-function startEngine(boards: Registry) {
-  const v2 = new V2Server(boards, { version: "test", instance: "parity" });
-  const fetch = sidecarFetch(boards, "", () => {});
-  const server = Bun.serve<SocketData>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: (req, srv) =>
-      LEGACY.test(new URL(req.url).pathname)
-        ? Response.json({ success: false, error: "v1 HTTP is disabled here" }, { status: 418 })
-        : fetch(req, srv),
-    websocket: {
-      open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
-      message: (ws, d) =>
-        ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined,
-      drain: (ws) => (ws.data?.v2 ? v2.drain(ws) : undefined),
-      close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
-    },
-  });
-  return { boards, server, origin: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
-}
-
 const convert: Convert = (raw) => prepareElements(raw);
-const engine = startEngine(new NoV1(convert));
+const engine = startEngine(new Registry(convert));
 const dir = mkdtempSync(join(tmpdir(), "v2-parity-"));
 const db = openDatabase(join(dir, "boards.db"));
 const blobs = new BlobStore(db, join(dir, "blobs"));
-const files = startEngine(
-  new NoV1(convert, () => {}, undefined, undefined, undefined, { store: new SqliteStore(db), blobs }),
-);
+const files = startEngine(new Registry(convert, () => {}, { store: new SqliteStore(db), blobs }));
 afterAll(() => {
   engine.stop();
   files.stop();
@@ -113,15 +68,6 @@ const ids = (elements: unknown) => (elements as { id: string }[]).map((e) => e.i
 const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const plain = (v: unknown) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v).replace(uuid, "uuid")));
 
-test("no sidecar module builds a request for its own v1 router", async () => {
-  const offenders: string[] = [];
-  for await (const file of new Glob("*.ts").scan("src/sidecar"))
-    if (/\bnew Request\(/.test(await Bun.file(join("src/sidecar", file)).text())) offenders.push(file);
-  expect(offenders).toEqual([]);
-  // The scan read the agent API, so an empty list means something.
-  expect(await Bun.file("src/sidecar/agent-api.ts").text()).toContain("export async function agentApi");
-});
-
 test("missing and archived boards stay refused: a v2 board request creates nothing", async () => {
   expect(await get("never-created", "blocks")).toMatchObject({
     http: 404,
@@ -160,7 +106,7 @@ test("a mixed patch is one atomic transaction; stale guards and replays change n
   const scene = async () => (await get(board, "describe")).elements;
   expect(await scene()).toMatchObject([{ id: "a", x: 30 }, { id: "c" }, { id: "d" }]);
 
-  // One failing part refuses the whole patch, with the v1 route's message.
+  // One failing part refuses the whole patch, with an actionable error.
   const before = await rev(board);
   expect(
     await post(board, "patch", {
@@ -208,7 +154,7 @@ test("a mixed patch is one atomic transaction; stale guards and replays change n
   expect(await scene()).toMatchObject([{ id: "a", x: 77 }, { id: "c" }, { id: "d" }]);
 });
 
-test("an appended batch merges elements and blocks atomically and answers like the v1 batch on request", async () => {
+test("an appended batch merges elements and blocks atomically and returns requested shorthand", async () => {
   const board = await create();
   const first = await post(board, "append", { elements: [rect("a"), rect("b", 50)] });
   expect(first).toMatchObject({ http: 200, rev: 1 });
@@ -253,7 +199,7 @@ test("an appended batch merges elements and blocks atomically and answers like t
   expect(ids((await get(board, "describe")).elements)).toEqual(["a", "b", "grp:a", "grp:b", "c", "solo:one"]);
 });
 
-test("an appended batch stages inline image bytes like the v1 batch, within the import limit", async () => {
+test("an appended batch stages inline image bytes within the import limit", async () => {
   const board = "pics";
   await files.boards.lifecycle(board, "create");
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
@@ -426,16 +372,8 @@ test("snapshot save reports the shorthand count; list, get and restore report th
   expect((list.snapshots as { elementCount: number }[])[0]?.elementCount).toBe(
     live.canon.snapshot(board, "before")?.elements.length,
   );
-  // The same snapshot the v1 route reads, and the v1 answer for a missing one.
-  const v1 = async (path: string) =>
-    (await (await handle(engine.boards, new Request(`http://127.0.0.1/b/${board}/api${path}`))).json()) as Record<
-      string,
-      unknown
-    >;
-  expect((await get(board, "snapshots?name=before")).snapshot).toEqual((await v1("/snapshots/before")).snapshot);
   expect((await get(board, "snapshots?name=before")).snapshot).toMatchObject({ name: "before" });
   expect(((await get(board, "snapshots?name=before")).snapshot as Snapshot).elements).toHaveLength(5);
-  expect(list.snapshots).toEqual((await v1("/snapshots")).snapshots);
   expect(await get(board, "snapshots?name=absent")).toMatchObject({
     http: 404,
     code: "not_found",
@@ -464,7 +402,7 @@ test("snapshot save reports the shorthand count; list, get and restore report th
   expect(live.store.list()).toHaveLength(3);
 });
 
-test("block put, move, detach and remove keep the v1 statuses, bodies and errors", async () => {
+test("block put, move, detach and remove report status and errors", async () => {
   const board = await create();
   const live = engine.boards.get(board);
   const put = await post(board, "block", { target: "flow", source: SOURCE });
@@ -541,7 +479,7 @@ test("block put, move, detach and remove keep the v1 statuses, bodies and errors
   expect("block" in detached).toBe(false);
   expect((await get(board, "blocks")).blocks).toEqual([]);
   expect(live.store.get(member)).toBeTruthy();
-  // The detached elements keep their anchor ids, so the same source needs a new block, as on v1.
+  // The detached elements keep their anchor ids, so the same source needs a new block.
   expect(await post(board, "block", { target: "flow", source: SOURCE })).toMatchObject({
     http: 400,
     message: `Diagram block element "${member}" conflicts with another element`,
@@ -565,7 +503,7 @@ test("block put, move, detach and remove keep the v1 statuses, bodies and errors
   expect((await get(board, `get?id=${encodeURIComponent(fresh)}`)).http).toBe(404);
 });
 
-test("search filters by type, bounding box and exact fields exactly as the v1 route does", async () => {
+test("search filters by type, bounding box and exact fields", async () => {
   const board = await create();
   await post(board, "patch", {
     create: [
@@ -574,25 +512,17 @@ test("search filters by type, bounding box and exact fields exactly as the v1 ro
       rect("e1", 200, { type: "ellipse", strokeColor: "#e03131" }),
     ],
   });
-  const v1 = async (query: string) =>
-    (
-      (await (
-        await handle(engine.boards, new Request(`http://127.0.0.1/b/${board}/api/elements/search${query}`))
-      ).json()) as {
-        elements: unknown;
-      }
-    ).elements;
-  for (const query of [
-    "",
-    "?type=rectangle",
-    "?x_min=50&x_max=250",
-    "?y_max=-1",
-    "?type=rectangle&strokeColor=%23e03131",
-    "?strokeColor=%231971c2",
-  ]) {
+  for (const [query, expected] of [
+    ["", ["r1", "r2", "e1"]],
+    ["?type=rectangle", ["r1", "r2"]],
+    ["?x_min=50&x_max=250", ["r2", "e1"]],
+    ["?y_max=-1", []],
+    ["?type=rectangle&strokeColor=%23e03131", ["r1"]],
+    ["?strokeColor=%231971c2", ["r2"]],
+  ] as const) {
     const found = await get(board, `search${query}`);
     expect(found.http).toBe(200);
-    expect(found.elements).toEqual(await v1(query));
+    expect(ids(found.elements)).toEqual([...expected]);
     expect(found.count).toBe((found.elements as unknown[]).length);
   }
   expect(ids((await get(board, "search?type=rectangle")).elements)).toEqual(["r1", "r2"]);
@@ -601,16 +531,9 @@ test("search filters by type, bounding box and exact fields exactly as the v1 ro
   expect(await get(board, "no-such-route")).toMatchObject({ http: 404, code: "not_found" });
 });
 
-test("camera and screenshot answer exactly as the v1 routes did, without going through them", async () => {
+test("camera and screenshot report errors without changing the board", async () => {
   const board = await create();
   await post(board, "patch", { create: [rect("a", 0, { width: 80, height: 40 })] });
-  const v1 = async (route: string, body: unknown) =>
-    (await (
-      await handle(
-        engine.boards,
-        new Request(`http://127.0.0.1/b/${board}/api/${route}`, { method: "POST", body: JSON.stringify(body) }),
-      )
-    ).json()) as Record<string, unknown>;
   expect(await post(board, "camera", { action: "fit" })).toEqual({
     http: 409,
     success: false,
@@ -623,7 +546,6 @@ test("camera and screenshot answer exactly as the v1 routes did, without going t
   );
   const before = await rev(board);
   const shot = await post(board, "camera", { action: "pan", x: 5, y: 10 });
-  expect(shot).toMatchObject({ http: 200, ...(await v1("camera", { action: "pan", x: 5, y: 10 })) });
   expect(shot).toMatchObject({ success: true, subscribers: 1, shot: { type: "camera", action: "pan", x: 5, y: 10 } });
   expect(JSON.parse(frames.at(-1)!)).toMatchObject({ type: "camera", action: "pan", board });
   expect(await post(board, "camera", { action: "spin" })).toEqual({
@@ -638,67 +560,9 @@ test("camera and screenshot answer exactly as the v1 routes did, without going t
     { format: "gif" },
     { format: "png", renderer: "browser" },
   ]) {
-    const control = await v1("export/image", body);
-    expect(await post(board, "screenshot", body)).toEqual({
-      http: control.success === false ? 400 : 200,
-      ...control,
-    });
+    const result = await post(board, "screenshot", body);
+    if (body.renderer || body.format === "gif") expect(result).toMatchObject({ http: 400, success: false });
+    else expect(result).toMatchObject({ http: 200, format: body.format, renderer: "node" });
   }
   expect((await post(board, "screenshot", { format: "svg" })).data).toStartWith("<svg");
-});
-
-test("the same block edits leave the same board over v1 and v2", async () => {
-  const control = new Registry(convert);
-  await control.lifecycle("one", "create");
-  const two = await create();
-  const older = `${SOURCE}\nB --> C[Done]`;
-  const v1 = async (method: "PUT" | "PATCH" | "DELETE" | "POST" | "GET", body?: object, suffix = "") => {
-    const r = await handle(
-      control,
-      new Request(`http://127.0.0.1/b/one/api/blocks/flow${suffix}`, {
-        method,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }),
-    );
-    return { http: r.status, body: (await r.json()) as Record<string, unknown> };
-  };
-  const v2 = (body: object) => post(two, "block", { target: "flow", ...body });
-  const shape = (b: Board) => ({
-    elements: b
-      .list()
-      .map((e) =>
-        JSON.stringify([e.id, e.type, e.x, e.y, e.label ?? null, e.start ?? null, e.end ?? null]).replace(uuid, "uuid"),
-      )
-      .sort(),
-    blocks: [...b.blocks.values()].map((k) => JSON.stringify([k.id, k.source, k.x, k.y])).sort(),
-  });
-  const steps: [Parameters<typeof v1>[0], object, string, object, string][] = [
-    ["PUT", { source: SOURCE, x: 300, y: 50 }, "", { source: SOURCE, x: 300, y: 50 }, "put"],
-    ["PUT", { source: SOURCE, x: 300, y: 50 }, "", { source: SOURCE, x: 300, y: 50 }, "unchanged"],
-    ["PATCH", { x: 10, y: 20 }, "", { action: "move", x: 10, y: 20 }, "move"],
-    ["PUT", { source: older, expectedSource: "other" }, "", { source: older, expectedSource: "other" }, "conflict"],
-    ["PUT", { source: older, expectedSource: SOURCE }, "", { source: older, expectedSource: SOURCE }, "updated"],
-    ["PATCH", {}, "", { action: "move" }, "no position"],
-    ["DELETE", {}, "", { action: "remove" }, "remove"],
-    ["PUT", { source: SOURCE }, "", { source: SOURCE }, "again"],
-    ["POST", { source: SOURCE }, "/detach", { action: "detach" }, "detach"],
-  ];
-  for (const [method, body, suffix, v2Body, what] of steps) {
-    const a = await v1(method, body, suffix);
-    const b = await v2(v2Body);
-    expect(b.http, what).toBe(a.http);
-    expect(b.message ?? "", what).toBe(a.body.error ?? "");
-    expect(plain(b.block ?? null), what).toEqual(plain(a.body.block ?? null));
-    expect(b.status, what).toBe(a.body.status);
-    expect(b.detached, what).toBe(a.body.detached);
-    expect(plain(shape(engine.boards.board(two))), what).toEqual(plain(shape(control.board("one"))));
-  }
-  // Reading the detached block fails the same way on both.
-  const a = await v1("GET");
-  expect(a.http).toBe(404);
-  expect(await get(two, "blocks?target=flow")).toMatchObject({
-    http: 404,
-    code: "not_found",
-    message: a.body.error,
-  });
 });

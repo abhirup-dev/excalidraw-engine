@@ -2,58 +2,54 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { prepareElements } from "../src/board/editor-scene.ts";
-import { Registry, type Viewer } from "../src/sidecar/boards.ts";
+import { Registry } from "../src/sidecar/boards.ts";
 
+import { agentApi } from "../src/sidecar/agent-api.ts";
 const root = join(import.meta.dir, "..");
-const W = { client: "test", actor: { kind: "agent" } };
-const settle = async (boards: Registry, id: string) => {
-  // Wait for the board's derivation loop to go idle.
-  for (let i = 0; i < 400; i++) {
-    await Bun.sleep(5);
-    const live = boards.get(id) as unknown as { converting: Promise<void> | null };
-    if (!live.converting) return;
-  }
-  throw new Error("derivation did not settle");
-};
-
 test("an edit recomputes only the changed element and its dependents, not the board", async () => {
   const calls: string[][] = [];
   const boards = new Registry(async (raw) => {
     calls.push(raw.map((e) => e.id));
     return prepareElements(raw);
   });
-  const board = boards.board("d");
-  await boards.write(
-    "d",
-    (b) =>
-      b.batch([
-        ...Array.from({ length: 40 }, (_, i) => ({
-          id: `n${i}`,
-          type: "rectangle",
-          x: i * 150,
-          y: 300,
-          width: 100,
-          height: 50,
-        })),
-        { id: "a", type: "rectangle", x: 0, y: 0, width: 120, height: 60, label: { text: "A" } },
-        { id: "b", type: "rectangle", x: 400, y: 0, width: 120, height: 60 },
-        { id: "link", type: "arrow", x: 0, y: 0, start: { id: "a" }, end: { id: "b" } },
-      ]),
-    W,
-  );
-  await settle(boards, "d");
+  await boards.lifecycle("d", "create");
+  const write = async (action: string, body: object) => {
+    const res = await agentApi(
+      boards,
+      new Request("http://localhost/v2/boards/d/" + action, {
+        method: "POST",
+        body: JSON.stringify({ id: crypto.randomUUID(), ...body }),
+      }),
+      "d",
+      action,
+    );
+    expect(res?.status).toBe(200);
+  };
+  await write("append", {
+    elements: [
+      ...Array.from({ length: 40 }, (_, i) => ({
+        id: `n${i}`,
+        type: "rectangle",
+        x: i * 150,
+        y: 300,
+        width: 100,
+        height: 50,
+      })),
+      { id: "a", type: "rectangle", x: 0, y: 0, width: 120, height: 60, label: { text: "A" } },
+      { id: "b", type: "rectangle", x: 400, y: 0, width: 120, height: 60 },
+      { id: "link", type: "arrow", x: 0, y: 0, start: { id: "a" }, end: { id: "b" } },
+    ],
+  });
   expect(calls).toHaveLength(1); // the first derivation sees the new elements once
 
   // Move a shape with a bound arrow: the Board reroutes the arrow, so the shape and the arrow changed.
   calls.length = 0;
-  await boards.write("d", (b) => b.update("b", { y: 40 }), W);
-  await settle(boards, "d");
+  await write("update", { target: "b", fields: { y: 40 } });
   expect(calls).toHaveLength(1);
   expect([...(calls[0] ?? [])].sort()).toEqual(["a", "b", "link"]); // a is context for the arrow's binding
   // Edit a label: the container only (its label is regenerated from it).
   calls.length = 0;
-  await boards.write("d", (b) => b.update("a", { label: { text: "A2" } }), W);
-  await settle(boards, "d");
+  await write("update", { target: "a", fields: { label: { text: "A2" } } });
   // The raw model projects the store, so the label is also a text element there (as after a restart); the
   // shorthand regenerates it: still one label, with the new text.
   expect(calls).toEqual([["a"]]);
@@ -65,38 +61,18 @@ test("an edit recomputes only the changed element and its dependents, not the bo
   expect(labels.map((e) => [e.id, e.text])).toEqual([["a-label", "A2"]]);
   // A style change to one of 40 plain shapes: just that shape.
   calls.length = 0;
-  await boards.write("d", (b) => b.update("n7", { strokeColor: "#ff0000" }), W);
-  await settle(boards, "d");
+  await write("update", { target: "n7", fields: { strokeColor: "#ff0000" } });
   expect(calls).toEqual([["n7"]]);
   // A removal needs no SDK work at all.
   calls.length = 0;
-  await boards.write("d", (b) => b.remove("n8"), W);
-  await settle(boards, "d");
+  await write("delete", { target: "n8" });
   expect(calls).toEqual([]);
-  const live = boards.get("d");
-  expect(live.prepared.has("n8")).toBe(false);
-  expect(live.prepared.get("a-label")?.text).toBe("A2");
-});
-
-test("a mod receives exactly what each transaction changed", async () => {
-  const boards = new Registry((raw) => prepareElements(raw));
-  const got: { type: string; upsert?: { id: string }[]; remove?: string[]; rev?: number }[] = [];
-  const v: Viewer = { send: (d) => got.push(JSON.parse(d).msg) };
-  await boards.subscribe(v, "m");
-  const board = boards.board("m");
-  await boards.write(
-    "m",
-    (b) => b.batch(Array.from({ length: 10 }, (_, i) => ({ id: `s${i}`, type: "ellipse", x: i * 100, y: 0 }))),
-    W,
-  );
-  await settle(boards, "m");
-  await boards.write("m", (b) => b.update("s3", { x: 999 }), W);
-  await settle(boards, "m");
-  const patches = got.filter((m) => m.type === "patch");
-  expect(patches.map((p) => p.rev)).toEqual([1, 2]);
-  expect(patches[0]?.upsert).toHaveLength(10);
-  expect(patches[1]?.upsert?.map((e) => e.id)).toEqual(["s3"]);
-  expect(patches[1]?.remove).toEqual([]);
+  expect(
+    boards
+      .get("d")
+      .canon.elements("d")
+      .some((e) => e.element.id === "n8"),
+  ).toBe(false);
 });
 
 /** Source files under the given directories (not tests, not vendored upstream code). */

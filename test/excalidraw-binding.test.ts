@@ -1,6 +1,5 @@
 // excalidraw-binding (client/excalidraw-binding.ts): local editor changes to ops with per-element deferral, remote
-// changes applied outside undo with pending edits laid over them. Scenarios ported from the v1 sync tests
-// (test/excalidrawz.test.ts): no echo, held remote changes during a text edit, pending edits not overwritten,
+// changes applied outside undo with pending edits laid over them. Covers no echo, held remote changes during a text edit, pending edits not overwritten,
 // offline edits restored into a fresh editor, local undo after a remote change.
 import { afterAll, expect, test } from "bun:test";
 import {

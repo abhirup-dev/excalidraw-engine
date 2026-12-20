@@ -9,7 +9,7 @@ import {
   simplePaints,
 } from "../src/canvas/edit.ts";
 import { Editor } from "../src/canvas/editor.ts";
-import type { Op } from "../src/canvas/protocol.ts";
+import type { Op } from "../src/canvas/editor.ts";
 import type { CanvasElement } from "../src/canvas/types.ts";
 
 const rect = (id: string, x: number, y: number, w = 100, h = 50): CanvasElement => ({

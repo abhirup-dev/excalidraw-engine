@@ -9,20 +9,20 @@
 //
 // Self-contained mode never touches :3077 or ~/.local/state: the engine runs on a free port with its state in a
 // temp dir, seeded with test/fixtures/base.excalidraw, and the viewer is built into a temp dir (or --dist <dir>).
-// With --url the REST base defaults to the viewer URL when it is a board URL (`http://host:port/b/<board>`); pass
-// --rest otherwise (e.g. `http://127.0.0.1:3077/b/<board>` for a gateway link). --restart then needs --restart-cmd.
+// With --url the REST base is derived from the viewer URL when it is a board URL (`http://host:port/b/<board>`); pass
+// --rest otherwise (e.g. `http://127.0.0.1:3077/v2/boards/<board>` for a gateway link). --restart then needs --restart-cmd.
 //
 // Checks: viewer loads and goes Live; the canvas holds every board element; a REST add and update appear live; a
 // mouse drag reaches the server; a second tab stays in sync; (--restart) the page reconnects and the board survives;
 // the pushed element is deleted again; screenshot + console log under artifacts/smoke/.
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, type BrowserContext, chromium, type Page } from "playwright-core";
 import { FIXTURE_BOARD, SCENE_PATH } from "../fixtures/base.ts";
 import { chromiumExecutable } from "../support/chromium.ts";
-import { type EngineProcess, spawnEngine } from "../support/engine-process.ts";
+import { type EngineProcess, seedBoard, spawnEngine } from "../support/engine-process.ts";
 
 const ROOT = join(import.meta.dir, "../..");
 const argv = Bun.argv.slice(2).filter((a, i) => !(i === 0 && a === "--"));
@@ -90,9 +90,6 @@ async function selfContained(): Promise<Stack> {
   const scratch = mkdtempSync(join(tmpdir(), "boards-e2e-smoke-"));
   const dist = opts.dist ?? join(scratch, "dist");
   if (!opts.dist) buildViewer(dist);
-  const boards = join(scratch, "boards");
-  mkdirSync(boards, { recursive: true });
-  copyFileSync(SCENE_PATH, join(boards, `${FIXTURE_BOARD}.excalidraw`));
   const fixture = (await Bun.file(SCENE_PATH).json()) as { elements: { id: string }[] };
 
   // Port 0 on the first start (test/support/engine-process.ts); a restart takes the same port back so the open page
@@ -100,7 +97,7 @@ async function selfContained(): Promise<Stack> {
   let port = 0;
   let child: EngineProcess | undefined;
   const start = async () => {
-    child = await spawnEngine(scratch, { port, env: { HERDR_DRAW_BOARDS: boards, AGENT_BOARDS_VIEWER_DIR: dist } });
+    child = await spawnEngine(scratch, { port, env: { AGENT_BOARDS_VIEWER_DIR: dist } });
     port = child.port;
   };
   const stopEngine = async () => {
@@ -108,10 +105,16 @@ async function selfContained(): Promise<Stack> {
   };
   await start();
   const engine = `http://127.0.0.1:${port}`;
+  try {
+    await seedBoard(engine, FIXTURE_BOARD, SCENE_PATH);
+  } catch (e) {
+    await stopEngine();
+    throw e;
+  }
   const viewerUrl = engine + "/b/" + FIXTURE_BOARD;
   return {
     viewerUrl,
-    restBase: `${engine}/b/${FIXTURE_BOARD}`,
+    restBase: `${engine}/v2/boards/${FIXTURE_BOARD}`,
     expected: fixture.elements.map((e) => e.id),
     restart: async () => {
       await stopEngine();
@@ -127,7 +130,9 @@ async function selfContained(): Promise<Stack> {
 function external(url: string): Stack {
   const page = new URL(url);
   page.hash = "";
-  const restBase = opts.rest ?? (/^\/b\/[^/]+\/?$/.test(page.pathname) ? page.href.replace(/\/$/, "") : "");
+  const restBase =
+    opts.rest ??
+    (/^\/b\/[^/]+\/?$/.test(page.pathname) ? page.origin + "/v2/boards/" + page.pathname.split("/")[2] : "");
   if (!restBase) throw new Error("--rest <board REST base> is required when --url is not a /b/<board> URL");
   const cmd = opts["restart-cmd"];
   return {
@@ -168,11 +173,11 @@ interface EditorApi {
 }
 
 function restClient(base: string) {
-  return async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+  return async <T>(method: string, path: string, body?: object): Promise<T> => {
     const r = await fetch(base + path, {
       method,
       headers: { "content-type": "application/json" },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
+      ...(body !== undefined && { body: JSON.stringify({ id: crypto.randomUUID(), ...body }) }),
     });
     if (!r.ok) throw new Error(`${method} ${path} -> ${r.status} ${await r.text()}`);
     return (await r.json()) as T;
@@ -274,7 +279,7 @@ async function openTab(browser: Browser, stack: Stack, tag: string, viewport: { 
 /** Load the viewer and check the canvas holds the board (everything REST lists, plus the fixture in self-contained mode). */
 async function load(r: Pick<Run, "stack" | "rest" | "page">, status: number | undefined) {
   check("viewer loads and goes Live", status === 200, `HTTP ${status} ${r.page.url().split("#")[0]}`);
-  const board = (await r.rest<{ elements: Element[] }>("GET", "/api/elements")).elements.map((e) => e.id);
+  const board = (await r.rest<{ elements: Element[] }>("GET", "/snapshot")).elements.map((e) => e.id);
   const want = [...new Set([...board, ...r.stack.expected])];
   const els = await untilScene(r.page, "board elements", (v) => !hasAll(v, want).length);
   check("canvas shows the board's elements", !hasAll(els, want).length, `${want.length} elements`);
@@ -285,10 +290,10 @@ async function load(r: Pick<Run, "stack" | "rest" | "page">, status: number | un
 
 /** REST add + update appear live; a mouse drag (on the element this run pushed only) reaches the server and tab 2. */
 async function liveEdits({ rest, page, tab2, pushed }: Run) {
-  await rest("POST", "/api/elements", box(pushed, 0, "smoke"));
+  await rest("POST", "/add", { element: box(pushed, 0, "smoke") });
   await untilScene(page, "REST add visible", (v) => v.some((e) => e.id === pushed));
   check("REST add appears live", true, pushed);
-  await rest("PUT", `/api/elements/${pushed}`, { x: 200 });
+  await rest("POST", "/update", { target: pushed, fields: { x: 200 } });
   await untilScene(page, "REST move visible", (v) => v.find((e) => e.id === pushed)?.x === 200);
   check("REST update appears live", true);
   await untilScene(tab2, "tab2 scene", (v) => v.some((e) => e.id === pushed));
@@ -300,7 +305,7 @@ async function liveEdits({ rest, page, tab2, pushed }: Run) {
   await page.mouse.move(c0.x + 60, c0.y + 30, { steps: 5 });
   await page.mouse.move(c0.x + 120, c0.y + 60, { steps: 5 });
   await page.mouse.up();
-  const x = async () => (await rest<{ element: Element }>("GET", `/api/elements/${pushed}`)).element.x;
+  const x = async () => (await rest<{ element: Element }>("GET", `/get?id=${pushed}`)).element.x;
   const moved = await eventually("server sees drag", x, (v) => v !== 200);
   check("browser drag reaches the server", true, `x 200 -> ${moved}`);
   await untilScene(tab2, "tab2 sees drag", (v) => v.find((e) => e.id === pushed)?.x === moved);
@@ -315,7 +320,7 @@ async function liveEdits({ rest, page, tab2, pushed }: Run) {
       { timeout: 5000 },
     );
     check("peer sees the cursor and selected shape", true);
-    await rest("POST", "/api/camera", { action: "zoom", zoom: 0.73, duration: 0 });
+    await rest("POST", "/camera", { action: "zoom", zoom: 0.73, duration: 0 });
     for (const tab of [page, tab2])
       await tab.waitForFunction(
         () =>
@@ -334,10 +339,10 @@ async function liveEdits({ rest, page, tab2, pushed }: Run) {
 async function restart({ stack, rest, page, tab2, want, pushed, afterRestart }: Run, moved: number) {
   await stack.restart?.();
   check("engine restarted", true);
-  await rest("POST", "/api/elements", box(afterRestart, 0, "after restart"));
+  await rest("POST", "/add", { element: box(afterRestart, 0, "after restart") });
   await untilScene(page, "page reconnects", (v) => v.some((e) => e.id === afterRestart), 30_000);
   check("page recovers after restart", true);
-  const kept = await rest<{ element: Element }>("GET", `/api/elements/${pushed}`);
+  const kept = await rest<{ element: Element }>("GET", `/get?id=${pushed}`);
   check("server kept the pushed element", kept.element.x === moved);
   await tab2.reload();
   await live(tab2);
@@ -360,7 +365,7 @@ async function finish({ rest, page, tab2, pushed, afterRestart }: Run) {
   await tab2.screenshot({ path: join(opts.out, "viewer-tab2.png") });
   check("screenshot written", await Bun.file(shot).exists(), shot);
   const added = opts.restart ? [pushed, afterRestart] : [pushed];
-  for (const id of added) await rest("DELETE", `/api/elements/${id}`);
+  for (const id of added) await rest("POST", "/delete", { target: id });
   await untilScene(page, "delete visible", (v) => !v.some((e) => added.includes(e.id)));
   check("REST delete appears live (cleanup)", true);
 }

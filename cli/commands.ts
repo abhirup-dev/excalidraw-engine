@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { encode } from "@toon-format/toon";
 import { version } from "../package.json";
-import { isLocalBoardId } from "../src/canvas/protocol.ts";
+import { isBoardId as isLocalBoardId } from "../src/protocol/elements.ts";
 import { runtimeConfig, settings } from "../src/config.ts";
 import { opsProblem } from "../src/protocol/ops.ts";
 import { graphSummary } from "./graph.ts";

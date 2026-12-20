@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { BoardClient, boardList, engineHealth, UnreachableError } from "../src/board/client.ts";
-import { isLocalBoardId } from "../src/canvas/protocol.ts";
+import { isBoardId as isLocalBoardId } from "../src/protocol/elements.ts";
 import { childEnvironment, loadConfig, runtimeConfig, settings } from "../src/config.ts";
 import { logDir } from "../src/log/log.mjs";
 

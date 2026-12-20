@@ -14,8 +14,6 @@ import { SqliteStore } from "../src/core/store.ts";
 import { MAX_OPS } from "../src/core/tx.ts";
 import { runImport } from "../src/legacy-import.ts";
 import { importSavedBoard, type LegacyBoard } from "../src/legacy/convert.ts";
-import { Registry } from "../src/sidecar/boards.ts";
-import type { BoardSaver } from "../src/sidecar/save.ts";
 
 const N = 2400;
 const roots: string[] = [];
@@ -73,22 +71,6 @@ test("excalidraw import (runImport) imports and verifies a 2,400-element board",
   expect(report.boards[0]).toMatchObject({ board: "big", ok: true, status: "imported", expected: N, elements: N });
 });
 
-test("the engine's first open of a legacy-only board imports all 2,400 elements atomically", async () => {
-  const { store, blobs } = target();
-  const saver = { load: (id: string) => (id === "big" ? saved : undefined), list: () => [] } as unknown as BoardSaver;
-  const logs: string[] = [];
-  const reg = new Registry(prepare, (m) => logs.push(m), undefined, saver, undefined, { store, blobs });
-  expect(await reg.open("big")).toBe(true);
-  expect(ids(store, "big")).toEqual(expected);
-  expect(store.board("big")?.rev).toBe(2);
-  expect(reg.board("big").elements.size).toBe(N);
-  expect(logs.some((l) => l.includes("imported from the legacy boards folder: 2400 elements"))).toBe(true);
-  // A v1 write after the import changes one element: nothing is derived again.
-  await reg.write("big", (b) => b.update("r0", { x: 999 }), { client: "t", actor: { kind: "agent" } });
-  expect(store.board("big")?.rev).toBe(3);
-  expect(store.element("big", "r0")?.element.x).toBe(999);
-});
-
 test("repair isolates a malformed element and leaves the legacy file untouched", async () => {
   const { root, db } = target();
   db.close();
@@ -110,9 +92,6 @@ test("repair isolates a malformed element and leaves the legacy file untouched",
   try {
     const store = new SqliteStore(reopened);
     expect(ids(store, "demo")).toEqual(["r0"]);
-    const reg = new Registry(prepare, undefined, undefined, undefined, undefined, { store });
-    await reg.write("demo", (b) => b.update("r0", { x: 777 }), { client: "test", actor: { kind: "agent" } });
-    expect(store.element("demo", "r0")?.element.x).toBe(777);
   } finally {
     reopened.close();
   }

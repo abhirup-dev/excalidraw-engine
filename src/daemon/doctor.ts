@@ -31,7 +31,6 @@ export interface DoctorInputs {
     readonly instance?: string;
     readonly protocol?: { min: number; max: number };
     readonly schema?: number;
-    readonly importFailures?: { board: string; reason: string }[];
     readonly service?: string;
     readonly version?: string;
     readonly git?: string;
@@ -82,8 +81,6 @@ export function diagnose(i: DoctorInputs): Check[] {
         ? `port ${i.port} answers as "${i.health.service ?? "?"}", not the board engine`
         : `nothing answers on 127.0.0.1:${i.port}`,
   });
-  for (const failure of i.health?.importFailures ?? [])
-    checks.push({ name: "legacy import", ok: false, detail: failure.board + ": " + failure.reason });
   if (healthy) {
     const sha = (g?: string) => g?.replace(/-dirty$/, "");
     const same = i.health?.version === i.cli.version && sha(i.health?.git) === sha(i.cli.git);

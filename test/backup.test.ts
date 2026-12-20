@@ -183,9 +183,6 @@ test("after a restore every board has a new epoch and no tx rows, and a resuming
     const boards = new Registry(
       async () => [],
       () => {},
-      undefined,
-      undefined,
-      undefined,
       { store: restored },
     );
     const got: { type: string; epoch?: string }[] = [];

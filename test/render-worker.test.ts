@@ -128,7 +128,7 @@ describe("hung render", () => {
   });
   afterAll(() => server.stop(true));
   const api = (path: string, init?: RequestInit) =>
-    fetch(new URL(`/b/hung/${path}`, server.url), {
+    fetch(new URL(`/v2/boards/hung/${path}`, server.url), {
       ...init,
       headers: { "content-type": "application/json" },
     });
@@ -136,9 +136,13 @@ describe("hung render", () => {
   test("times out and restarts while the engine keeps serving", async () => {
     // The engine's own prepare/render calls go through this pool.
     setRenderPool(pool);
-    const seeded = await api("api/elements/batch", {
+    await boards.lifecycle("hung", "create");
+    const seeded = await api("append", {
       method: "POST",
-      body: JSON.stringify({ elements: [{ id: "box", type: "rectangle", x: 0, y: 0, width: 80, height: 40 }] }),
+      body: JSON.stringify({
+        id: "seed",
+        elements: [{ id: "box", type: "rectangle", x: 0, y: 0, width: 80, height: 40 }],
+      }),
     });
     expect(seeded.status).toBe(200);
     // Let the seeded board's derivation (a prepare job) finish before the hang is queued.
@@ -148,14 +152,14 @@ describe("hung render", () => {
 
     const hung = timed(pool.run("__hang"));
     // Queued behind the hang: a real screenshot over HTTP.
-    const shot = timed(api("api/export/image", { method: "POST", body: JSON.stringify({ format: "svg" }) }));
+    const shot = timed(api("screenshot", { method: "POST", body: JSON.stringify({ format: "svg" }) }));
 
     // While the worker spins, the main thread answers HTTP promptly.
     await Bun.sleep(100);
     const latencies: number[] = [];
     for (let i = 0; i < 5; i++) {
-      const health = await timed(api("health"));
-      expect(((await (health.value as Response).json()) as { status: string }).status).toBe("healthy");
+      const health = await timed(fetch(new URL("/v2/health", server.url)));
+      expect((health.value as Response).ok).toBe(true);
       latencies.push(health.ms);
       await Bun.sleep(100);
     }

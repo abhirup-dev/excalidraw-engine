@@ -1,6 +1,6 @@
+import { boardRequest, startEngine } from "./support/v2-engine.ts";
 import { expect, test } from "bun:test";
 import { prepareElements } from "../src/board/editor-scene.ts";
-import { handle } from "../src/board/http.ts";
 import { complete } from "../src/core/ingest.ts";
 import { openDatabase } from "../src/core/schema.ts";
 import { SqliteStore } from "../src/core/store.ts";
@@ -92,54 +92,45 @@ test("a snapshot holds the live elements and blocks as of its place in the trans
   expect(run(s, [{ op: "snapshot.save", name: "" }]).ok).toBe(false);
 });
 
-const call = async (boards: Registry, method: string, path: string, body?: unknown) => {
-  const r = await handle(
-    boards,
-    new Request(`http://127.0.0.1${path}`, body === undefined ? { method } : { method, body: JSON.stringify(body) }),
-  );
-  return { status: r.status, body: (await r.json()) as Record<string, unknown> };
-};
-const settle = async (boards: Registry, id: string) => {
-  for (let i = 0; i < 400; i++) {
-    await Bun.sleep(5);
-    if (!(boards.get(id) as unknown as { converting: unknown }).converting) return;
-  }
-};
-
 test("Mermaid blocks and snapshots from the REST API run as transactions on the board's store", async () => {
   const boards = new Registry((raw) => prepareElements(raw));
-  const live = boards.get("m");
-  const source = "flowchart LR\nA[Start] --> B[End]";
-  expect((await call(boards, "PUT", "/b/m/api/blocks/flow", { source, x: 100, y: 50 })).status).toBe(200);
-  await settle(boards, "m");
-  const stored = live.canon.block("m", "flow");
-  expect(stored).toMatchObject({ id: "flow", source, x: 100, y: 50 });
-  const members = stored?.members ?? [];
-  expect(members.length).toBeGreaterThan(0);
-  for (const id of members) expect(live.canon.element("m", id)?.element.isDeleted).toBe(false);
-  // The block row and its elements came from the same transaction.
-  const tx = (live.canon as SqliteStore).db
-    .query("SELECT rev, summary FROM tx WHERE board = 'm' ORDER BY rev DESC LIMIT 1")
-    .get() as { rev: number; summary: string };
-  expect(JSON.parse(tx.summary).ops).toMatchObject({ "block.put": 1, create: expect.any(Number) });
-  expect(live.canon.element("m", members[0] as string)?.changedRev).toBe(tx.rev);
+  const engine = startEngine(boards);
+  try {
+    await boards.lifecycle("m", "create");
+    const live = boards.get("m");
+    const source = "flowchart LR\nA[Start] --> B[End]";
+    expect((await boardRequest(engine.origin, "m", "block", { target: "flow", source, x: 100, y: 50 })).status).toBe(
+      200,
+    );
+    const stored = live.canon.block("m", "flow");
+    expect(stored).toMatchObject({ id: "flow", source, x: 100, y: 50 });
+    const members = stored?.members ?? [];
+    expect(members.length).toBeGreaterThan(0);
+    for (const id of members) expect(live.canon.element("m", id)?.element.isDeleted).toBe(false);
+    // The block row and its elements came from the same transaction.
+    const tx = (live.canon as SqliteStore).db
+      .query("SELECT rev, summary FROM tx WHERE board = 'm' ORDER BY rev DESC LIMIT 1")
+      .get() as { rev: number; summary: string };
+    expect(JSON.parse(tx.summary).ops).toMatchObject({ "block.put": 1, create: expect.any(Number) });
+    expect(live.canon.element("m", members[0] as string)?.changedRev).toBe(tx.rev);
 
-  expect((await call(boards, "POST", "/b/m/api/snapshots", { name: "with flow" })).status).toBe(200);
-  await settle(boards, "m");
-  const snap = live.canon.snapshot("m", "with flow");
-  expect(snap?.rev).toBe(live.canon.board("m")?.rev as number);
-  expect(snap?.blocks.map((b) => b.id)).toEqual(["flow"]);
-  // Canonical content: labels are separate text elements, nothing is shorthand.
-  expect(snap?.elements.length).toBe(live.prepared.size);
-  expect(snap?.elements.some((e) => e.type === "text" && e.containerId)).toBe(true);
-  expect(snap?.elements.some((e) => "label" in e)).toBe(false);
+    expect((await boardRequest(engine.origin, "m", "snapshot", { name: "with flow" })).status).toBe(200);
+    const snap = live.canon.snapshot("m", "with flow");
+    expect(snap?.rev).toBe(live.canon.board("m")?.rev as number);
+    expect(snap?.blocks.map((b) => b.id)).toEqual(["flow"]);
+    // Canonical content: labels are separate text elements, nothing is shorthand.
+    expect(snap?.elements.length).toBe(live.canon.elements("m").length);
+    expect(snap?.elements.some((e) => e.type === "text" && e.containerId)).toBe(true);
+    expect(snap?.elements.some((e) => "label" in e)).toBe(false);
 
-  expect((await call(boards, "DELETE", "/b/m/api/blocks/flow")).status).toBe(200);
-  await settle(boards, "m");
-  expect(live.canon.block("m", "flow")).toBeNull();
-  for (const id of members) expect(live.canon.element("m", id)?.element.isDeleted).toBe(true);
-  // The snapshot is untouched by later changes.
-  expect(live.canon.snapshot("m", "with flow")?.blocks.map((b) => b.id)).toEqual(["flow"]);
+    expect((await boardRequest(engine.origin, "m", "block", { target: "flow", action: "remove" })).status).toBe(200);
+    expect(live.canon.block("m", "flow")).toBeNull();
+    for (const id of members) expect(live.canon.element("m", id)?.element.isDeleted).toBe(true);
+    // The snapshot is untouched by later changes.
+    expect(live.canon.snapshot("m", "with flow")?.blocks.map((b) => b.id)).toEqual(["flow"]);
+  } finally {
+    engine.stop();
+  }
 });
 
 test("cold snapshot list does not read compressed scene bodies", async () => {
@@ -154,13 +145,16 @@ test("cold snapshot list does not read compressed scene bodies", async () => {
   const boards = new Registry(
     async () => [],
     () => {},
-    undefined,
-    undefined,
-    undefined,
     { store },
   );
-  const response = await call(boards, "GET", "/b/b/api/snapshots");
-  expect(response.status).toBe(200);
-  expect(store.snapshotList("b")[0]).toMatchObject({ name: "kept", elementCount: 1 });
-  expect(() => store.snapshot("b", "kept")).toThrow();
+  const engine = startEngine(boards);
+  try {
+    const response = await boardRequest(engine.origin, "b", "snapshots");
+    expect(response.status).toBe(200);
+    expect(store.snapshotList("b")[0]).toMatchObject({ name: "kept", elementCount: 1 });
+    expect(() => store.snapshot("b", "kept")).toThrow();
+  } finally {
+    engine.stop();
+    store.db.close();
+  }
 });

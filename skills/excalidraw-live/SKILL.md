@@ -23,8 +23,6 @@ For a bound arrow, use `board add '{"id":"flow","type":"arrow","x":0,"y":0,"star
 
 Save a checkpoint with `board snapshot before` ahead of large changes. Restore with `board restore before --if-epoch E --if-rev 9`. Only clear, replace, import or restore when requested. Avoid overriding revision checks. Archive is recoverable with `board unarchive`.
 
-## Formats and existing scripts
+## Formats
 
-Use `board block put flow 'flowchart LR; A-->B'` for editable Mermaid. See [structured formats](references/visual-formats-structured.md) for diagram examples. Prefer editable elements for diagrams. For a local raster asset on the local engine, the compatibility command `excalidraw canvas image photo.png --id photo --size 320,180 --at 100,120 --board NAME` uploads the file. The v2 image command places an already uploaded fileId.
-
-`board export --json` returns canonical engine state. For a portable drawing, use `excalidraw canvas export --board NAME > drawing.excalidraw` against the local engine. Existing `excalidraw canvas` and `herdr-draw canvas` scripts retain their JSON, stdin, raw export and exit-code conventions, including 3 for an unreachable board where supported. These legacy clients use local port configuration. BOARD_URL only targets the new CLI. See [legacy command syntax](references/canvas.md) when maintaining an existing script.
+Use `board block put flow 'flowchart LR; A-->B'` for editable Mermaid. See [structured formats](references/visual-formats-structured.md) for diagram examples. Use `board image --help` to place an uploaded file ID. Use `board export --json` for a portable scene with image data.

@@ -32,7 +32,7 @@ export function cameraShot(body: Record<string, unknown>, scene: ReadonlyMap<str
         throw new BoardError("Focus requires existing element IDs. Use canvas describe.");
       order = ids.map((id) => scene.get(id)!);
     }
-    const bounds = sceneBounds({ order, byId: scene, rev: 0 });
+    const bounds = sceneBounds(order);
     if (!bounds) throw new BoardError("Cannot frame an empty scene");
     shot.bounds = bounds;
   }

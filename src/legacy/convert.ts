@@ -123,8 +123,7 @@ const fileCount = (blobs: BlobStore | undefined, board: string, elements: readon
       ).size;
 
 /**
- * Imports one saved v1 board into the store: the one way legacy data goes in (`excalidraw import` and the engine's
- * first open of a board only the legacy folder has). All element, block and snapshot writes for the board happen
+ * Explicit offline import. All element, block and snapshot writes for the board happen
  * inside ONE `store.atomic`, chunked into transactions of at most MAX_OPS ops (applyChunked; actor
  * `{kind: "import"}`, client "import"), so a failure leaves the store as it was. A board that already has live
  * elements is `skipped` unless `replace`. Images move into `blobs`; one whose data the blob store refuses is imported

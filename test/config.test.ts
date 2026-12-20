@@ -104,7 +104,7 @@ test("hostnames and ports are not hard-coded outside the defaults", () => {
     for (const line of code) {
       if (rel !== "src/defaults.ts" && /tail5d69e|mtpl-10440|\b(3077|9443)\b/.test(line))
         offenders.push(`${rel}: ${line.trim()}`);
-      if (rel !== "src/canvas/protocol.ts" && /\bSIDECAR_PORT\b/.test(line)) offenders.push(`${rel}: ${line.trim()}`);
+      if (/\bSIDECAR_PORT\b/.test(line)) offenders.push(`${rel}: ${line.trim()}`);
     }
   }
   expect(offenders).toEqual([]);

@@ -99,3 +99,26 @@ export async function healthy(port: number, ms = 5_000): Promise<{ pid: number; 
     await Bun.sleep(25);
   }
 }
+
+/** Seed a disposable engine through the public API before opening any editor. */
+export async function seedBoard(base: string, id: string, path: string) {
+  const url = base + "/v2/boards/" + encodeURIComponent(id);
+  const create = await fetch(url, { method: "POST" });
+  if (create.status !== 201) throw Error(await create.text());
+  const { epoch, rev } = (await (await fetch(url + "/status")).json()) as { epoch: string; rev: number };
+  const scene = await Bun.file(path).json();
+  const result = await fetch(url + "/import", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      id: "fixture",
+      ifEpoch: epoch,
+      ifRev: rev,
+      elements: scene.elements,
+      files: scene.files,
+      blocks: scene.herdrDraw?.blocks,
+    }),
+  });
+  if (!result.ok) throw Error(await result.text());
+  await result.body?.cancel();
+}

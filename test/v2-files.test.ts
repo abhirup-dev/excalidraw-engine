@@ -23,9 +23,6 @@ const blobs = new BlobStore(db, join(dir, "blobs"));
 const reg = new Registry(
   (raw) => prepareElements(raw),
   () => {},
-  undefined,
-  undefined,
-  undefined,
   { store: new SqliteStore(db), blobs },
 );
 
@@ -211,9 +208,6 @@ test("named snapshots pin their image hashes across replacement, GC and engine r
   const reloaded = new Registry(
     (raw) => prepareElements(raw),
     () => {},
-    undefined,
-    undefined,
-    undefined,
     { store: new SqliteStore(db), blobs },
   );
   const { agentApi } = await import("../src/sidecar/agent-api.ts");

@@ -8,7 +8,7 @@ Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` 
 
 - JSON text frames over a WebSocket at `ws://<host>:<port>/v2` (same port and Host/Origin checks as the rest of the
   engine). `permessage-deflate` is on.
-- Agents can send the same transaction body over HTTP `POST /b/<board>/tx` and get the `ack`/`nack` as the response
+- Agents can send the same transaction body over HTTP `POST /v2/boards/<board>/tx` and get the `ack`/`nack` as the response
   body. Both paths go through one code path in the engine.
 - Image bytes never travel in these messages (a `tx` whose element carries inline `customData.agentFile` is nacked
   `invalid`; upload the file first): elements carry `fileId`; `files` maps a fileId to `{hash, mime, size}`
@@ -33,15 +33,7 @@ Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` 
 Until the auth phase lands, `hello.token` is accepted and ignored and `welcome.role` is `owner`. Frames from one
 session are handled in order: a `tx` sent right after its `sub` waits for the snapshot.
 
-Engine side: `src/sidecar/v2.ts` (sessions) on top of the Registry (`src/sidecar/boards.ts`), where every commit to a
-board, from a v2 `tx`, a v1 mod or agent edit, or a derivation, is published in revision order: an `ack` to its
-sender, a `delta` to every other v2 subscriber, a patch to v1 clients. The v1 raw model (what v1 REST reads and
-derives from) is a projection of the store, the same before and after a restart (`src/board/shorthand.ts`): a
-generated label (`<id>-label`, or `<id>:label` in a Mermaid block) shows as its container's `label` shorthand, and
-REST reads show an arrow's `start`/`end` from its bindings. After every commit, v1 or v2, the elements it touched are
-projected again. A commit stands once the store has it: if publishing it
-or showing it in the raw model then fails, the server logs a warning and rebuilds the raw model from the store (the
-sender still gets its `ack`); it never puts the pre-commit raw model back.
+The session server (`src/sidecar/v2.ts`) and HTTP API both use the registry in `src/sidecar/boards.ts`. It publishes commits in revision order. Socket writers receive an acknowledgement and other subscribers receive deltas. A delivery failure after commit leaves SQLite authoritative.
 
 ## Messages
 
@@ -71,7 +63,7 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `ack` | `board`, `id`, `rev`, `results`, `elements`, `blocks`, `duplicate?` | The transaction is committed and on disk. `results`: one `{status, id, overwrote?}` per element touched, in op order. `elements`: the final state of every element it changed. `duplicate`: a resend; the stored ack, nothing applied again. |
 | `nack` | `board`, `id`, `code`, `message`, `retryable`, `rev?` | Nothing was applied. |
 | `presence` | `board`, `session`, `client`, presence fields, `left?` | Another session's presence; `left: true` drops it. |
-| `camera` | `board`, shot fields | Agent-directed viewport move (as in v1). Not stored. |
+| `camera` | `board`, shot fields | Agent-directed viewport move. Not stored. |
 | `history` | `board`, `canUndo`, `canRedo`, `conflict?` | For `server-undo` sessions only: after each of its `tx` (after the `ack`/`nack`) and in answer to each `undo`/`redo`. `conflict`: ids the undo or redo deleted although another client had changed them since. |
 | `ping`, `pong` | `t?` | |
 
@@ -309,7 +301,7 @@ edit created is removed. Upload and queue failures are also reported through `on
 Viewers request the `presence` capability. The engine forwards cursor, editing and selection state only to other
 subscribers on the same board with that capability. It supplies the session identity and emits `left` on unsubscribe
 or disconnect. The browser limits updates to 20 per second. Camera commands from the board REST endpoint reach
-both v1 and v2 subscribers. Neither presence nor camera changes advance the board revision.
+V2 subscribers. Neither presence nor camera changes advance the board revision.
 
 ### Transaction attribution and audit
 
@@ -334,8 +326,7 @@ The web comment panel sends `{epoch, version, requestId, ops, labels}` to
 `comment.put` supplies one thread with its messages, `comment.resolve` sets its resolved flag,
 and `comment.delete` removes the thread. The engine compares the discussion version, commits
 the changes in the board queue and advances the board revision once. A stale version returns
-the current discussion with `conflict:true`. Older clients can still submit a serialized review.
-On first board load, the engine reads any legacy review from the old database without modifying it.
+the current discussion with `conflict:true`.
 
 ### HTTP bootstrap
 

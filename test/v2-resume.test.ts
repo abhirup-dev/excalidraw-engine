@@ -2,11 +2,10 @@
 // changedRev (tombstones and deleted blocks included) that brings the client's copy to the board's state; an epoch
 // mismatch, a revision before the GC horizon or ahead of the board, or too much change falls back to a snapshot.
 import { afterAll, expect, test } from "bun:test";
-import { handle } from "../src/board/http.ts";
 import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
-import { rect, startEngine, until } from "./support/v2-engine.ts";
+import { boardRequest, rect, startEngine, until } from "./support/v2-engine.ts";
 
-const { boards, server, stop } = startEngine();
+const { origin, boards, server, stop } = startEngine();
 afterAll(stop);
 
 type Msg = ServerMessage & Record<string, unknown>;
@@ -38,14 +37,6 @@ async function sub(board: string, since?: { epoch: string; rev: number }) {
   return { c, delta: undefined, snapshot: { ...parts[0], elements: parts.flatMap((p) => p.elements) } as Snapshot };
 }
 
-const call = (method: string, path: string, body?: unknown) =>
-  handle(
-    boards,
-    new Request(`http://127.0.0.1${path}`, {
-      method,
-      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-    }),
-  );
 const state = (elements: readonly CanonicalElement[]) =>
   Object.fromEntries(elements.map((e) => [e.id, `${e.version}:${e.versionNonce}`]));
 
@@ -64,9 +55,9 @@ test("reconnecting with since gets one combined delta that brings the copy up to
     { op: "create", element: rect("move") },
     { op: "create", element: rect("drop") },
   ]);
-  expect((await call("PUT", "/b/res/api/blocks/old", { source: "flowchart LR\nA-->B", x: 0, y: 200 })).status).toBe(
-    200,
-  );
+  expect(
+    (await boardRequest(origin, "res", "block", { target: "old", source: "flowchart LR\nA-->B", x: 0, y: 200 })).status,
+  ).toBe(200);
   await boards.get("res").settled();
 
   // A reader takes a snapshot, then goes away while the board changes.
@@ -79,10 +70,11 @@ test("reconnecting with since gets one combined delta that brings the copy up to
   await tx([{ op: "set", id: "move", fields: { x: 300 } }]);
   await tx([{ op: "delete", ids: ["drop"] }]);
   await tx([{ op: "create", element: rect("new", 500) }]);
-  expect((await call("DELETE", "/b/res/api/blocks/old")).status).toBe(200);
-  expect((await call("PUT", "/b/res/api/blocks/fresh", { source: "flowchart LR\nC-->D", x: 0, y: 400 })).status).toBe(
-    200,
-  );
+  expect((await boardRequest(origin, "res", "block", { target: "old", action: "remove" })).status).toBe(200);
+  expect(
+    (await boardRequest(origin, "res", "block", { target: "fresh", source: "flowchart LR\nC-->D", x: 0, y: 400 }))
+      .status,
+  ).toBe(200);
   await boards.get("res").settled();
   const rev = boards.get("res").rev;
 

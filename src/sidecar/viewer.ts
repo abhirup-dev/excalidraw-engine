@@ -1,15 +1,8 @@
-import type { DiscussionChange } from "../core/comments.ts";
-// The web viewer, served by the engine itself: GET / lists boards, GET /b/<board> opens the live viewer for that
-// board (browsers only; API clients keep the REST routes under /b/<board>/...), and /b/<board>/socket is the
-// viewer's WebSocket. No tokens: the tailnet is the access control (owner direction 2026-12-19).
-import { acceptsGzip } from "./encoding.ts";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { readReview } from "../../client/annotations/model";
-import { type ClientMessage, parseClientFrame } from "../canvas/protocol.ts";
+import type { DiscussionChange } from "../core/comments.ts";
 import { MAX_OPS, MAX_REVIEW } from "../protocol/ops.ts";
-
-const OPS = new Set(["create", "update", "remove", "label"]);
+import { acceptsGzip } from "./encoding.ts";
 
 /** True when the request comes from a browser navigation rather than an API client. */
 export const wantsHtml = (req: Request): boolean =>
@@ -63,7 +56,12 @@ export async function viewerAsset(
   h.set("ETag", etag);
   if (bundle) h.set("Vary", "Accept-Encoding");
   if (gzip) h.set("Content-Encoding", "gzip");
-  if (request.get("if-none-match")?.split(",").some((tag) => tag.trim() === etag || tag.trim() === "*"))
+  if (
+    request
+      .get("if-none-match")
+      ?.split(",")
+      .some((tag) => tag.trim() === etag || tag.trim() === "*")
+  )
     return new Response(null, { status: 304, headers: h });
   return new Response(gzip ? Bun.file(path + ".gz") : file, { headers: h });
 }
@@ -81,14 +79,6 @@ export async function boardPage(root: string, host: string): Promise<Response> {
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
-
-export function retiredLink(board: string, host: string): Response {
-  const path = "/b/" + encodeURIComponent(board);
-  return new Response(
-    `<!doctype html><meta charset="utf-8"><title>Board link changed</title><h1>Board link changed</h1><p>Use the plain tailnet address for this board.</p><a href="${path}">http://${esc(host)}${path}</a>`,
-    { headers: headers(host, "text/html; charset=utf-8") },
-  );
-}
 
 /** The board list page at /. */
 export function boardList(
@@ -113,84 +103,49 @@ h1{font-size:1.4rem}ul{list-style:none;padding:0}li{padding:.6rem 0;border-botto
 a{font-weight:600;text-decoration:none;color:#6965db}span{color:#888;font-size:.9rem;margin-left:.5rem}footer{color:#888;font-size:.8rem;margin-top:2rem}
 </style></head><body>
 <h1>Agent Boards on ${esc(host.replace(/:\d+$/, ""))}</h1>
-${rows ? `<ul>\n${rows}\n</ul>` : "<p>No boards yet. Create one with <code>excalidraw add --board NAME</code>.</p>"}
+${rows ? `<ul>\n${rows}\n</ul>` : "<p>No boards yet. Create one with <code>excalidraw board create --board NAME</code>.</p>"}
 <footer>engine ${esc(version)}</footer>
 </body></html>
 `;
   return new Response(html, { headers: headers(host, "text/html; charset=utf-8") });
 }
 
-/** The web editor renders geometry itself; Herdr's precomputed strokes would dwarf the scene on the wire. */
-export function stripPaints(data: string): string {
-  if (!data.includes('"paints"')) return data;
-  try {
-    const frame = JSON.parse(data) as { msg?: { type?: string; elements?: unknown[]; upsert?: unknown[] } };
-    const msg = frame.msg;
-    const items = msg?.type === "scene" ? msg.elements : msg?.type === "patch" ? msg.upsert : null;
-    if (!Array.isArray(items)) return data;
-    for (const item of items) if (item && typeof item === "object") delete (item as { paints?: unknown }).paints;
-    return JSON.stringify(frame);
-  } catch {
-    return data;
-  }
-}
+type DiscussionMessage = DiscussionChange & {
+  readonly requestId: string;
+  readonly epoch?: string;
+};
 
-export type ViewerMessage =
-  | { readonly kind: "ignore" }
-  | { readonly kind: "ops"; readonly msg: Extract<ClientMessage, { type: "ops" }> }
-  | ({ readonly kind: "review"; readonly requestId?: string; readonly epoch?: string } & DiscussionChange);
-
-/** Parses one message from a viewer socket for `board`. Throws on anything a viewer may not send. */
-export function parseViewerMessage(board: string, data: string): ViewerMessage {
-  const f = parseClientFrame(data);
-  if (f) {
-    if (f.board === board && f.msg.type === "subscribe") return { kind: "ignore" }; // the engine subscribed it on open
-    if (f.board !== board || f.msg.type !== "ops") throw new Error("viewer frames must be ops for its board");
-    const ops = f.msg.ops as unknown;
-    if (
-      !Array.isArray(ops) ||
-      ops.length > MAX_OPS ||
-      !ops.every((o) => o && typeof o === "object" && OPS.has((o as { op?: string }).op as string))
-    )
-      throw new Error("invalid ops");
-    return { kind: "ops", msg: f.msg };
-  }
-  return parseDiscussion(data, true);
-}
-
-/** A discussion channel never accepts a scene frame or a link-era handshake. */
-export function parseDiscussion(data: string, legacy = false): ViewerMessage {
-  const msg = JSON.parse(data) as { token?: unknown; version?: unknown; value?: unknown };
-  if (!msg || typeof msg !== "object" || "kind" in msg) throw new Error("Invalid discussion");
-  if ("epoch" in msg && (typeof msg.epoch !== "string" || !msg.epoch)) throw Error("Invalid review epoch");
-  const history = "epoch" in msg ? { epoch: msg.epoch as string } : {};
-  // A link-era client still sends its token first; there is nothing to check.
-  if (legacy && "token" in msg && !("value" in msg)) return { kind: "ignore" };
+export function parseDiscussion(data: string): DiscussionMessage {
+  const msg = JSON.parse(data) as {
+    epoch?: unknown;
+    version?: unknown;
+    ops?: unknown;
+    labels?: unknown;
+    requestId?: unknown;
+  };
   if (
-    "ops" in msg &&
-    Array.isArray(msg.ops) &&
-    msg.ops.length <= MAX_OPS &&
-    data.length <= MAX_REVIEW &&
-    typeof msg.version === "number" &&
-    Number.isSafeInteger(msg.version) &&
-    "labels" in msg &&
-    msg.labels &&
-    typeof msg.labels === "object" &&
-    "requestId" in msg &&
-    typeof msg.requestId === "string" &&
-    msg.requestId.length <= 100
+    !msg ||
+    typeof msg !== "object" ||
+    "kind" in msg ||
+    "token" in msg ||
+    (msg.epoch !== undefined && (typeof msg.epoch !== "string" || !msg.epoch)) ||
+    !Array.isArray(msg.ops) ||
+    msg.ops.length > MAX_OPS ||
+    data.length > MAX_REVIEW ||
+    typeof msg.version !== "number" ||
+    !Number.isSafeInteger(msg.version) ||
+    !msg.labels ||
+    typeof msg.labels !== "object" ||
+    typeof msg.requestId !== "string" ||
+    msg.requestId.length > 100
   ) {
-    return {
-      kind: "review",
-      ...history,
-      version: msg.version,
-      ops: msg.ops,
-      labels: msg.labels as Record<string, string>,
-      requestId: msg.requestId,
-    };
+    throw new Error("Invalid discussion");
   }
-  if (typeof msg.value !== "string" || msg.value.length > MAX_REVIEW || !Number.isSafeInteger(msg.version))
-    throw new Error("invalid review");
-  readReview(msg.value);
-  return { kind: "review", ...history, version: msg.version as number, value: msg.value };
+  return {
+    ...(msg.epoch === undefined ? {} : { epoch: msg.epoch }),
+    version: msg.version,
+    ops: msg.ops,
+    labels: msg.labels as Record<string, string>,
+    requestId: msg.requestId,
+  };
 }

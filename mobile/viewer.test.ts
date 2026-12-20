@@ -113,7 +113,7 @@ test("phone and tablet sync drawing, edits, comments and reload through the dire
         id,
       );
     const remote = async (id: string) => {
-      const res = await fetch(`${board}/api/elements/${id}`);
+      const res = await fetch(`${origin}/v2/boards/mobile-test/get?id=${encodeURIComponent(id)}`);
       return res.ok ? (await res.json()).element : null;
     };
     for (const page of pages)

@@ -27,7 +27,16 @@ import {
   unionBounds,
   worldPoints,
 } from "./edit.ts";
-import type { ElementFields, Op } from "./protocol.ts";
+export type ElementFields = Readonly<Record<string, unknown>>;
+
+/** One edit. A batch of ops is one undo step. */
+export type Op =
+  /** A new element: full Excalidraw fields, or skeleton fields (`start`/`end` bind an arrow, `label` adds text). */
+  | { readonly op: "create"; readonly element: ElementFields & { readonly id: string; readonly type: string } }
+  | { readonly op: "update"; readonly id: string; readonly fields: ElementFields }
+  | { readonly op: "remove"; readonly ids: readonly string[] }
+  /** Sets the text inside a container: its bound text element if it has one, else its `label`. */
+  | { readonly op: "label"; readonly containerId: string; readonly text: string };
 import type { CanvasElement, LinearElement, Point, TextElement } from "./types.ts";
 
 export interface Mods {

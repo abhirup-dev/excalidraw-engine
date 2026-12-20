@@ -3,9 +3,7 @@ import { fractionalIndex, byIndex } from "../src/protocol/order.ts";
 // imperative API only, to a client session. Local editor changes become ops (one transaction per capture); an
 // element being drawn, dragged, resized or text-edited is deferred until the gesture ends, and remote changes to it
 // are held until then too. Remote changes are applied outside undo (captureUpdate NEVER), with the client's own
-// unacknowledged edits laid over them so a remote patch never overwrites a pending edit. Ported from client/sync.js
-// (the v1 viewer sync), minus what v2 makes unnecessary: acks replace state-matching confirmation, the session's
-// outbox replaces the localStorage journal.
+// unacknowledged edits laid over them so a remote patch never overwrites a pending edit.
 import {
   applySet,
   type CanonicalElement,

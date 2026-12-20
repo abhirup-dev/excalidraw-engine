@@ -1,15 +1,16 @@
 import { afterAll, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseBoardPath } from "../client/board-address.ts";
+import type { ServerMessage } from "../src/protocol/index.ts";
+import { Registry } from "../src/sidecar/boards.ts";
 import { sidecarFetch } from "../src/sidecar/http.ts";
 import { boardOrigin, probeTailnet, probeTailnetSync, TailscaleMissing, tailnet } from "../src/sidecar/tailnet.ts";
-import { parseViewerMessage, stripPaints } from "../src/sidecar/viewer.ts";
-import { FIXTURE_BOARD, SCENE_PATH } from "./fixtures/base.ts";
+import { parseDiscussion } from "../src/sidecar/viewer.ts";
 import { healthy, spawnEngine } from "./support/engine-process.ts";
+import { rect, until } from "./support/v2-engine.ts";
 
-const root = join(import.meta.dir, "..");
 const scratch = mkdtempSync(join(tmpdir(), "viewer-endpoint-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -55,19 +56,19 @@ test("a tailnet probe says why there is no listener; the engine's re-check runs 
 });
 
 test("the same-origin check accepts the page's own host over http and https, nothing else", async () => {
-  const fetch = sidecarFetch({} as never, "", () => {}, { hosts: () => ["box.tailnet.ts.net"] });
+  const fetch = sidecarFetch(new Registry(async () => []), "", () => {}, { hosts: () => ["box.tailnet.ts.net"] });
   const server = { port: 3077, upgrade: () => false } as never;
-  const write = (origin: string) =>
+  const write = (origin: string, id = "blocked") =>
     fetch(
-      new Request("http://box.tailnet.ts.net:3077/b/x/api/snapshots", {
+      new Request(`http://box.tailnet.ts.net:3077/v2/boards/${id}`, {
         method: "POST",
         headers: { host: "box.tailnet.ts.net:3077", origin, "content-type": "application/json" },
         body: "{}",
       }),
       server,
     ) as Promise<Response>;
-  for (const ok of ["http://box.tailnet.ts.net:3077", "https://box.tailnet.ts.net:3077"])
-    expect((await write(ok)).status).not.toBe(403);
+  expect((await write("http://box.tailnet.ts.net:3077", "http")).status).toBe(201);
+  expect((await write("https://box.tailnet.ts.net:3077", "https")).status).toBe(201);
   for (const bad of ["https://box.tailnet.ts.net:4000", "https://evil.example", "ftp://box.tailnet.ts.net:3077"])
     expect((await write(bad)).status).toBe(403);
 });
@@ -84,22 +85,13 @@ test("board paths are stateless same-origin addresses with no token", () => {
   expect(parseBoardPath(`${o}/b/a/api/elements`, o)).toBeNull();
 });
 
-test("viewer messages: ops for its board and reviews only; paints never reach the browser", () => {
-  const ops = JSON.stringify({ kind: "board", board: "b", msg: { type: "ops", ops: [{ op: "remove", ids: ["x"] }] } });
-  expect(parseViewerMessage("b", ops).kind).toBe("ops");
-  expect(() => parseViewerMessage("other", ops)).toThrow();
-  expect(() => parseViewerMessage("b", JSON.stringify({ kind: "board", board: "b", msg: { type: "undo" } }))).toThrow();
-  expect(parseViewerMessage("b", JSON.stringify({ token: "old-link" })).kind).toBe("ignore");
-  expect(
-    parseViewerMessage("b", JSON.stringify({ version: 0, value: JSON.stringify({ threads: [], labels: {} }) })).kind,
-  ).toBe("review");
-  expect(() => parseViewerMessage("b", JSON.stringify({ version: 0, value: "{bad" }))).toThrow();
-  const scene = JSON.stringify({
-    kind: "board",
-    board: "b",
-    msg: { type: "scene", rev: 1, elements: [{ id: "a", paints: [1] }] },
-  });
-  expect(JSON.parse(stripPaints(scene)).msg.elements).toEqual([{ id: "a" }]);
+test("discussion messages accept review changes and reject legacy scene frames or handshakes", () => {
+  const change = { epoch: "current", version: 0, requestId: "review", ops: [], labels: {} };
+  expect(parseDiscussion(JSON.stringify(change))).toEqual(change);
+  expect(() => parseDiscussion(JSON.stringify({ kind: "board", board: "b", msg: { type: "subscribe" } }))).toThrow();
+  expect(() => parseDiscussion(JSON.stringify({ token: "old-link" }))).toThrow();
+  const legacy = { version: 0, value: JSON.stringify({ threads: [], labels: {} }) };
+  expect(() => parseDiscussion(JSON.stringify(legacy))).toThrow();
 });
 
 async function engine(state: string) {
@@ -112,7 +104,6 @@ async function engine(state: string) {
     env: {
       AGENT_BOARDS_STATE_DIR: state,
       AGENT_BOARDS_VIEWER_DIR: viewerDir,
-      HERDR_DRAW_BOARDS: join(state, "boards"),
       HERDR_DRAW_LOGS: join(state, "logs"),
     },
   });
@@ -120,10 +111,9 @@ async function engine(state: string) {
   return { proc, base, port };
 }
 
-test("browsers get the board list and viewer, API clients keep JSON and REST, viewer socket syncs", async () => {
+test("browser pages and V2 sessions open the same board", async () => {
   const state = join(scratch, "engine");
-  mkdirSync(join(state, "boards"), { recursive: true });
-  copyFileSync(SCENE_PATH, join(state, "boards", `${FIXTURE_BOARD}.excalidraw`));
+  const board = "web-viewer";
   const { proc, base, port } = await engine(state);
   try {
     const html = { accept: "text/html,application/xhtml+xml" };
@@ -135,17 +125,24 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
     expect((await fetch(resource, { method: "DELETE" })).status).toBe(200);
     expect((await fetch(pageUrl, { headers: html })).status).toBe(404);
     expect((await fetch(resource + "/restore", { method: "POST" })).status).toBe(200);
-    const retired = await fetch(`${base}/boards/${FIXTURE_BOARD}#old`, { headers: html });
-    expect(retired.status).toBe(200);
-    expect(retired.headers.get("content-security-policy")).toContain("default-src 'self'");
-    expect(await retired.text()).toContain(`href="/b/${FIXTURE_BOARD}"`);
+    const viewerBoard = `${base}/v2/boards/${board}`;
+    expect((await fetch(viewerBoard, { method: "POST" })).status).toBe(201);
+    const seed = await fetch(viewerBoard + "/tx", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "seed", ops: [{ op: "create", element: rect("seed-box") }] }),
+    });
+    expect(seed.status).toBe(200);
+    const retired = await fetch(`${base}/boards/${board}`, { headers: html, redirect: "manual" });
+    expect(retired.status).toBe(404);
+    expect(retired.headers.has("location")).toBe(false);
     const list = await fetch(`${base}/`, { headers: html });
     expect(list.headers.get("content-type")).toContain("text/html");
-    expect(await list.text()).toContain(`href="/b/${FIXTURE_BOARD}"`);
-    expect(
-      ((await (await fetch(`${base}/`)).json()) as { boards: { id: string }[] }).boards.map((b) => b.id),
-    ).toContain(FIXTURE_BOARD);
-    const page = await fetch(`${base}/b/${FIXTURE_BOARD}`, { headers: html });
+    expect(await list.text()).toContain(`href="/b/${board}"`);
+    expect(await (await fetch(`${base}/v2/boards`)).json()).toMatchObject({
+      boards: expect.arrayContaining([expect.objectContaining({ id: board })]),
+    });
+    const page = await fetch(`${base}/b/${board}`, { headers: html });
     expect(page.status).toBe(200);
     expect(page.headers.get("content-security-policy")).toContain(`ws://127.0.0.1:${port}`);
     expect(await page.text()).toContain("<title>viewer</title>");
@@ -155,75 +152,43 @@ test("browsers get the board list and viewer, API clients keep JSON and REST, vi
     expect((await fetch(`${base}/viewer.js`, { headers })).status).toBe(304);
     writeFileSync(join(state, "viewer", "viewer.js"), "console.log(2)");
     expect(await (await fetch(`${base}/viewer.js`, { headers })).text()).toBe("console.log(2)");
-    expect((await fetch(`${base}/b/${FIXTURE_BOARD}/health`)).status).toBe(200);
-    const rest = (await (await fetch(`${base}/b/${FIXTURE_BOARD}/api/elements`)).json()) as { elements: unknown[] };
-    expect(rest.elements.length).toBeGreaterThan(10);
     expect((await fetch(`${base}/health`, { headers: { host: `evil.example:${port}` } })).status).toBe(403);
 
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/b/${FIXTURE_BOARD}/socket`, {
-      headers: { origin: `http://127.0.0.1:${port}` },
-    });
-    const got: { review?: unknown; msg?: { type: string; elements?: { id: string; paints?: unknown }[] } }[] = [];
-    ws.onmessage = (e) => got.push(JSON.parse(String(e.data)));
-    await new Promise<void>((resolve, reject) => {
-      ws.onopen = () => resolve();
-      ws.onerror = () => reject(new Error("viewer socket failed"));
-    });
-    const until = async (ok: () => boolean) => {
-      for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(30);
-      expect(ok()).toBe(true);
-    };
-    await until(() => got.some((m) => m.msg?.type === "scene"));
-    expect(got[0]).toHaveProperty("review");
-    const scene = got.find((m) => m.msg?.type === "scene")?.msg?.elements ?? [];
-    // The socket carries the canonical elements: the saved file's, generated labels included (REST folds those
-    // into their container's `label`, so it lists fewer).
-    const saved = JSON.parse(readFileSync(SCENE_PATH, "utf8")) as { elements: { isDeleted?: boolean }[] };
-    expect(scene.length).toBe(saved.elements.filter((e) => !e.isDeleted).length);
-    expect(rest.elements.length).toBeLessThanOrEqual(scene.length);
-    expect(scene.some((e) => "paints" in e)).toBe(false);
-    ws.send(
-      JSON.stringify({
-        kind: "board",
-        board: FIXTURE_BOARD,
-        msg: {
-          type: "ops",
-          ops: [{ op: "create", element: { id: "from-viewer", type: "rectangle", x: 1, y: 2, width: 30, height: 20 } }],
-        },
-      }),
-    );
-    await until(() => got.some((m) => m.msg?.type === "patch"));
-    const el = await fetch(`${base}/b/${FIXTURE_BOARD}/api/elements/from-viewer`);
-    expect(el.status).toBe(200);
-    // A duplicate ID rejects the entire batch. Both legacy transports must signal the refusal.
-    for (const socket of [ws, new WebSocket(`ws://127.0.0.1:${port}/`)]) {
-      const messages: string[] = [];
-      socket.onmessage = (e) => messages.push(JSON.parse(String(e.data)).msg?.type);
-      let closed = 0;
-      socket.onclose = (e) => {
-        closed = e.code;
-      };
-      await until(() => socket.readyState === 1);
-      socket.send(
-        JSON.stringify({
-          kind: "board",
-          board: FIXTURE_BOARD,
-          msg: { type: "ops", ops: [{ op: "create", element: { id: "from-viewer", type: "rectangle", x: 99, y: 2 } }] },
-        }),
-      );
-      await until(() => closed !== 0);
-      expect(closed).toBe(4409);
-      expect(messages).toEqual(["refused"]);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/v2`, { headers: { origin: base } });
+    const received: ServerMessage[] = [];
+    ws.onmessage = (event) => received.push(JSON.parse(String(event.data)));
+    try {
+      await until(() => ws.readyState === WebSocket.OPEN, "v2 open");
+      const send = (message: unknown) => ws.send(JSON.stringify(message));
+      send({ type: "hello", protocol: 2, client: { id: "viewer", kind: "web" } });
+      await until(() => received.some((m) => m.type === "welcome"), "welcome");
+      send({ type: "sub", board });
+      const snapshots = () => received.filter((m) => m.type === "snapshot");
+      const parts = await until(() => snapshots()[0]?.parts, "snapshot");
+      await until(() => snapshots().length === parts, "all snapshot parts");
+      const scene = snapshots().flatMap((m) => m.elements);
+      expect(scene).toMatchObject([{ id: "seed-box" }]);
+      expect(scene.some((e) => "paints" in e)).toBe(false);
+      send({
+        type: "tx",
+        board,
+        id: "draw",
+        ops: [{ op: "create", element: rect("from-viewer", 1) }],
+      });
+      const ack = await until(() => received.find((m) => m.type === "ack" && m.id === "draw"), "draw ack");
+      expect(ack).toMatchObject({ board, rev: snapshots()[0]!.rev + 1 });
+      const element = await fetch(`${base}/v2/boards/${board}/get?id=from-viewer`);
+      expect(await element.json()).toMatchObject({ element: { id: "from-viewer", x: 1 } });
+    } finally {
+      ws.close();
     }
-    const after = await fetch(`${base}/b/${FIXTURE_BOARD}/api/elements/from-viewer`);
-    expect(await after.json()).toMatchObject({ element: { x: 1 } });
   } finally {
     proc.kill();
     await proc.exited;
   }
 });
 
-test("review-only peers close on archive and a queued old-epoch edit conflicts at the same version", async () => {
+test("V2 discussion edits survive archive and old-epoch writes conflict after restore", async () => {
   const root = mkdtempSync(join(scratch, "reviews-"));
   const engine = await spawnEngine(root);
   const url = engine.base + "/v2/boards/discuss";
@@ -232,7 +197,11 @@ test("review-only peers close on archive and a queued old-epoch edit conflicts a
   const connect = () => {
     const ws = new WebSocket(engine.socket + "v2/boards/discuss/discussion", { headers: { origin: engine.base } });
     const receive = () =>
-      new Promise<{ review: { epoch: string; version: number }; conflict?: boolean }>((resolve, reject) => {
+      new Promise<{
+        review: { epoch: string; version: number; value: string | null };
+        conflict?: boolean;
+        accepted?: string;
+      }>((resolve, reject) => {
         ws.onmessage = (e) => resolve(JSON.parse(String(e.data)));
         ws.onerror = () => reject(Error("review socket failed"));
       });
@@ -241,7 +210,32 @@ test("review-only peers close on archive and a queued old-epoch edit conflicts a
   try {
     await change("POST");
     const a = connect();
-    const before = (await a.receive()).review;
+    const initial = (await a.receive()).review;
+    const committed = a.receive();
+    const thread = {
+      id: "note",
+      ids: [],
+      messages: [{ id: "first", text: "Check this board", created: 1, links: [] }],
+      resolved: false,
+      created: 1,
+    };
+    a.ws.send(
+      JSON.stringify({
+        epoch: initial.epoch,
+        version: initial.version,
+        requestId: "save-note",
+        ops: [{ op: "comment.put", thread }],
+        labels: {},
+      }),
+    );
+    const saved = await committed;
+    expect(saved).toMatchObject({
+      accepted: "save-note",
+      conflict: false,
+      review: { version: initial.version + 1, epoch: initial.epoch },
+    });
+    const before = saved.review;
+    expect(JSON.parse(before.value ?? "")).toMatchObject({ threads: [thread] });
     await change("DELETE");
     for (let i = 0; i < 50 && a.ws.readyState !== 3; i++) await Bun.sleep(10);
     expect(a.ws.readyState).toBe(3);
@@ -249,6 +243,7 @@ test("review-only peers close on archive and a queued old-epoch edit conflicts a
     const b = connect();
     const current = (await b.receive()).review;
     expect(current.version).toBe(before.version);
+    expect(current.value).toBe(before.value);
     expect(current.epoch).not.toBe(before.epoch);
     const response = b.receive();
     b.ws.send(
@@ -271,9 +266,11 @@ test("bundle compression negotiates each representation and revalidates without 
   try {
     for (const name of ["viewer.js", "viewer.css"]) {
       const path = join(state, "viewer", name);
-      const get = (encoding: string, etag = "") => fetch(base + "/" + name, {
-        headers: { "accept-encoding": encoding, "if-none-match": etag }, decompress: false,
-      });
+      const get = (encoding: string, etag = "") =>
+        fetch(base + "/" + name, {
+          headers: { "accept-encoding": encoding, "if-none-match": etag },
+          decompress: false,
+        });
       const bytes = new TextEncoder().encode("/* original */");
       writeFileSync(path, bytes);
       expect((await get("gzip")).headers.has("content-encoding")).toBe(false);

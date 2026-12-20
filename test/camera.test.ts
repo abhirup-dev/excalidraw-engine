@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { handle } from "../src/board/http.ts";
 import { cameraShot } from "../src/board/shot.ts";
 import { frameShot, interpolateCamera, toWorld } from "../src/canvas/camera.ts";
 import { DEFAULT_STYLE, newElement } from "../src/canvas/edit.ts";
@@ -21,21 +20,17 @@ test("focus, pan, and zoom keep the requested world center", () => {
 });
 test("board camera broadcasts only to subscribers and creates no history or patches", async () => {
   const registry = new Registry(async () => [box]);
-  const call = () =>
-    handle(
-      registry,
-      new Request("http://localhost/b/test/api/camera", {
-        method: "POST",
-        body: JSON.stringify({ action: "pan", x: 5, y: 10 }),
-      }),
-    );
-  expect((await call()).status).toBe(409);
+  await registry.lifecycle("test", "create");
+  const call = () => registry.camera("test", { action: "pan", x: 5, y: 10 });
+  await expect(call()).rejects.toThrow("viewer");
   const messages: string[] = [];
-  await registry.subscribe({ send: (data) => messages.push(data) }, "test");
+  await registry.v2Subscribe(
+    { client: { id: "a", kind: "web" }, actor: { kind: "human" }, send: (s) => messages.push(s) },
+    "test",
+  );
   const before = registry.get("test").rev;
   messages.length = 0;
-  expect((await call()).status).toBe(200);
-  expect(messages.map((s) => JSON.parse(s).msg.type)).toEqual(["camera"]);
+  await call();
+  expect(messages.map((s) => JSON.parse(s).type)).toEqual(["camera"]);
   expect(registry.get("test").rev).toBe(before);
-  expect(registry.get("test").writer.canUndo).toBe(false);
 });

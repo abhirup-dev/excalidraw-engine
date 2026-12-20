@@ -139,9 +139,6 @@ const registry = () =>
   new Registry(
     async () => [],
     () => {},
-    undefined,
-    undefined,
-    undefined,
     { store: new SqliteStore(db), blobs },
   );
 const app = () => blobRoutes(blobs, registry());
@@ -449,9 +446,6 @@ test("a replacement alone publishes one file revision to live, resume and fresh 
   const boards = new Registry(
     async () => [],
     () => {},
-    undefined,
-    undefined,
-    undefined,
     { store, blobs },
   );
   const route = blobRoutes(blobs, boards);
@@ -498,9 +492,6 @@ test("file publication waits behind board writes and rolls back the mapping on f
   const boards = new Registry(
     async () => [],
     () => {},
-    undefined,
-    undefined,
-    undefined,
     { store, blobs },
   );
   const live = boards.get("alpha");
@@ -525,9 +516,6 @@ test("idle eviction respects sessions and queued writes, then reloads committed 
   const boards = new Registry(
     async () => [],
     () => {},
-    undefined,
-    undefined,
-    undefined,
     { store, blobs },
   );
   const live = boards.get("alpha");
@@ -536,9 +524,6 @@ test("idle eviction respects sessions and queued writes, then reloads committed 
   live.reviewers.add(peer);
   expect(boards.unloadIdle(future)).toEqual([]);
   live.reviewers.delete(peer);
-  live.viewers.add(peer);
-  expect(boards.unloadIdle(future + 3600000)).toEqual([]);
-  live.viewers.delete(peer);
   const sub = { actor: { kind: "human" as const }, client: { id: "web", kind: "web" as const }, send() {} };
   live.v2.add(sub);
   expect(boards.unloadIdle(future + 7200000)).toEqual([]);

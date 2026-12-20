@@ -1,15 +1,15 @@
+import type { Server } from "bun";
+import { SIDECAR_SERVICE } from "../board/http.ts";
+import { BoardError } from "../board/store.ts";
+import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 import { SCHEMA_VERSION } from "../core/schema.ts";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../protocol/v2.ts";
+import { BUILD } from "../version.ts";
 import { agentApi } from "./agent-api.ts";
 import { FILE_DOWNLOAD, FILE_UPLOAD } from "./blob-routes.ts";
-import { Registry } from "./boards.ts";
-import { BoardError } from "../board/store.ts";
+import type { Registry } from "./boards.ts";
 import { peerLookup } from "./identity.ts";
-import type { Server } from "bun";
-import { type Boards, handle } from "../board/http.ts";
-import { isLocalBoardId } from "../canvas/protocol.ts";
-import { BUILD } from "../version.ts";
-import { boardList, boardPage, retiredLink, viewerAsset, wantsHtml } from "./viewer.ts";
+import { boardList, boardPage, viewerAsset, wantsHtml } from "./viewer.ts";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
@@ -17,10 +17,11 @@ const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/;
 const BUNDLED_ORIGINS = new Set(["http://localhost", "https://localhost"]);
 const PREFLIGHT_VARY = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers";
 
-/** What a websocket carries: a v1 mod/agent socket on /, a v2 session on /v2, or a web viewer bound to one board. */
-export type SocketData =
-  | { readonly tailscale?: string; readonly viewer?: string; readonly reviewsOnly?: boolean; readonly v2?: true }
-  | undefined;
+/** A v2 session or a discussion socket bound to one board. */
+export type SocketData = { readonly tailscale?: string } & (
+  | { readonly v2: true; readonly discussion?: never }
+  | { readonly v2?: never; readonly discussion: string }
+);
 
 export interface FetchOptions {
   readonly identity?: ReturnType<typeof peerLookup>;
@@ -52,7 +53,6 @@ function hasJsonOrEmptyBody(req: Request): boolean {
 const reject = (error: string, status: number) => Response.json({ success: false, error }, { status });
 const BOARD_PAGE = /^\/b\/([^/]+)\/?$/;
 const DISCUSSION_SOCKET = /^\/v2\/boards\/([^/]+)\/discussion$/;
-const VIEWER_SOCKET = /^\/b\/([^/]+)\/socket$/;
 const BOARD_API = /^\/v2\/boards\/([^/]+)\/([^/]+)$/;
 
 function bundledPreflight(req: Request, origin: string, method: string, header: string): Response | undefined {
@@ -69,7 +69,7 @@ function bundledPreflight(req: Request, origin: string, method: string, header: 
 }
 
 export function sidecarFetch(
-  boards: Boards,
+  boards: Registry,
   configuredOrigins: string,
   debug: (message: string) => void,
   opts: FetchOptions = {},
@@ -94,24 +94,23 @@ export function sidecarFetch(
     const peer = tailscale ? { tailscale } : {};
     if (upgrade) {
       const discussion = DISCUSSION_SOCKET.exec(pathname)?.[1];
-      const viewer = discussion ?? VIEWER_SOCKET.exec(pathname)?.[1];
-      if (pathname === "/" && server.upgrade(req, { data: tailscale ? peer : undefined })) return;
       if (pathname === "/v2" && server.upgrade(req, { data: { v2: true, ...peer } })) return;
-      if (
-        viewer &&
-        isLocalBoardId(viewer) &&
-        server.upgrade(req, {
-          data: { ...peer, viewer, reviewsOnly: !!discussion || new URL(req.url).searchParams.has("reviews") },
-        })
-      )
-        return;
-      return reject("Not a websocket endpoint", 400);
+      if (discussion && isLocalBoardId(discussion) && server.upgrade(req, { data: { discussion, ...peer } })) return;
+      return reject("Not a websocket endpoint", 404);
     }
 
-    if (req.method === "GET" && boards instanceof Registry) {
+    if (req.method === "GET") {
+      if (pathname === "/health")
+        return Response.json({
+          status: "healthy",
+          service: SIDECAR_SERVICE,
+          ...BUILD,
+          pid: process.pid,
+          boards: boards.list(),
+        });
       if (pathname === "/v2/health")
         return Response.json({
-          service: "herdr-draw-sidecar",
+          service: SIDECAR_SERVICE,
           status: "healthy",
           ...BUILD,
           engine: BUILD,
@@ -121,7 +120,6 @@ export function sidecarFetch(
           instance: boards.instance,
           pid: process.pid,
           uptime: process.uptime(),
-          importFailures: boards.importFailures(),
         });
       if (pathname === "/v2/status") return Response.json({ ...BUILD, boards: boards.status() });
       if (pathname === "/v2/metrics")
@@ -131,8 +129,8 @@ export function sidecarFetch(
     }
     const resource = /^\/v2\/boards\/([^/]+)(\/restore)?$/.exec(pathname);
     if (pathname === "/v2/boards" && req.method === "GET")
-      return Response.json({ boards: boards.list(), archived: boards.archived?.() ?? [] });
-    if (resource?.[1] && boards.lifecycle && (req.method === "POST" || req.method === "DELETE")) {
+      return Response.json({ boards: boards.list(), archived: boards.archived() });
+    if (resource?.[1] && (req.method === "POST" || req.method === "DELETE")) {
       if (resource[2] && req.method !== "POST") return reject("Expected POST", 405);
       const action = resource[2] ? "restore" : req.method === "DELETE" ? "archive" : "create";
       try {
@@ -145,7 +143,7 @@ export function sidecarFetch(
     const origin = req.headers.get("origin");
     const bundled = origin !== null && BUNDLED_ORIGINS.has(origin);
     const api = BOARD_API.exec(pathname);
-    const snapshot = boards instanceof Registry && api?.[2] === "snapshot";
+    const snapshot = api?.[2] === "snapshot";
     const download = !!opts.blobs && FILE_DOWNLOAD.test(pathname);
     const upload = !!opts.blobs && FILE_UPLOAD.test(pathname);
     const preflight = req.method === "OPTIONS";
@@ -188,21 +186,23 @@ export function sidecarFetch(
     // Browsers: the board list, a board's viewer page, and the viewer's static files.
     if (opts.viewerDir && req.method === "GET") {
       if (pathname === "/" && wantsHtml(req)) return boardList(boards.list(), host, `${BUILD.version} (${BUILD.git})`);
-      const old = /^\/boards\/([^/]+)\/?$/.exec(pathname)?.[1];
-      if (old && isLocalBoardId(old)) return retiredLink(old, host);
       const page = BOARD_PAGE.exec(pathname)?.[1];
-      if (page && isLocalBoardId(decodeURIComponent(page)) && wantsHtml(req)) {
-        if (boards.exists && !boards.exists(decodeURIComponent(page))) return reject("Board not found", 404);
+      if (page && wantsHtml(req)) {
+        let id: string;
+        try {
+          id = decodeURIComponent(page);
+        } catch {
+          return reject("Board not found", 404);
+        }
+        if (!isLocalBoardId(id) || !boards.exists(id)) return reject("Board not found", 404);
         return boardPage(opts.viewerDir, host);
       }
       const asset = await viewerAsset(opts.viewerDir, pathname, host, req.headers);
       if (asset) return asset;
     }
-    if (pathname === "/" && req.method === "GET") return Response.json({ success: true, boards: boards.list() });
 
-    const t = performance.now();
     const audit = /^\/v2\/boards\/([^/]+)\/log$/.exec(pathname);
-    if (audit?.[1] && req.method === "GET" && boards.audit) {
+    if (audit?.[1] && req.method === "GET") {
       const board = audit[1],
         q = new URL(req.url).searchParams;
       const after = Number(q.get("after") ?? 0),
@@ -219,39 +219,27 @@ export function sidecarFetch(
       const entries = boards.audit(board, after, limit);
       return entries ? Response.json({ board, entries }) : reject("Board not found", 404);
     }
-    const render =
-      req.method === "POST" && (api?.[2] === "screenshot" || /^\/b\/[^/]+\/api\/export\/image$/.test(pathname));
-    let res: Response;
-    try {
-      // The engine bounds long polls at 60 seconds. Bun's shorter idle
-      // timeout otherwise drops quiet waits before they can return JSON.
-      if (req.method === "GET" && api?.[2] === "wait") server.timeout(req, 65);
-      if (api?.[1] && api[2] && boards instanceof Registry) {
+    if (api?.[1] && api[2]) {
+      // The engine bounds long polls at 60 seconds. Bun's shorter idle timeout drops quiet waits.
+      if (req.method === "GET" && api[2] === "wait") server.timeout(req, 65);
+      const render = req.method === "POST" && api[2] === "screenshot";
+      const started = performance.now();
+      try {
         const response = await agentApi(boards, req, api[1], api[2], tailscale);
         if (snapshot && (preflight || req.method === "GET")) {
           response.headers.append("Vary", preflight ? PREFLIGHT_VARY : "Origin");
           if (bundled && req.method === "GET") response.headers.set("Access-Control-Allow-Origin", origin);
         }
         return response;
-      }
-      res = await handle(boards, req, tailscale);
-    } finally {
-      if (render && boards instanceof Registry) {
-        boards.metrics.renders++;
-        boards.metrics.renderMs += performance.now() - t;
+      } finally {
+        if (render) {
+          boards.metrics.renders++;
+          boards.metrics.renderMs += performance.now() - started;
+        }
       }
     }
-    // Keep the v1 wire format for one release, including errors and raw CLI pipelines.
-    const legacy = /^\/b\/([^/]+)\/(?:api\/|health$)/.exec(pathname)?.[1];
-    if (legacy && isLocalBoardId(legacy)) {
-      res.headers.set("Deprecation", "@1797638400"); // 2026-12-19 UTC
-      res.headers.set("Link", `</v2/boards/${legacy}/status>; rel="successor-version"`);
-    } else if (pathname === "/boards") {
-      res.headers.set("Deprecation", "@1797638400");
-      res.headers.set("Link", '</v2/boards>; rel="successor-version"');
-    }
-    if (!["/health", "/"].includes(pathname))
-      debug(`rest ${req.method} ${pathname} -> ${res.status} (${(performance.now() - t).toFixed(0)} ms)`);
-    return res;
+
+    debug(`rest ${req.method} ${pathname} -> 404`);
+    return reject(`Not found: ${pathname}`, 404);
   };
 }

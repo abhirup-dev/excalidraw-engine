@@ -4,10 +4,7 @@
 SQLite store (`<store_dir>/boards.db`, images in `<store_dir>/blobs/`). Design: `docs/PLATFORM-PROPOSAL.md`
 section 2.4, "Migration from today". Code: `src/legacy/convert.ts` (per board), `src/legacy-import.ts` (the command).
 
-There is one import path. The running engine uses the same per-board import (`importSavedBoard`) when it first opens
-a board that only the legacy folder has, then loads that board from the store; the import commits atomically or
-not at all, and a failed one is logged and tried again on the next open (writes to the board are refused until
-then).
+The offline command imports each board atomically. Opening a board never reads these files.
 
 ## Usage
 
@@ -122,8 +119,6 @@ verified. Both hash checks passed. `excalidraw export t131` from the new store w
 The snapshot has no image elements, so its import moved no blobs (images are covered by `test/legacy-import.test.ts`).
 
 ## Repair a legacy board
-
-If first open fails, check `excalidraw doctor` or `/health` (`importFailures`) for the board and reason. REST reads still show readable legacy elements. Writes return HTTP 409 and editor subscriptions stay disconnected until repair.
 
 Stop the daemon, run `excalidraw import --repair BOARD --dry-run`, then `excalidraw import --repair BOARD` and restart the daemon. Repair reads the configured boards directory unless you supply `--from DIR`. It refuses to overwrite a stored board. Valid elements commit together. The source file stays untouched. Inspect `<store_dir>/rejected/BOARD.json` for rejected elements, reasons and dropped image data. Ordinary imports also write this report for dropped images. Dry runs leave no report on disk.
 

@@ -5,7 +5,7 @@ import { blockId, type BlockAction, editBlock, failure, readBody, screenshot, sn
 import { applyPatch, type Patch, portableElements } from "../board/operations.ts";
 import { readView } from "../board/shorthand.ts";
 import { type Board, type BoardElement, BoardError } from "../board/store.ts";
-import { isLocalBoardId } from "../canvas/protocol.ts";
+import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 
 import { withoutAgentFile } from "../core/media.ts";
 import { opsProblem } from "../protocol/ops.ts";
@@ -80,8 +80,8 @@ function editPatch(draft: Board, patch: Patch, images: object[]) {
 /**
  * Applies one shorthand action to the draft. `view` collects what only this edit knows, such as a snapshot's
  * shorthand element count: it is answered when the edit ran (a first execution or a preview), never otherwise.
- * With `shorthand: true`, `patch` and `append` also return the elements they created or updated as the v1 routes
- * showed them.
+ * With `shorthand: true`, `patch` and `append` also return the elements they created or updated in
+ * shorthand form.
  */
 async function edit(draft: Board, action: string, b: Body, images: object[], view: Body): Promise<void> {
   switch (action) {
@@ -161,7 +161,6 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
   try {
     if (!isLocalBoardId(id)) throw new BoardError("Invalid board ID");
     if (!boards.exists(id)) throw new BoardError("Board not found", 404);
-    if (!(await boards.open(id))) throw new BoardError("Repair the legacy board before using v2", 409);
     const live = boards.get(id);
     const row = boards.revision(id)!;
     const meta = { board: id, rev: row.rev, epoch: row.epoch };
@@ -255,7 +254,6 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     }
     if (req.method !== "POST") return error(405, "invalid", "Expected POST");
     if (action === "camera" || action === "screenshot") {
-      // Both answer exactly as the v1 routes they replace, errors included.
       try {
         const o = readBody(await req.text());
         if (action === "camera") return Response.json(await boards.camera(id, o));

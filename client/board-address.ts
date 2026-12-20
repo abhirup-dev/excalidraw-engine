@@ -1,4 +1,4 @@
-import {isLocalBoardId} from "../src/canvas/protocol.ts";
+import {isBoardId as isLocalBoardId} from "../src/protocol/elements.ts";
 
 /** Browsers stay on the origin serving the editor. Bundled clients supply an explicit URL. */
 export function parseBoardPath(raw:string,trusted?:string){

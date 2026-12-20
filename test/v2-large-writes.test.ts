@@ -1,7 +1,7 @@
 // Large shorthand writes over the v2 agent API (eng-2xt.18.13). A change derived from shorthand with more ops than
 // one transaction takes (an import of 2,001 shapes; 1,001 containers whose label generates a bound text) used to be
-// refused as `too_large`, where the v1 routes committed it. It now goes in as consecutive transactions inside one
-// SQLite transaction, as a v1 change does: every chunk commits or none, subscribers hear one revision per chunk,
+// refused as `too_large`, before chunking. It now goes in as consecutive transactions inside one
+// SQLite transaction, with atomic writes: every chunk commits or none, subscribers hear one revision per chunk,
 // and the request's receipt covers them all. A transaction sent as ops keeps the per-transaction limit.
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -17,7 +17,7 @@ import { openDatabase } from "../src/core/schema.ts";
 import { SqliteStore } from "../src/core/store.ts";
 import { MAX_OPS } from "../src/core/tx.ts";
 import { MAX_ID_LENGTH, MAX_MESSAGE_BYTES, type ServerMessage, serverMessageProblems } from "../src/protocol/index.ts";
-import { Registry, type V2Sub, type Viewer } from "../src/sidecar/boards.ts";
+import { Registry, type V2Sub } from "../src/sidecar/boards.ts";
 import { startEngine, until } from "./support/v2-engine.ts";
 
 /** While set, the converter bends that arrow's last point to one no element may carry: a create op the store refuses. */
@@ -44,9 +44,6 @@ const boards = new Registry(
       : prepared;
   },
   () => {},
-  undefined,
-  undefined,
-  undefined,
   { store, blobs },
 );
 const engine = startEngine(boards);
@@ -418,7 +415,7 @@ test("the images of a large write commit with it, and each delta names the files
   expect([second.from, second.rev, second.elements.length]).toEqual([1, 2, 200]);
   expect(Object.keys(second.files)).toEqual(range(200, 100).map((n) => `f${n}`));
   expect(new Set(blobs.files(board).map((f) => f.rev))).toEqual(new Set([1]));
-  // The raw model, which v1 REST and the next derivation read, shows every image inline again.
+  // The raw model, which the next derivation reads, shows every image inline again.
   expect(boards.board(board).get("pic7").customData).toMatchObject({ agentFile: { id: "f7", mimeType: "image/png" } });
   expect(boards.board(board).get("pic299").customData).toMatchObject({ agentFile: { id: "f299" } });
   expect((await get(board, "export?portable=1")).files).toHaveProperty("f299");
@@ -427,13 +424,8 @@ test("the images of a large write commit with it, and each delta names the files
 test("subscribers hear every chunk in revision order; a client that reconnects gets the whole change", async () => {
   const board = await create();
   const client = await session("watcher");
-  const frames: string[] = [];
-  const viewer: Viewer = { send: (data) => frames.push(data) };
   client.send({ type: "sub", create: true, board });
   await until(() => client.ofType("snapshot").length === 1, "snapshot");
-  await boards.subscribe(viewer, board);
-  const scene = frames.length;
-
   const elements = range(MAX_OPS + 1).map((i) => rect(`e${i}`, i));
   const expected = elements.map((e) => e.id);
   const done = await post(board, "append", { id: "w".repeat(MAX_ID_LENGTH), elements });
@@ -452,12 +444,6 @@ test("subscribers hear every chunk in revision order; a client that reconnects g
     expect(Buffer.byteLength(JSON.stringify(delta))).toBeLessThan(MAX_MESSAGE_BYTES);
   }
   expect(client.ofType("error")).toEqual([]);
-  // A v1 viewer gets one patch per revision.
-  const patches = frames.slice(scene).map((f) => JSON.parse(f).msg as { type: string; rev: number; upsert: unknown[] });
-  expect(patches.map((p) => [p.type, p.rev, p.upsert.length])).toEqual([
-    ["patch", 1, MAX_OPS],
-    ["patch", 2, 1],
-  ]);
   client.ws.close();
 
   // From before the write, more has changed than one resume delta carries: the scene comes in parts.

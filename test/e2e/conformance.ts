@@ -1,11 +1,11 @@
 // The section 3.2 reference sequence. Each run owns a fresh engine, board and browser profiles.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page, type WebSocketRoute } from "playwright-core";
 import { FIXTURE_BOARD, SCENE_PATH } from "../fixtures/base.ts";
-import { engineEnv, spawnEngine } from "../support/engine-process.ts";
+import { seedBoard, spawnEngine } from "../support/engine-process.ts";
 import { chromiumExecutable } from "../support/chromium.ts";
 
 type Shape = {
@@ -68,24 +68,17 @@ async function change(p: Page, id: string, fields: object) {
 }
 export async function conformance(host = "127.0.0.1") {
   const root = mkdtempSync(join(tmpdir(), "boards-conformance-"));
-  mkdirSync(join(root, "boards"));
-  copyFileSync(SCENE_PATH, join(root, "boards", FIXTURE_BOARD + ".excalidraw"));
   const engine = await spawnEngine(root, {
     env: { AGENT_BOARDS_LISTEN: host === "127.0.0.1" ? host : "127.0.0.1,tailscale" },
   });
   try {
+    await seedBoard(engine.base, FIXTURE_BOARD, SCENE_PATH);
     const executablePath = chromiumExecutable();
     const launch = () => chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
     const browser = await launch();
     let peer: typeof browser | undefined;
     try {
       const url = "http://" + host + ":" + engine.port + "/b/" + FIXTURE_BOARD;
-      function agent(...args: string[]) {
-        const r = Bun.spawnSync([process.execPath, "cli/excalidraw.ts", "canvas", "--board", FIXTURE_BOARD, ...args], {
-          env: engineEnv(root, { CANVAS_SIDECAR_PORT: String(engine.port) }),
-        });
-        assert.equal(r.exitCode, 0, r.stderr.toString() + r.stdout.toString());
-      }
       peer = await launch();
       const a = await browser.newPage(),
         b = await peer.newPage();
@@ -199,7 +192,7 @@ export async function conformance(host = "127.0.0.1") {
       await a.waitForFunction(() => (globalThis as unknown as Host).agentBoardSync.status.pending > 0, undefined, {
         timeout: 5000,
       });
-      agent("update", shape, "--set", JSON.stringify({ strokeColor: reference.strokeColor }));
+      board("update", shape, JSON.stringify({ strokeColor: reference.strokeColor }));
       await wait(b, "agent", (es) => es.some((e) => e.id === shape && e.strokeColor === reference.strokeColor));
       disconnected = false;
       for (const p of [a, b]) {
@@ -215,7 +208,7 @@ export async function conformance(host = "127.0.0.1") {
         assert.equal(end.find((e) => e.id === "text-title")?.text, "Conformance");
         await p.locator('[data-live="true"]').first().waitFor({ timeout: 10000 });
       }
-      const res = await fetch(url + "/api/elements/" + shape);
+      const res = await fetch(new URL("/v2/boards/" + FIXTURE_BOARD + "/get?id=" + encodeURIComponent(shape), url));
       const { element } = (await res.json()) as { element: Shape };
       for (const [k, v] of Object.entries(reference)) assert.equal(Reflect.get(element, k), v, k);
       const ids = ["order-box", "order-a", "order-b", "order-label"];

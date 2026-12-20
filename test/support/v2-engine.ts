@@ -22,7 +22,14 @@ export function startEngine(boards = new Registry((raw) => prepareElements(raw))
       close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
     },
   });
-  return { boards, v2, server, url: `ws://127.0.0.1:${server.port}/v2`, stop: () => server.stop(true) };
+  return {
+    boards,
+    v2,
+    server,
+    origin: server.url.origin,
+    url: `ws://127.0.0.1:${server.port}/v2`,
+    stop: () => server.stop(true),
+  };
 }
 
 /** Polls `read` until it returns something truthy. */
@@ -39,3 +46,16 @@ export async function until<T>(read: () => T | undefined | false | null, what: s
 /** A complete rectangle element. */
 export const rect = (id: string, x = 0) =>
   complete({ id, type: "rectangle", x, y: 0, width: 20, height: 20 }, 1) as unknown as CanonicalElement;
+
+export async function boardRequest(origin: string, board: string, action: string, body?: object) {
+  return fetch(
+    origin + "/v2/boards/" + board + "/" + action,
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: crypto.randomUUID(), ...body }),
+        },
+  );
+}

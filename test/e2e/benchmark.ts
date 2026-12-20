@@ -1,23 +1,22 @@
 import assert from "node:assert/strict";
-import { readFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { chromiumExecutable } from "../support/chromium.ts";
-import { spawnEngine } from "../support/engine-process.ts";
+import { seedBoard, spawnEngine } from "../support/engine-process.ts";
 import { rect } from "../support/v2-engine.ts";
 
 type Viewer = { reviewEditor?: { getSceneElements(): { id: string; x: number }[] } };
 const host = process.env.CONFORMANCE_HOST || "127.0.0.1";
 const root = mkdtempSync(join(tmpdir(), "board-bench-"));
-mkdirSync(join(root, "boards"));
-copyFileSync("experiments/t3-embed/live/OSI-network-lab.excalidraw", join(root, "boards/large.excalidraw"));
 const trace = join(root, "queue");
 const engine = await spawnEngine(root, {
   argv: ["test/e2e/benchmark-engine.ts"],
   env: { BENCH_TRACE: trace, AGENT_BOARDS_LISTEN: host === "127.0.0.1" ? host : "127.0.0.1,tailscale" },
 });
 try {
+  await seedBoard(engine.base, "large", "experiments/t3-embed/live/OSI-network-lab.excalidraw");
   const base = "http://" + host + ":" + engine.port;
   const executablePath = chromiumExecutable();
   const browser = await chromium.launch(executablePath ? { executablePath } : {});
@@ -158,7 +157,11 @@ try {
     const events = () => readFileSync(trace, "utf8");
     for (let i = 0; i < 40 && queued.length < 20; i++) {
       const offset = events().length;
-      const slow = write("/b/large/api/blocks/flow", "PUT", { source: "flowchart LR\n A[Start] --> B[End " + i + "]" });
+      const slow = write("/v2/boards/large/block", "POST", {
+        id: "flow-" + i,
+        target: "flow",
+        source: "flowchart LR\n A[Start] --> B[End " + i + "]",
+      });
       const deadline = performance.now() + 3000;
       while (!events().slice(offset).includes("start")) {
         assert.ok(performance.now() < deadline, "no queue start");

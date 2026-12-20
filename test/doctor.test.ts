@@ -64,17 +64,6 @@ test("the Herdr package is informational", () => {
   expect(report(checks).ok).toBe(true);
 });
 
-test("doctor identifies legacy boards needing repair", () => {
-  const result = report(
-    diagnose({
-      ...healthy,
-      health: { ...healthy.health, importFailures: [{ board: "old", reason: "Invalid saved element position" }] },
-    }),
-  );
-  expect(result.ok).toBe(false);
-  expect(result.text).toContain("old: Invalid saved element position");
-});
-
 test("doctor checks registry versions, store, protocol and the identity behind the public listener", () => {
   const input = {
     ...healthy,

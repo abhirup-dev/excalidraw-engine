@@ -96,9 +96,7 @@ reactivates it under a new epoch. Neither is a named snapshot operation.
   element count. Listing and restoring use stored counts, which can include
   generated labels. A duplicate receipt omits action-specific fields.
   Read the current state separately if needed.
-- The compatibility CLI checks the current epoch and revision immediately
-  before destructive writes. This protects the interval after that check.
-  To protect work since an earlier read, supply that read's guards via HTTP.
+- Supply guards from the revision you reviewed when writing via HTTP.
   If the response is lost, inspect the board before rerunning a CLI command.
   Each invocation generates a new request ID. A viewer's undo history belongs
   to its session and cannot be relied on to reverse another writer's edits.

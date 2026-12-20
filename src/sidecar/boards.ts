@@ -1,48 +1,20 @@
-import type { Comments, DiscussionChange } from "../core/comments.ts";
-import { byIndex } from "../protocol/order.ts";
-import { Metrics } from "./metrics.ts";
-// The v1 adapter: every board this sidecar owns, served over the v1 WebSocket and REST surface from the canonical
-// store (src/core). Each live board keeps a raw model (the v1 board model agents and mods edit, src/board/store.ts),
-// the canonical elements derived from it (what the mods see), its undo history, and the mod sockets subscribed to it.
-// REST or a WebSocket loads a board on first use. The SDK step is injected, so this is unit-tested without it.
-//
-// Writes go through one queue per board (Live.run): a v1 write edits the raw model, derives the change (only the
-// changed elements and their dependents go through ingest, src/core/ingest.ts) and commits it to the canonical store
-// as the writer's client and actor before its caller hears back; a v2 transaction commits in the same queue, so
-// nothing commits while a v1 change is converting. A commit is all or nothing (chunked at MAX_OPS inside one SQLite
-// transaction); a rejected one puts the raw model back and the caller gets the error. The raw model is editable only
-// inside a write; after a commit it holds the write's raw elements (which derive to what was committed) and the
-// store's state for everything else a commit changed (v2 transactions included). A patch is exactly what the
-// transaction changed.
-//
-// Persistence is the store: a board it holds loads from its canonical elements, blocks and snapshots (the raw model
-// starts as those complete elements; shorthand is gone once ingested), with its revision. A board only the legacy
-// boards folder has (src/sidecar/save.ts; that file is never written) is imported on first open by importSavedBoard
-// (src/legacy/convert.ts, the same atomic import as `excalidraw import`) and then loads from the store. Images live in the blob store: commits detach them, the v1 wire gets them inline again.
+// Boards load from the canonical store on first use. Each live board projects a read-only shorthand
+// model for agent queries and drafts. All writes share one queue per board. Shorthand edits derive
+// ops from an isolated draft and commit through the same transaction path as socket edits.
 
-import type { BoardInfo, Boards } from "../board/http.ts";
-import { PaintCache } from "../board/paint-cache.ts";
 import { rawView, viewDependents } from "../board/shorthand.ts";
 import { cameraShot } from "../board/shot.ts";
-import {
-  Board,
-  type BoardChange,
-  type BoardElement,
-  BoardError,
-  type BoardState,
-  type Snapshot,
-} from "../board/store.ts";
-import { type ClientMessage, frame, isLocalBoardId, type ServerMessage, splitBoard } from "../canvas/protocol.ts";
-import { type CanvasElement, isCanvasElement } from "../canvas/types.ts";
+import { Board, type BoardElement, BoardError, type BoardState, type Snapshot } from "../board/store.ts";
+import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
+import type { CanvasElement } from "../canvas/types.ts";
 import type { BlobStore } from "../core/blobs.ts";
+import type { Comments, DiscussionChange } from "../core/comments.ts";
 import { resumable } from "../core/gc.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { attachMedia, detachMedia, filesOf, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type BoardRow, type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyChunked, applyTx, type Op, type TxOptions, type TxOutcome } from "../core/tx.ts";
-import { importSavedBoard } from "../legacy/convert.ts";
-import { logger } from "../log/log.mjs";
 import {
   type Author,
   type CanonicalElement,
@@ -59,30 +31,9 @@ import {
   SNAPSHOT_PART_ELEMENTS,
   tooManyOps,
 } from "../protocol/index.ts";
-import type { BoardSaver, SavedBoard } from "./save.ts";
-import { type Rejection, writeRejected } from "./save.ts";
+import { Metrics } from "./metrics.ts";
 import type { RawElement } from "./seeds.ts";
 import { BoardUndo } from "./undo.ts";
-import { ENGINE, Writer } from "./writer.ts";
-
-const debug = logger("sidecar").debug;
-
-/** Boards on other machines (src/sidecar/relay.ts). */
-export interface Remote {
-  subscribe(v: Viewer, id: string): void;
-  unsubscribe(v: Viewer, id?: string): void;
-  send(id: string, msg: Exclude<ClientMessage, { type: "preview" | "subscribe" | "unsubscribe" }>): void;
-}
-
-/** A mod socket (or a relay's); it receives board frames as JSON text. */
-export interface Viewer {
-  close?(code: number, reason: string): void;
-  send(data: string): void;
-  /** Who its edits are committed as (default: an anonymous mod). */
-  readonly author?: Author;
-  /** False for clients that draw with their own renderer (web viewers): they get no `paints`. Default true. */
-  readonly paints?: boolean;
-}
 
 /** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
 export interface V2Sub {
@@ -115,13 +66,8 @@ const ackMessage = (ack: Ack, duplicate = ack.duplicate): Extract<ServerMessageV
   ...(duplicate ? { duplicate: true } : {}),
 });
 
-const MOD: Author = { client: "v1-mod", actor: { kind: "human" } };
-
 /** The SDK step for a subset of raw elements: complete elements (generated labels included), any order. */
 export type Convert = PrepareFn;
-
-/** Adds presentation-only fields to an element on its way to a mod (e.g. Herdr's image cache key). */
-export type Decorate = (el: CanvasElement) => CanvasElement;
 
 type Log = (msg: string) => void;
 
@@ -171,25 +117,19 @@ class Live {
   lastUsed = Date.now();
   private jobs = 0;
   get busy() {
-    return !!(this.jobs || this.viewers.size || this.reviewers.size || this.v2.size || this.importError);
+    return !!(this.jobs || this.reviewers.size || this.v2.size);
   }
-  importError: string | undefined;
   readonly store: Board;
   readonly reviewers = new Set<{ close(code: number, reason: string): void; send(data: string): unknown }>();
-  readonly viewers = new Set<Viewer>();
-  readonly writer: Writer;
-  /** Live canonical elements by id: what the mods see. */
+  /** Live canonical elements by id. */
   readonly prepared = new Map<string, CanonicalElement>();
   rev = 0;
   /** Raw elements, blocks and snapshots as of the last successful derivation, by identity. */
   private readonly seen = new Map<string, unknown>();
   private readonly seenBlocks = new Map<string, unknown>();
   private readonly seenSnapshots = new Map<string, unknown>();
-  /** Every change of this board runs here, one at a time: v1 writes (change, derive, commit), v2 transactions. */
+  /** Every change of this board runs here, one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
-  /** True while a v1 write's job runs: the only time the raw model may change. */
-  private writing = false;
-  private hasScene: boolean;
   /** The canonical store this board commits to. */
   readonly canon: Store;
   private readonly blobs: BlobStore | undefined;
@@ -200,44 +140,22 @@ class Live {
     private readonly log: Log,
     private readonly core: Core,
     private readonly metrics: Metrics,
-    /** The legacy file of a board the store does not have yet, until importLegacy brings it in. */
-    private legacy: SavedBoard | undefined,
-    private readonly decorate: Decorate = (el) => el,
   ) {
     this.canon = core.store;
     this.blobs = core.blobs;
     this.undo = new BoardUndo(this.canon, id);
     const row = this.canon.board(id);
-    if (row) this.core.comments?.migrate(id);
     this.store = new Board(
       () => {},
       () => {},
       row ? this.stored() : undefined,
-      () => this.writing,
+      () => false,
     );
     // What the store already holds needs no derivation.
-    if (row) {
-      this.markSeen();
-      this.legacy = undefined;
-    }
-    this.hasScene = !this.legacy;
-    const s = this.store;
-    this.writer = new Writer(
-      {
-        create: async (el) => s.create(el, true),
-        update: async (id, fields, editorRoutes) => s.update(id, fields, editorRoutes),
-        remove: async (id) => s.remove(id),
-      },
-      {
-        raw: () => s.elements as Map<string, RawElement>,
-        prepared: (id) => this.prepared.get(id) as Readonly<Record<string, unknown>> | undefined,
-      },
-      (canUndo, canRedo) => this.broadcast({ type: "history", canUndo, canRedo }),
-      (job, who) => this.write(() => job(), who),
-    );
+    if (row) this.markSeen();
   }
 
-  /** A canonical element (or its raw view) as the v1 wire and the raw model carry it: images inline. */
+  /** A canonical element (or its shorthand view) with inline images for the agent draft. */
   private inline(e: CanonicalElement | BoardElement, snapshot?: string): BoardElement {
     return { ...(this.blobs ? attachMedia(e, this.blobs, this.id, snapshot) : e) } as unknown as BoardElement;
   }
@@ -325,13 +243,11 @@ class Live {
 
   /**
    * Runs the steps after a commit (publishing it, showing it in the raw model). The commit stands whatever happens:
-   * if a step throws, the raw model, its marks and the canonical map are rebuilt from the store and a warning is
-   * logged, so the next derivation cannot see stale raw values as edits and revert the commit. False when it threw.
+   * if a step throws, rebuild the projection and canonical map from the store before the next draft uses them.
    */
-  private afterCommit(steps: () => void): boolean {
+  private afterCommit(steps: () => void): void {
     try {
       steps();
-      return true;
     } catch (e) {
       this.log(`${this.id} warning: a step after commit failed (${String(e)}); rebuilt the board model from the store`);
       const state = this.stored();
@@ -341,7 +257,6 @@ class Live {
         snapshots: new Map(state.snapshots.map((snap) => [snap.name, snap])),
       });
       this.markSeen();
-      return false;
     }
   }
 
@@ -352,12 +267,6 @@ class Live {
       q = this.queue;
       await q;
     } while (q !== this.queue);
-  }
-
-  /** A legacy board must finish its first derivation before a subscriber sees a scene. */
-  ready(): Promise<boolean> | undefined {
-    if (this.hasScene) return;
-    return this.run(() => this.importLegacy()).then(() => this.hasScene);
   }
 
   /** Runs `job` after every change queued before it (one at a time per board). */
@@ -381,99 +290,19 @@ class Live {
     return next;
   }
 
-  /**
-   * One v1 change: `job` edits the raw model, the change is derived and committed as `who`, then the raw model shows
-   * what the store holds. Resolves with the job's result once committed. If the job, conversion or the commit fails,
-   * nothing is committed, the raw model is put back and the error is thrown; once the commit is in, nothing is put
-   * back (see `afterCommit`).
-   */
-  write<T>(job: (b: Board) => T | Promise<T>, who: Author): Promise<T> {
-    return this.run(async () => {
-      if (!this.hasScene) await this.importLegacy();
-      if (!this.hasScene)
-        throw new BoardError(`Board ${this.id}: its saved file could not be imported (see the engine log)`, 409);
-      const saved = this.store.save();
-      this.writing = true;
-      try {
-        const result = await job(this.store);
-        this.writing = false;
-        await this.derive(who);
-        return result;
-      } catch (e) {
-        this.store.restore(saved);
-        throw e;
-      } finally {
-        this.writing = false;
-      }
-    });
-  }
-
-  /**
-   * A board only the legacy folder has: imported whole (elements, blocks, snapshots) by importSavedBoard, atomically,
-   * then loaded from the store like any stored board. A failed import commits nothing. Keep the raw model read-only
-   * until the daemon restarts after repair.
-   */
-  private async importLegacy(): Promise<void> {
-    const legacy = this.legacy;
-    if (this.hasScene || !legacy || this.importError) return;
-    try {
-      const out = await importSavedBoard({ store: this.canon, blobs: this.blobs }, this.id, legacy, this.convert, {
-        report: (items) => {
-          if (this.core.storeDir) writeRejected(this.core.storeDir, this.id, items);
-        },
-      });
-      const dropped = out.dropped.length ? `; images without data: ${out.dropped.join(", ")}` : "";
-      this.log(`${this.id} imported from the legacy boards folder: ${out.elements} elements, rev ${out.rev}${dropped}`);
-    } catch (e) {
-      this.importError = String(e);
-      this.store.load(legacy);
-      this.log(`${this.id} legacy import failed, nothing committed: ${String(e)}`);
-      return;
-    }
-    this.legacy = undefined;
-    this.core.comments?.migrate(this.id);
-    this.store.load(this.stored());
-    this.markSeen();
-    this.hasScene = true;
-    this.core.mirror?.changed(this.id);
-  }
-
   async camera(body: Record<string, unknown>) {
-    const subscribers = this.viewers.size + this.v2.size;
+    const subscribers = this.v2.size;
     if (!subscribers) throw new BoardError("Open the board in a viewer first", 409);
     await this.settled();
     const shot = cameraShot(body, this.prepared as unknown as ReadonlyMap<string, CanvasElement>);
-    this.broadcast(shot);
-    for (const sub of this.v2) sub.send(JSON.stringify({ ...shot, board: this.id }));
+    const wire = JSON.stringify({ ...shot, board: this.id });
+    for (const sub of this.v2) sub.send(wire);
     return { success: true, subscribers, shot };
-  }
-
-  broadcast(m: ServerMessage): void {
-    const data = frame(this.id, m);
-    for (const v of this.viewers) this.deliver(v, () => data);
-  }
-
-  /** Herdr paints, computed on demand and cached per element clock. */
-  readonly paints = new PaintCache();
-
-  /** Canonical elements as a mod draws them: drawable types only; with paints (arrow strokes cut at labels) if asked. */
-  private forMods(elements: readonly CanonicalElement[], paint: boolean): CanvasElement[] {
-    const drawn = elements.filter(isCanvasElement) as unknown as CanvasElement[];
-    const wire = (e: CanvasElement) => this.decorate(this.blobs ? attachMedia(e, this.blobs, this.id) : e);
-    return drawn.map((e) => {
-      if (!paint) return wire(e);
-      const labelId =
-        (e.type === "arrow" || e.type === "line") &&
-        (e as { boundElements?: { id: string; type: string }[] | null }).boundElements?.find((b) => b.type === "text")
-          ?.id;
-      const label = labelId ? (this.prepared.get(labelId) as unknown as CanvasElement | undefined) : undefined;
-      return wire(this.paints.paint(e, label));
-    });
   }
 
   /** A missed revision requires a fresh subscription. A failed socket must not
    * prevent the other sockets or the export mirror from receiving this commit. */
-  private deliver(peer: Viewer | V2Sub, frame: () => string): void {
+  private deliver(peer: V2Sub, frame: () => string): void {
     try {
       peer.send(frame());
     } catch (error) {
@@ -486,72 +315,7 @@ class Live {
     }
   }
 
-  /** Sends an element-carrying message, painting only if some subscriber wants paints. */
-  private broadcastElements(make: (paint: boolean) => ServerMessage): void {
-    const frames = new Map<boolean, string>();
-    for (const v of this.viewers)
-      this.deliver(v, () => {
-        const paint = v.paints !== false;
-        let data = frames.get(paint);
-        if (data === undefined) {
-          data = frame(this.id, make(paint));
-          frames.set(paint, data);
-        }
-        return data;
-      });
-  }
-
-  /** What a newly subscribed mod needs: status, the whole scene, the history buttons. */
-  hello(v: Viewer): void {
-    const send = (m: ServerMessage) => v.send(frame(this.id, m));
-    send({ type: "status", upstream: "connected" });
-    const elements = this.forMods([...this.prepared.values()].sort(byIndex), v.paints !== false);
-    send({ type: "scene", rev: this.rev, elements });
-    send({ type: "history", canUndo: this.writer.canUndo, canRedo: this.writer.canRedo });
-  }
-
-  /** Image data leaves the elements for the blob store. A bad image is logged and kept inline. */
-  private detach(op: Op): Op {
-    const blobs = this.blobs;
-    if (!blobs) return op;
-    try {
-      if (op.op === "create") return { ...op, element: detachMedia(op.element, blobs, this.id) };
-      if (op.op === "set" && op.fields.customData !== undefined) {
-        const merged = { ...this.prepared.get(op.id), ...op.fields };
-        const { customData } = detachMedia(merged, blobs, this.id) as { customData?: unknown };
-        const { customData: _inline, ...fields } = op.fields;
-        return { ...op, fields: customData === undefined ? fields : { ...fields, customData } };
-      }
-    } catch (e) {
-      this.log(`${this.id} image kept inline: ${String(e)}`);
-    }
-    return op;
-  }
-
-  /**
-   * Commits derived ops as `who`, all or nothing. Each chunk fits MAX_OPS and the v2 message size limit.
-   * A refused chunk rolls back the SQLite transaction, including all preceding chunks.
-   */
-  private commit(input: Op[], who: Author): Ack[] {
-    // Blob references need the board row, so it exists before images are detached (all in one SQLite transaction).
-    return this.canon.atomic(() => {
-      if (this.blobs && !this.canon.board(this.id)) this.canon.createBoard(this.id, { now: Date.now() });
-      const ops = input.map((op) => this.detach(op));
-      const tx = { id: crypto.randomUUID(), client: who.client, actor: who.actor };
-      const { acks, nack } = applyChunked(this.canon, this.id, tx, ops, {
-        create: true,
-        sizeProblem: (ack) => this.writeSizeProblem(ack),
-      });
-      if (nack)
-        throw new BoardError(`Change not committed: ${nack.message}`, nack.code === "precondition_failed" ? 409 : 400);
-      return acks;
-    });
-  }
-
-  /**
-   * Publishes one committed transaction, in revision order: the canonical map, a v1 patch for mods and viewers, a
-   * v2 delta for every v2 subscriber except `origin` (which gets the ack), the export mirror.
-   */
+  /** Updates the canonical map, sends the v2 delta, and notifies the export mirror. */
   private committed(ack: Ack, origin?: V2Sub, hasFiles = false): void {
     if (ack.noop) return;
     this.rev = ack.rev;
@@ -569,34 +333,23 @@ class Live {
       bytes: Buffer.byteLength(JSON.stringify(ack)),
     });
     this.undo.observe(ack);
-    const elements = ack.elements;
-    for (const e of elements) {
+    for (const e of ack.elements) {
       if (e.isDeleted) this.prepared.delete(e.id);
       else this.prepared.set(e.id, e);
     }
-    const live = elements.filter((e) => !e.isDeleted && isCanvasElement(e));
-    // v1 has no file-delta channel. Send fresh inline bytes for every live
-    // reference without changing its element clock or the canonical v2 delta.
-    if ((hasFiles || this.viewers.size) && this.blobs) {
+    if (hasFiles && this.blobs) {
+      // File-only changes must also refresh the inline images used by agent drafts.
       const changed = new Set(this.blobs.files(this.id, ack.rev - 1).map((f) => f.fileId));
       if (changed.size) {
-        const included = new Set(live.map((e) => e.id));
-        const refresh: string[] = [];
-        for (const e of this.prepared.values()) {
-          if (e.type !== "image" || typeof e.fileId !== "string" || !changed.has(e.fileId) || included.has(e.id))
-            continue;
-          live.push(e);
-          refresh.push(e.id);
-        }
-        // Unchanged references have no element delta to refresh their inline bytes.
+        const adopted = new Set(ack.elements.map((e) => e.id));
+        const refresh = [...this.prepared.values()].flatMap((e) =>
+          e.type === "image" && typeof e.fileId === "string" && changed.has(e.fileId) && !adopted.has(e.id)
+            ? [e.id]
+            : [],
+        );
         if (refresh.length) this.project(refresh);
       }
     }
-    const remove = elements.filter((e) => e.isDeleted || !isCanvasElement(e)).map((e) => e.id);
-    for (const id of remove) this.paints.forget(id);
-    live.sort(byIndex);
-    // Even a metadata-only commit advances the revision expected by v1 clients.
-    this.broadcastElements((paint) => ({ type: "patch", rev: this.rev, upsert: this.forMods(live, paint), remove }));
     if (this.v2.size) {
       let data: string | undefined;
       const encode = () => {
@@ -758,14 +511,14 @@ class Live {
     const bareBytes = Buffer.byteLength(JSON.stringify(bare));
     // Old stores may have indivisible metadata or elements. Isolate each on output only.
     // Preserve the normal budget for every new write and every splittable snapshot.
-    const legacyLimit = 2 * MAX_MESSAGE_BYTES;
-    if (firstBytes > legacyLimit) throw new BoardError("Snapshot metadata exceeds 8 MiB. Export via HTTP to recover.");
+    const recoveryLimit = 2 * MAX_MESSAGE_BYTES;
+    if (firstBytes > recoveryLimit) throw new BoardError("Snapshot metadata exceeds 8 MiB. Export via HTTP to recover.");
     let part: CanonicalElement[] = [];
     const parts = [part];
     let bytes = firstBytes;
     for (const { element } of this.canon.elements(this.id)) {
       const elementBytes = Buffer.byteLength(JSON.stringify(element));
-      if (bareBytes + elementBytes > legacyLimit)
+      if (bareBytes + elementBytes > recoveryLimit)
         throw new BoardError("Snapshot element exceeds 8 MiB. Export via HTTP to recover.");
       if (part.length >= SNAPSHOT_PART_ELEMENTS || bytes + elementBytes + Number(part.length > 0) > MAX_MESSAGE_BYTES) {
         part = [];
@@ -1046,7 +799,7 @@ class Live {
     return this.v2History(sub, conflict);
   }
 
-  /** A v2 transaction's result enters the raw model as the store holds it, so v1 REST, undo and derivation agree. */
+  /** Update the agent draft projection with the transaction result. */
   private adopt(ack: Ack, ops: readonly Op[]): void {
     this.store.adopt([], [], ack.blocks ?? []);
     this.project(ack.elements.map((e) => e.id));
@@ -1086,20 +839,22 @@ class Live {
           throw new BoardError(`Invalid geometry: ${id}.${field} must be finite`, 400);
       }
     }
-    const { ops, prepared } =
+    const ops =
       changed.length || removed.length
-        ? await ingest(
-            { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: new Map(this.prepared) },
-            this.convert,
-          )
-        : { ops: [] as Op[], prepared: 0 };
+        ? (
+            await ingest(
+              { changed, removed, raw: raw as ReadonlyMap<string, RawElement>, canonical: new Map(this.prepared) },
+              this.convert,
+            )
+          ).ops
+        : [];
     // A block's source and geometry commit together; snapshots see the state after this derivation.
     ops.push(
       ...putBlocks.map((block): Op => ({ op: "block.put", block })),
       ...dropBlocks.map((id): Op => ({ op: "block.delete", id })),
       ...saveSnapshots.map((name): Op => ({ op: "snapshot.save", name })),
     );
-    return { ops, changed, removed, putBlocks, dropBlocks, saveSnapshots, prepared };
+    return ops;
   }
 
   // Prepare shorthand against an isolated projection. Neither async layout nor a preview mutates the live board.
@@ -1145,7 +900,7 @@ class Live {
         const draft = new Board();
         draft.restore(this.store.save());
         await edit(draft, images);
-        const { ops } = await this.deriveOps(draft);
+        const ops = await this.deriveOps(draft);
         if (!ops.length && !images.length) {
           // A retry must not re-derive a previously empty clear against newer work.
           const ack = { rev: row.rev, elements: [], blocks: [], results: [] };
@@ -1200,58 +955,22 @@ class Live {
           : (this.core.comments?.since(this.id, since) ?? []),
     };
   }
-
-  /**
-   * Derives what changed in the raw model since the last commit (elements, blocks, snapshots) and commits it as
-   * `who`; then the raw model shows the store's state for everything touched. Throws (nothing committed, nothing
-   * marked handled) when conversion or the commit fails.
-   */
-  private async derive(who: Author): Promise<void> {
-    const t0 = performance.now();
-    const { ops, changed, removed, putBlocks, dropBlocks, saveSnapshots, prepared } = await this.deriveOps(this.store);
-    const acks = ops.length ? this.commit(ops, who) : [];
-
-    // Each transaction is published even if another's publishing failed; a rebuilt raw model needs no marking.
-    let rebuilt = false;
-    for (const ack of acks) rebuilt = !this.afterCommit(() => this.committed(ack)) || rebuilt;
-    if (!rebuilt)
-      this.afterCommit(() => {
-        // The raw model shows everything this write touched as the store now holds it (a projection: the same after
-        // a restart), including what the write changed but did not commit (no change) or the store rejected.
-        this.project([...changed, ...removed, ...acks.flatMap((a) => a.elements.map((e) => e.id))]);
-        for (const b of putBlocks) this.seenBlocks.set(b.id, b);
-        for (const id of dropBlocks) this.seenBlocks.delete(id);
-        for (const name of saveSnapshots) {
-          const row = this.canon.snapshot(this.id, name);
-          if (!row) continue;
-          const snap = rawSnapshot(row, (e) => this.inline(e, row.name));
-          this.store.adoptSnapshot(snap);
-          this.seenSnapshots.set(name, snap);
-        }
-      });
-    const elements = acks.flatMap((a) => a.elements);
-    if (!elements.length) return;
-    const ms = (performance.now() - t0).toFixed(1);
-    const up = elements.filter((e) => !e.isDeleted).length;
-    this.log(`${this.id} rev ${this.rev}: ${up} up, ${elements.length - up} removed, ${prepared} prepared (${ms} ms)`);
-  }
 }
 
-export class Registry implements Boards {
+export interface BoardInfo {
+  readonly id: string;
+  readonly elements: number;
+  readonly viewers: number;
+}
+
+export class Registry {
   private readonly live = new Map<string, Live>();
-  private readonly subscribed = new Map<Viewer, Set<Live>>();
   private readonly core: Core;
 
-  /**
-   * `saver` reads boards from the legacy boards folder that the store does not have yet (never writes them).
-   * Without `core` the boards live in an in-memory store.
-   */
+  /** Without `core` the boards live in an in-memory store. */
   constructor(
     private readonly convert: Convert,
     private readonly log: Log = () => {},
-    private readonly relay?: Remote,
-    private readonly saver?: BoardSaver,
-    private readonly decorate?: Decorate,
     core?: Core,
   ) {
     this.core = core ?? { store: new SqliteStore(openDatabase(":memory:")) };
@@ -1288,18 +1007,11 @@ export class Registry implements Boards {
     const sessions = new Set([...this.live.values()].flatMap((b) => [...b.v2]));
     return this.metrics.text(sessions.size, this.core.storeDir);
   }
-  private readonly loadErrors = new Map<string, string>();
   audit(board: string, after: number, limit: number) {
     return this.core.store.board(board) ? this.core.store.audit(board, after, limit) : null;
   }
-  importFailures() {
-    return [...this.loadErrors]
-      .map(([board, reason]) => ({ board, reason }))
-      .concat([...this.live].flatMap(([board, b]) => (b.importError ? [{ board, reason: b.importError }] : [])));
-  }
   exists(id: string) {
-    const row = this.core.store.board(id);
-    return row ? !row.archived : !!this.saver?.has(id);
+    return this.core.store.board(id)?.archived === false;
   }
   lastHumanEdit(id: string) {
     return this.core.store.lastHumanEdit(id);
@@ -1322,17 +1034,16 @@ export class Registry implements Boards {
       return { id, archived: false };
     }
     if (action === "create") {
-      if (store.board(id) || this.saver?.has(id)) throw new BoardError("Board already exists", 409);
+      if (store.board(id)) throw new BoardError("Board already exists", 409);
       const row = store.createBoard(id, { now: Date.now() });
       return { id, epoch: row.epoch, rev: row.rev };
     }
     if (!this.exists(id)) throw new BoardError("Board not found", 404);
     const live = this.get(id);
-    if (!(await this.open(id))) throw new BoardError("Cannot archive a damaged import", 409);
     return live.run(() => {
       store.setArchived(id, true);
       this.live.delete(id);
-      for (const peer of [...live.v2, ...live.viewers, ...live.reviewers]) {
+      for (const peer of [...live.v2, ...live.reviewers]) {
         try {
           peer.close?.(4404, "Board archived");
         } catch {
@@ -1340,34 +1051,20 @@ export class Registry implements Boards {
         }
       }
       live.v2.clear();
-      live.viewers.clear();
       live.reviewers.clear();
       return { id, archived: true };
     });
   }
 
   get(id: string): Live {
-    if (this.core.store.board(id)?.archived) throw new BoardError("Board archived", 404);
+    const row = this.core.store.board(id);
+    if (row?.archived) throw new BoardError("Board archived", 404);
     let b = this.live.get(id);
     if (!b) {
       if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
-      const stored = this.core.store.board(id) !== null;
-      const rejected: Rejection[] = [];
-      let legacy: SavedBoard | undefined;
-      try {
-        legacy = stored ? undefined : this.saver?.load(id, rejected);
-        this.loadErrors.delete(id);
-      } catch (error) {
-        this.loadErrors.set(id, String(error));
-        throw error;
-      }
-      b = new Live(id, this.convert, this.log, this.core, this.metrics, legacy, this.decorate);
-      if (legacy && rejected.length) {
-        b.importError = rejected.map((r) => r.reason).join("; ");
-        b.store.load(legacy);
-      }
+      b = new Live(id, this.convert, this.log, this.core, this.metrics);
       this.live.set(id, b);
-      this.log(`board ${id} ${stored ? "restored" : legacy ? "found in the legacy boards folder" : "created"}`);
+      this.log(`board ${id} ${row ? "restored" : "created"}`);
     }
     b.lastUsed = Date.now();
     return b;
@@ -1385,7 +1082,7 @@ export class Registry implements Boards {
     return unloaded;
   }
 
-  /** Resolves when every live board has committed its pending derivation (call before exiting). */
+  /** Resolves when every live board has drained its queue (call before exiting). */
   async settled(): Promise<void> {
     await Promise.all([...this.live.values()].map((b) => b.settled()));
   }
@@ -1398,27 +1095,9 @@ export class Registry implements Boards {
     return this.get(id).store;
   }
 
-  /** Resolves once the board is open: a board only the legacy folder has is imported first (see Live.ready). */
-  async open(id: string): Promise<boolean> {
-    return (await this.get(id).ready()) ?? true;
-  }
-
-  /** A v1 change of the board model, committed as `who` before it resolves (rejects with the commit's error). */
-  write<T>(id: string, job: (b: Board) => T | Promise<T>, who: Author): Promise<T> {
-    return this.get(id).write(job, who);
-  }
-
-  change(id: string, job: () => Promise<BoardChange | undefined>, who: Author = ENGINE): Promise<void> {
-    return this.get(id).writer.applyChange(job, who);
-  }
-
-  reset<T>(id: string, job: () => T, who: Author = ENGINE): Promise<T> {
-    return this.get(id).writer.reset(job, who);
-  }
-
   info(id: string): BoardInfo {
     const b = this.live.get(id) ?? this.get(id);
-    return { id, elements: b.store.elements.size, viewers: b.viewers.size + b.v2.size };
+    return { id, elements: b.store.elements.size, viewers: b.v2.size };
   }
 
   list(): BoardInfo[] {
@@ -1429,63 +1108,14 @@ export class Registry implements Boards {
       .boardList()
       .filter((b) => !live.has(b.id) && !archived.has(b.id))
       .map((b) => ({ ...b, viewers: 0 }));
-    const known = new Set([...live, ...archived, ...stored.map((b) => b.id)]);
-    return active.concat(stored, this.saver?.list(known) ?? []);
+    return active.concat(stored);
   }
 
-  /** Sends a socket the board's full state, then its changes. A socket may follow several boards (a relay does). */
-  async subscribe(v: Viewer, id: string): Promise<void> {
-    const { machine } = splitBoard(id);
-    const remote = this.relay ? " (remote, via relay)" : " (remote, no relay)";
-    debug(`board ${id}: subscribe${machine === null ? "" : remote}`);
-    if (machine !== null) {
-      if (this.relay) {
-        this.relay.subscribe(v, id);
-        return;
-      }
-      const m: ServerMessage = { type: "status", upstream: "disconnected", detail: `no relay to ${machine}` };
-      v.send(frame(id, m));
-      return;
-    }
-    let b: Live;
-    try {
-      b = this.get(id);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      v.send(frame<ServerMessage>(id, { type: "status", upstream: "disconnected", detail }));
-      return;
-    }
-    this.subscribed.set(v, (this.subscribed.get(v) ?? new Set()).add(b));
-    const ready = b.ready();
-    if (ready) {
-      const converted = await ready;
-      if (!this.subscribed.get(v)?.has(b) || b.viewers.has(v)) return;
-      if (!converted) {
-        this.unsubscribe(v, id);
-        v.send(
-          frame<ServerMessage>(id, {
-            type: "status",
-            upstream: "disconnected",
-            detail: "Saved scene could not be prepared",
-          }),
-        );
-        return;
-      }
-    }
-    b.viewers.add(v);
-    b.hello(v);
-  }
-
-  /**
-   * Subscribes a v2 session to a local board: waits for a restored board's first derivation, then sends the
-   * snapshot and starts deltas. Throws when the board id is invalid or its saved scene cannot be loaded.
-   */
+  /** Sends the current snapshot or resume delta, then subscribes to updates. */
   async v2Subscribe(sub: V2Sub, id: string, since?: Since, create = false): Promise<void> {
     if (!isLocalBoardId(id)) throw new Error(`Invalid board ID "${id}"`);
     if (!create && !this.exists(id)) throw new BoardError(`Board ${id} not found`, 404);
     const b = this.get(id);
-    const ready = b.ready();
-    if (ready && !(await ready)) throw new Error("Saved scene could not be prepared");
     if (sub.closed) return;
     b.v2.delete(sub);
     return b.v2Subscribe(sub, since);
@@ -1537,32 +1167,5 @@ export class Registry implements Boards {
   /** The session's undo and redo buttons on a board. */
   v2History(sub: V2Sub, id: string): ServerMessageV2 {
     return this.get(id).v2History(sub);
-  }
-
-  /** Stops one board's frames to the socket, or all of them (the socket closed). */
-  unsubscribe(v: Viewer, id?: string): void {
-    debug(`board ${id ?? "*"}: unsubscribe`);
-    if (id === undefined || splitBoard(id).machine !== null) this.relay?.unsubscribe(v, id);
-    for (const b of this.subscribed.get(v) ?? []) {
-      if (id !== undefined && b.id !== id) continue;
-      b.viewers.delete(v);
-      this.subscribed.get(v)?.delete(b);
-    }
-    if (!this.subscribed.get(v)?.size) this.subscribed.delete(v);
-  }
-
-  /** Edits from a mod. `preview` is answered by the caller (it needs the paint generator). */
-  async onClient(
-    v: Viewer,
-    board: string,
-    m: Exclude<ClientMessage, { type: "preview" }>,
-    who: Author = v.author ?? MOD,
-  ): Promise<void> {
-    if (m.type === "subscribe") return this.subscribe(v, board);
-    if (m.type === "unsubscribe") return Promise.resolve(this.unsubscribe(v, board));
-    if (splitBoard(board).machine !== null) return Promise.resolve(this.relay?.send(board, m));
-    const { writer } = this.get(board);
-    if (m.type === "ops") return writer.apply(m.ops, m.history !== "local", who);
-    return m.type === "undo" ? writer.undo(who) : writer.redo(who);
   }
 }

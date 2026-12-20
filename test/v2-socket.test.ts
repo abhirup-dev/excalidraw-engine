@@ -1,16 +1,12 @@
 // The v2 socket endpoint (src/sidecar/v2.ts on /v2, docs/PROTOCOL-v2.md): handshake and its errors, chunked
-// snapshots, tx answered by ack while everyone else gets a delta, v1 and v2 seeing each other's changes, and the
+// snapshots, tx answered by ack while everyone else gets a delta, HTTP and socket clients seeing each other's changes, and the
 // ordering guarantee (acks and deltas arrive in revision order, one revision per message) under concurrent writers.
 import { afterAll, expect, test } from "bun:test";
-import { prepareElements } from "../src/board/editor-scene.ts";
-import { handle } from "../src/board/http.ts";
-import { parseServerFrame, type ServerMessage as V1Message } from "../src/canvas/protocol.ts";
 import { type CanonicalElement, MAX_MESSAGE_BYTES, type ServerMessage } from "../src/protocol/index.ts";
-import { Registry, type Viewer } from "../src/sidecar/boards.ts";
 import { V2Server } from "../src/sidecar/v2.ts";
-import { rect, startEngine, until } from "./support/v2-engine.ts";
+import { boardRequest, rect, startEngine, until } from "./support/v2-engine.ts";
 
-const { boards, url, stop } = startEngine();
+const { origin, boards, url, stop } = startEngine();
 afterAll(stop);
 
 type Msg = ServerMessage & Record<string, unknown>;
@@ -42,15 +38,6 @@ async function subscribe(c: Client, board: string) {
   await until(() => c.inbox.filter((m) => m.type === "snapshot" && m.board === board).length === first.parts, "parts");
   return first as Extract<ServerMessage, { type: "snapshot" }>;
 }
-
-const call = (method: string, path: string, body?: unknown) =>
-  handle(
-    boards,
-    new Request(`http://127.0.0.1${path}`, {
-      method,
-      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-    }),
-  );
 
 test("hello is answered with welcome; protocol and ordering errors close the socket", async () => {
   const c = await connect();
@@ -105,14 +92,11 @@ test("a large board arrives as an ordered, chunked snapshot of at most 500 eleme
   expect(indices).toEqual([...indices].sort());
 });
 
-test("the sender gets an ack, everyone else a delta; v1 and v2 see each other's changes", async () => {
+test("the sender gets an ack, everyone else a delta; HTTP and socket clients see each other's changes", async () => {
   const a = await session("editor-a");
   const b = await session("editor-b");
   const snap = await subscribe(a, "mixed");
   await subscribe(b, "mixed");
-  const v1: V1Message[] = [];
-  const viewer: Viewer = { send: (d) => v1.push(parseServerFrame(d)?.msg as V1Message), paints: false };
-  await boards.subscribe(viewer, "mixed");
 
   a.send({ type: "tx", board: "mixed", id: "t-create", ops: [{ op: "create", element: rect("shape", 10) }] });
   const ack = await a.next((m) => m.type === "ack" && m.id === "t-create", "ack");
@@ -124,19 +108,17 @@ test("the sender gets an ack, everyone else a delta; v1 and v2 see each other's 
     tx: { id: "t-create", client: "editor-a", actor: { kind: "human", name: "editor-a" } },
   });
   expect(a.inbox.some((m) => m.type === "delta")).toBe(false);
-  // The v1 side: the mod/viewer gets a patch and REST reads the element.
-  await until(() => v1.find((m) => m.type === "patch" && m.upsert.some((e) => e.id === "shape")), "v1 patch");
-  const rest = (await (await call("GET", "/b/mixed/api/elements/shape")).json()) as { element: { x: number } };
+  const rest = (await (await boardRequest(origin, "mixed", "get?id=shape")).json()) as { element: { x: number } };
   expect(rest.element.x).toBe(10);
 
-  // A v1 edit reaches both v2 sessions as one delta from the engine.
-  expect((await call("PUT", "/b/mixed/api/elements/shape", { x: 99 })).status).toBe(200);
-  const fromV1 = await a.next(
+  // An HTTP edit reaches both v2 sessions as one delta from the engine.
+  expect((await boardRequest(origin, "mixed", "update", { target: "shape", fields: { x: 99 } })).status).toBe(200);
+  const fromHttp = await a.next(
     (m) => m.type === "delta" && (m.elements as CanonicalElement[]).some((e) => e.x === 99),
-    "v1 delta",
+    "HTTP delta",
   );
-  expect(fromV1).toMatchObject({ tx: { client: "rest", actor: { kind: "agent" } } });
-  await b.next((m) => m.type === "delta" && m.rev === fromV1.rev, "v1 delta at b");
+  expect(fromHttp).toMatchObject({ tx: { client: "rest", actor: { kind: "agent" } } });
+  await b.next((m) => m.type === "delta" && m.rev === fromHttp.rev, "HTTP delta at b");
 
   // Nacks: a stale ifRev, too many ops, an invalid op. Nothing applied, no delta.
   const before = boards.get("mixed").rev;
@@ -156,7 +138,7 @@ test("the sender gets an ack, everyone else a delta; v1 and v2 see each other's 
   expect(await a.next((m) => m.type === "ack" && m.id === "t-del", "delete ack")).toMatchObject({ rev: before + 1 });
   const tomb = await b.next((m) => m.type === "delta" && m.rev === before + 1, "tombstone delta");
   expect((tomb.elements as CanonicalElement[])[0]).toMatchObject({ id: "shape", isDeleted: true });
-  expect((await call("GET", "/b/mixed/api/elements/shape")).status).toBe(404);
+  expect((await boardRequest(origin, "mixed", "get?id=shape")).status).toBe(404);
 });
 
 test("acks and deltas arrive in revision order, one revision per message, under concurrent writers", async () => {
@@ -171,7 +153,7 @@ test("acks and deltas arrive in revision order, one revision per message, under 
     a.send({ type: "tx", board: "order", id: `a${i}`, ops: [{ op: "create", element: rect(`a${i}`, i) }] });
     b.send({ type: "tx", board: "order", id: `b${i}`, ops: [{ op: "create", element: rect(`b${i}`, i) }] });
     if (i % 5 === 0)
-      sends.push(call("POST", "/b/order/api/elements", { id: `rest${i}`, type: "ellipse", x: i, y: 50 }));
+      sends.push(boardRequest(origin, "order", "add", { element: { id: `rest${i}`, type: "ellipse", x: i, y: 50 } }));
   }
   await Promise.all(sends);
   await boards.get("order").settled();
@@ -201,43 +183,6 @@ test("acks and deltas arrive in revision order, one revision per message, under 
     c.inbox.filter((m) => m.board === "order" && (m.type === "ack" || m.type === "delta")).length;
   expect(seenBy(a)).toBe(final() - snapA.rev);
   expect(seenBy(b)).toBe(final() - snapB.rev);
-});
-
-test("a board whose saved scene cannot be loaded is invalid_board, and the file is left alone", async () => {
-  const { mkdtempSync, readFileSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { BoardSaver } = await import("../src/sidecar/save.ts");
-  const dir = mkdtempSync(join(tmpdir(), "v2-damaged-"));
-  const damaged = JSON.stringify({
-    type: "excalidraw",
-    version: 2,
-    elements: [],
-    herdrDraw: { rawElements: [{}, {}] },
-  });
-  writeFileSync(join(dir, "damaged.excalidraw"), damaged);
-  const legacy = new Registry(
-    (raw) => prepareElements(raw),
-    () => {},
-    undefined,
-    new BoardSaver(dir),
-  );
-  const server2 = new V2Server(legacy, { version: "test", instance: "i2" });
-  const sent: Msg[] = [];
-  let closedWith = 0;
-  const ws = {
-    send: (d: string) => (sent.push(JSON.parse(d)), d.length),
-    close: (code?: number) => {
-      closedWith = code ?? 0;
-    },
-  };
-  server2.open(ws);
-  await server2.message(ws, JSON.stringify({ type: "hello", protocol: 2, client: { id: "x", kind: "web" } }));
-  await server2.message(ws, JSON.stringify({ type: "sub", create: true, board: "damaged" }));
-  expect(sent.at(-1)).toMatchObject({ type: "error", code: "invalid_board", board: "damaged" });
-  expect(closedWith).toBe(4404);
-  expect(readFileSync(join(dir, "damaged.excalidraw"), "utf8")).toBe(damaged);
-  server2.close(ws);
 });
 
 test("a field removal (set with unset) travels over the socket: the ack and the others' delta lack the field", async () => {
@@ -461,7 +406,7 @@ test("a missing board requires explicit creation and cannot be recreated over an
   const creator = await session("creator");
   creator.send({ type: "sub", board: id, create: true });
   await creator.next((m) => m.type === "snapshot", "explicit create");
-  await call("POST", "/b/" + id + "/api/elements", { id: "kept", type: "ellipse", x: 1, y: 2 });
+  await boardRequest(origin, id, "add", { element: { id: "kept", type: "ellipse", x: 1, y: 2 } });
   await boards.lifecycle(id, "archive");
   await until(() => creator.closed() === 4404, "archive disconnect");
   expect(boards.archived()).toContain(id);

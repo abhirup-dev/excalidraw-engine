@@ -10,7 +10,7 @@ import {
   readBoardState,
   type Snapshot,
 } from "../board/store.ts";
-import { isLocalBoardId } from "../canvas/protocol.ts";
+import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 import { loadConfig, runtimeConfig } from "../config.ts";
 import { logger } from "../log/log.mjs";
 

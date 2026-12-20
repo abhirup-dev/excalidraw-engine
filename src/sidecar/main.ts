@@ -1,45 +1,31 @@
 #!/usr/bin/env bun
-import type { Author } from "../protocol/index.ts";
 import { join } from "node:path";
-// The herdr-draw sidecar: one process per machine owning every board. Agents draw over each board's REST API
-// (http://127.0.0.1:<port>/b/<board>/api/..., the excalidraw skill's API, see src/board); the native Herdr canvas
-// mod subscribes to one board over the WebSocket on the same port and edits it with undo. Conversion and rough
-// paths run here with the Excalidraw SDK (in the mod's slow JS runtime one rectangle takes seconds).
+// One engine per machine. Agents edit boards through /v2/boards and clients sync through /v2.
 //   bun src/sidecar/main.ts        port, listen addresses, state dir: src/config.ts (config.toml + env)
 import type { ServerWebSocket } from "bun";
 import { prepareElements } from "../board/editor-scene.ts";
 import { SIDECAR_SERVICE } from "../board/http.ts";
-import { frame, parseClientFrame, type ServerMessage } from "../canvas/protocol.ts";
-import { elementPaints } from "../canvas/shape.ts";
-import type { CanvasElement } from "../canvas/types.ts";
 import { runtimeConfig, settings } from "../config.ts";
-import { blobRoutes } from "./blob-routes.ts";
 import { BlobStore } from "../core/blobs.ts";
+import { Comments } from "../core/comments.ts";
 import { collectAll } from "../core/gc.ts";
 import { ExportMirror } from "../core/mirror.ts";
 import { openDatabase } from "../core/schema.ts";
 import { SqliteStore } from "../core/store.ts";
-import { brief, logger } from "../log/log.mjs";
-import { Comments } from "../core/comments.ts";
+import { logger } from "../log/log.mjs";
+import type { Author } from "../protocol/index.ts";
 import { BUILD } from "../version.ts";
-import type { Remote } from "./boards.ts";
+import { blobRoutes } from "./blob-routes.ts";
 import { Registry } from "./boards.ts";
 import { type SocketData, sidecarFetch } from "./http.ts";
 import { acquireLock, LockHeld, lockPath, setLockPort } from "./lock.ts";
-import { BoardSaver } from "./save.ts";
-import { type RawElement, stableSeed, withSeeds } from "./seeds.ts";
+import { type RawElement, withSeeds } from "./seeds.ts";
 import { probeTailnet, probeTailnetSync, type Tailnet } from "./tailnet.ts";
 import { V2Server } from "./v2.ts";
-import { parseDiscussion, parseViewerMessage, stripPaints, type ViewerMessage } from "./viewer.ts";
+import { parseDiscussion } from "./viewer.ts";
 
 type Socket = ServerWebSocket<SocketData>;
-export interface Host {
-  relay?: Remote;
-  cacheImage?(element: import("../canvas/types.ts").CanvasElement): string | undefined;
-  follow?(ws: Socket, board: string, on: boolean): void;
-  close?(ws: Socket): void;
-}
-export function startEngine(host: Host = {}, config = runtimeConfig()) {
+export function startEngine(config = runtimeConfig()) {
   const { port } = config;
   const log = logger("sidecar");
   // One engine per state dir; throws LockHeld when another live engine owns it.
@@ -50,20 +36,13 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
   process.on("unhandledRejection", (e) => log(`unhandled rejection: ${String(e)}`));
 
   const convert = (raw: readonly RawElement[]) => prepareElements(withSeeds(raw));
-  const cacheImage = host.cacheImage;
-  const decorate = cacheImage
-    ? (el: CanvasElement) => (el.type === "image" ? ({ ...el, cacheKey: cacheImage(el) } as CanvasElement) : el)
-    : undefined;
-
-  // The canonical store (boards.db, blobs/) is where boards persist. The legacy boards folder is only read, for
-  // boards the store does not have yet; the export mirror, when configured, writes .excalidraw copies one way.
+  // Boards persist in SQLite and the blob store. The configured mirror writes .excalidraw copies one way.
   const db = openDatabase(join(config.storeDir, "boards.db"));
   const store = new SqliteStore(db);
   const blobs = new BlobStore(db, join(config.storeDir, "blobs"));
   const mirror = config.exportDir ? new ExportMirror({ store, blobs, dir: config.exportDir, log }) : undefined;
-  const saver = new BoardSaver(config.boardsDir, log);
-  const comments = new Comments(store, config.linksDb);
-  const boards = new Registry(convert, log, host.relay, saver, decorate, {
+  const comments = new Comments(store);
+  const boards = new Registry(convert, log, {
     store,
     comments,
     blobs,
@@ -113,121 +92,43 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
     return id;
   }
 
-  // Who a v1 socket's edits are committed as: one client id per socket.
-  const authors = new WeakMap<object, Author>();
-  const authorOf = (ws: object, kind: string, tailscale?: string): Author => {
-    const known = authors.get(ws);
-    if (known) return known;
-    const a: Author = {
-      client: `v1-${kind}-${crypto.randomUUID()}`,
-      actor: { kind: "human", name: kind, ...(tailscale ? { tailscale } : {}) },
-    };
-    authors.set(ws, a);
-    return a;
-  };
-
-  function refused(ws: Socket, board: string, operation: string, error: unknown) {
-    log(`${board} ${operation} failed: ${String(error)}`);
-    if (ws.readyState !== 1) return;
-    // Older clients ignore unfamiliar frames. A reconnect also replaces their optimistic scene.
-    try {
-      ws.send(frame<ServerMessage>(board, { type: "refused", operation, resync: true }));
-    } finally {
-      ws.close(4409, "Operation refused. Resubscribe for current scene");
-    }
-  }
-
-  function onMessage(ws: Socket, data: string): void {
-    const f = parseClientFrame(data);
-    if (!f) {
-      log.debug(`ws dropped a frame it can't parse: ${brief(data, 200)}`);
-      return;
-    }
-    const { board, msg: m } = f;
-    if (m.type !== "preview")
-      log.debug(
-        `ws ${socketId(ws)} ${board} <- ${m.type}${m.type === "ops" ? ` (${m.ops.length} ops: ${brief(m.ops.map((o) => o.op))})` : ""}`,
-      );
-    if (m.type === "subscribe" || m.type === "unsubscribe") host.follow?.(ws, board, m.type === "subscribe");
-    if (m.type !== "preview") {
-      boards
-        .onClient(ws, board, m, authorOf(ws, "mod", ws.data?.tailscale))
-        .catch((err: unknown) => refused(ws, board, m.type, err));
-      return;
-    }
-    // Rough paths for a draft element: no board state involved.
-    const e = typeof m.element.seed === "number" ? m.element : { ...m.element, seed: stableSeed(m.element.id) };
-    const paints = e.type === "text" ? [] : elementPaints(e);
-    ws.send(
-      frame<ServerMessage>(board, { type: "preview", req: m.req, id: e.id, width: e.width, height: e.height, paints }),
-    );
-  }
-
-  // Web viewers: one per socket on /b/<board>/socket, fed through the same registry as mods (paints stripped).
-  const viewerProxies = new WeakMap<Socket, { send(data: string): void }>();
-  const discussions = new WeakMap<Socket, { epoch: string; live: ReturnType<typeof boards.get> }>();
-  function reviewFrame(board: string) {
-    const { version, value } = comments.read(board);
-    return { version, value, epoch: boards.revision(board)?.epoch };
-  }
-  async function viewerOpen(ws: Socket, board: string) {
-    if (!boards.exists(board)) return ws.close(4404, "Board not found");
-    await boards.open(board);
-    if (ws.readyState !== 1) return;
+  const discussions = new WeakMap<Socket, { epoch: string; live: ReturnType<typeof boards.get>; author: Author }>();
+  function discussionOpen(ws: Socket, board: string) {
     const row = boards.revision(board);
     if (!row || row.archived) return ws.close(4404, "Board unavailable");
     const live = boards.get(board);
-    discussions.set(ws, { epoch: row.epoch, live });
-    live.reviewers.add(ws);
-    ws.send(JSON.stringify({ review: reviewFrame(board) }));
-    if (ws.data?.reviewsOnly) return;
-    const proxy = {
-      paints: false,
-      close: (code: number, reason: string) => ws.close(code, reason),
-      send(data: string) {
-        if (ws.send(stripPaints(data)) === 0) ws.close(4010, "Backpressure");
-      },
+    const { tailscale } = ws.data;
+    const author: Author = {
+      client: `discussion-${crypto.randomUUID()}`,
+      actor: { kind: "human", name: "viewer", ...(tailscale ? { tailscale } : {}) },
     };
-    viewerProxies.set(ws, proxy);
-    boards.onClient(proxy, board, { type: "subscribe" }).catch((err: unknown) => refused(ws, board, "subscribe", err));
+    discussions.set(ws, { epoch: row.epoch, live, author });
+    live.reviewers.add(ws);
+    const { version, value } = comments.read(board);
+    ws.send(JSON.stringify({ review: { version, value, epoch: row.epoch } }));
   }
-  function viewerMessage(ws: Socket, board: string, data: string) {
-    const proxy = viewerProxies.get(ws);
-    if (!discussions.has(ws)) return;
-    let m: ViewerMessage;
+  function discussionMessage(ws: Socket, board: string, data: string) {
+    const discussion = discussions.get(ws);
+    if (!discussion?.live.reviewers.has(ws)) return;
+    let msg: ReturnType<typeof parseDiscussion>;
     try {
-      m = ws.data?.reviewsOnly ? parseDiscussion(data) : parseViewerMessage(board, data);
+      msg = parseDiscussion(data);
     } catch (e) {
-      log.debug(`viewer ${socketId(ws)} ${board} sent an invalid message: ${String(e)}`);
+      log.debug(`discussion ${socketId(ws)} ${board} sent an invalid message: ${String(e)}`);
       ws.close(4000, "Invalid board message");
       return;
     }
-    if (m.kind === "ops" && proxy)
-      boards
-        .onClient(proxy, board, m.msg, authorOf(proxy, "viewer", ws.data?.tailscale))
-        .catch((err: unknown) => refused(ws, board, "ops", err));
-    else if (m.kind === "review") {
-      const discussion = discussions.get(ws);
-      if (!discussion || !discussion.live.reviewers.has(ws)) return;
-      void discussion.live
-        .changeComments(m, authorOf(proxy ?? ws, "viewer", ws.data?.tailscale), m.epoch ?? discussion.epoch)
-        .then(({ review, conflict }) => {
-          const frame = { review: { version: review.version, value: review.value, epoch: discussion.epoch }, conflict };
-          ws.send(JSON.stringify({ ...frame, ...(!conflict && m.requestId ? { accepted: m.requestId } : {}) }));
-          if (!conflict)
-            for (const peer of discussion.live.reviewers) if (peer !== ws) peer.send(JSON.stringify(frame));
-        })
-        .catch((error) => {
-          log(`${board} discussion refused: ${String(error)}`);
-          ws.close(4000, "Invalid discussion");
-        });
-    }
-  }
-  function viewerClose(ws: Socket, board: string) {
-    const proxy = viewerProxies.get(ws);
-    if (proxy) boards.unsubscribe(proxy as unknown as Socket);
-    discussions.get(ws)?.live.reviewers.delete(ws);
-    discussions.delete(ws);
+    void discussion.live
+      .changeComments(msg, discussion.author, msg.epoch ?? discussion.epoch)
+      .then(({ review, conflict }) => {
+        const frame = { review: { version: review.version, value: review.value, epoch: discussion.epoch }, conflict };
+        ws.send(JSON.stringify({ ...frame, ...(!conflict && msg.requestId ? { accepted: msg.requestId } : {}) }));
+        if (!conflict) for (const peer of discussion.live.reviewers) if (peer !== ws) peer.send(JSON.stringify(frame));
+      })
+      .catch((error) => {
+        log(`${board} discussion refused: ${String(error)}`);
+        ws.close(4000, "Invalid discussion");
+      });
   }
 
   // Listeners: every literal address in `listen` (127.0.0.1 by default) plus, for "tailscale", this machine's
@@ -302,7 +203,7 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
   const server = servers.values().next().value as ReturnType<typeof Bun.serve>;
   setLockPort(lockPath(config.storeDir), boundPort);
   log(
-    `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on ${[...servers.keys()].map((h) => `http://${h}:${boundPort}`).join(", ")} (boards at /b/<board>, mods at ws://127.0.0.1:${boundPort}/)`,
+    `${SIDECAR_SERVICE} ${BUILD.version} (${BUILD.git}) pid ${process.pid} on ${[...servers.keys()].map((h) => `http://${h}:${boundPort}`).join(", ")} (boards at /b/<board>, sessions at ws://127.0.0.1:${boundPort}/v2)`,
   );
   return server;
 
@@ -315,26 +216,31 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
         maxPayloadLength: 16 * 1024 * 1024,
         perMessageDeflate: true,
         open: (ws) => {
-          log.debug(
-            `ws ${socketId(ws)} open${ws.data?.viewer ? ` (viewer ${ws.data.viewer})` : ws.data?.v2 ? " (v2)" : ""}`,
-          );
-          if (ws.data?.viewer)
-            void viewerOpen(ws, ws.data.viewer).catch(() => ws.close(4010, "Could not open discussion"));
-          if (ws.data?.v2) v2.open(ws, ws.data.tailscale);
+          const { discussion, tailscale } = ws.data;
+          log.debug(`ws ${socketId(ws)} open (${discussion ? `discussion ${discussion}` : "v2"})`);
+          if (discussion) {
+            try {
+              discussionOpen(ws, discussion);
+            } catch (error) {
+              log(`${discussion} discussion open failed: ${String(error)}`);
+              ws.close(4010, "Could not open discussion");
+            }
+          } else {
+            v2.open(ws, tailscale);
+          }
         },
         message: (ws, data) => {
-          if (ws.data?.v2) return void v2.message(ws, typeof data === "string" ? data : new Uint8Array(data));
-          return ws.data?.viewer ? viewerMessage(ws, ws.data.viewer, String(data)) : onMessage(ws, String(data));
+          if (ws.data.discussion) return discussionMessage(ws, ws.data.discussion, String(data));
+          void v2.message(ws, typeof data === "string" ? data : new Uint8Array(data));
         },
         drain: (ws) => {
-          if (ws.data?.v2) v2.drain(ws);
+          if (ws.data.v2) v2.drain(ws);
         },
         close: (ws, code) => {
           log.debug(`ws ${socketId(ws)} closed (${code})`);
-          if (ws.data?.v2) return v2.close(ws);
-          if (ws.data?.viewer) return viewerClose(ws, ws.data.viewer);
-          host.close?.(ws);
-          boards.unsubscribe(ws);
+          if (ws.data.v2) return v2.close(ws);
+          discussions.get(ws)?.live.reviewers.delete(ws);
+          discussions.delete(ws);
         },
       },
     });

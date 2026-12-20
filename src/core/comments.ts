@@ -1,5 +1,3 @@
-import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
 import {
   applyComments,
   type CommentOp,
@@ -12,10 +10,7 @@ import { type Author, MAX_REVIEW } from "../protocol/ops.ts";
 import type { SqliteStore } from "./store.ts";
 import type { Ack } from "./tx.ts";
 
-export type DiscussionChange = { version: number } & (
-  | { value: string }
-  | { ops: readonly CommentOp[]; labels: Review["labels"] }
-);
+export type DiscussionChange = { version: number; ops: readonly CommentOp[]; labels: Review["labels"] };
 type ThreadRow = { id: string; ids: string; created_at: number; resolved: number };
 type MessageRow = {
   id: string;
@@ -28,10 +23,7 @@ type MessageRow = {
 };
 
 export class Comments {
-  constructor(
-    private readonly store: SqliteStore,
-    private readonly legacy?: string,
-  ) {}
+  constructor(private readonly store: SqliteStore) {}
   private get db() {
     return this.store.db;
   }
@@ -81,36 +73,14 @@ export class Comments {
     return { version: meta.version, value: JSON.stringify(review), threads: review.threads };
   }
 
-  /** Only read the reviews table. A legacy board must be imported before its discussion. */
-  migrate(board: string) {
-    if (!this.legacy || !existsSync(this.legacy) || !this.store.board(board) || this.read(board).version) return;
-    const old = new Database(this.legacy, { readonly: true });
-    try {
-      if (!old.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reviews'").get()) return;
-      const row = old.query("SELECT version,value FROM reviews WHERE board=?").get(board) as {
-        version: number;
-        value: string;
-      } | null;
-      if (row?.value)
-        return this.commit(
-          board,
-          { version: 0, value: row.value },
-          { client: "legacy-import", actor: { kind: "unknown", name: "Legacy reviewer" } },
-          row.version,
-        );
-    } finally {
-      old.close();
-    }
-  }
-
-  commit(board: string, change: DiscussionChange, who: Author, legacyVersion?: number): Ack | null {
+  commit(board: string, change: DiscussionChange, who: Author): Ack | null {
     return this.store.atomic(() => {
       const row = this.store.board(board);
       if (!row) throw Error("Board does not exist");
       const current = this.read(board);
       if (current.version !== change.version) return null;
       const before = readReview(current.value);
-      const next = "value" in change ? readReview(change.value) : applyComments(before, change.ops, change.labels);
+      const next = applyComments(before, change.ops, change.labels);
       const ids = new Set<string>();
       for (const t of next.threads) {
         if (!t.id || ids.has(t.id)) throw Error("Duplicate or empty thread id");
@@ -127,7 +97,7 @@ export class Comments {
         tx = crypto.randomUUID();
       const ops = commentDiff(before, next);
       const author = JSON.stringify(who.actor);
-      const version = legacyVersion ?? current.version + 1;
+      const version = current.version + 1;
       if (!Number.isSafeInteger(version) || version < 1) throw Error("Invalid discussion version");
       this.db
         .query("UPDATE boards SET discussion_version=?,discussion_labels=? WHERE id=?")
@@ -159,7 +129,7 @@ export class Comments {
               .run(board, t.id, m.id, m.text, JSON.stringify(m.links), author, m.created, m.edited ?? null, rev, i);
         }
       }
-      if (!legacyVersion && (this.read(board).value?.length ?? 0) > MAX_REVIEW) throw Error("Discussion too large");
+      if ((this.read(board).value?.length ?? 0) > MAX_REVIEW) throw Error("Discussion too large");
       this.store.setRev(board, rev, at);
       this.store.recordTx({
         board,
