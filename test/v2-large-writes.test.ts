@@ -677,3 +677,61 @@ test("a socket confirms an oversized HTTP receipt without repeating the payload"
     client.ws.close();
   }
 });
+
+test("fresh and stale sockets can read an indivisible historical element in its own part", async () => {
+  const board = await create();
+  const elements = [rect("before"), rect("legacy"), rect("after")];
+  expect((await post(board, "append", { id: "seed", elements })).http).toBe(200);
+  const note = "é".repeat(2_250_000);
+  // Simulate a pre-limit row without weakening new-write validation.
+  db.query("UPDATE elements SET json = ? WHERE board = ? AND id = ?").run(
+    JSON.stringify({ ...store.element(board, "legacy")!.element, customData: { note } }),
+    board,
+    "legacy",
+  );
+  const { epoch } = store.board(board)!;
+  for (const since of [undefined, { epoch, rev: 0 }]) {
+    const peer = await session("legacy-" + String(!!since));
+    try {
+      peer.send({ type: "sub", board, since });
+      peer.send({ type: "ping", t: 42 });
+      await until(() => peer.inbox.some((m) => m.type === "pong" || m.type === "error"), "snapshot response");
+      expect(peer.ofType("error")).toEqual([]);
+      const parts = peer.ofType("snapshot");
+      expect(parts.map((p) => p.elements.map((e) => e.id))).toEqual([["before"], ["legacy"], ["after"]]);
+      expect(parts[1]!.elements[0]!.customData).toEqual({ note });
+      expect(peer.frameBytes.filter((n) => n > MAX_MESSAGE_BYTES)).toHaveLength(1);
+    } finally {
+      peer.ws.close();
+    }
+  }
+}, 20_000);
+
+test("legacy snapshot metadata stays on part one and has a bounded HTTP recovery path", async () => {
+  const board = await create();
+  await post(board, "append", { id: "seed", elements: [rect("after")] });
+  for (const count of [1, 2]) {
+    const source = "x".repeat(count * MAX_MESSAGE_BYTES);
+    store.putBlock(board, { id: "old", source, x: 0, y: 0, members: [] }, 1);
+    const peer = await session("metadata-" + count);
+    try {
+      peer.send({ type: "sub", board });
+      await until(() => peer.ofType("snapshot").length === 2 || peer.ofType("error").length, "metadata response");
+      const parts = peer.ofType("snapshot");
+      if (count === 1) {
+        expect(parts.map((p) => [p.blocks.length, p.elements.length])).toEqual([
+          [1, 0],
+          [0, 1],
+        ]);
+        expect(parts[0]!.blocks[0]!.source.length).toBe(source.length);
+      } else {
+        expect(parts).toHaveLength(0);
+        expect(peer.ofType("error")[0]?.message).toContain("Export via HTTP");
+        const exported = await get(board, "export");
+        expect((exported.blocks as { source: string }[])[0]!.source.length).toBe(source.length);
+      }
+    } finally {
+      peer.ws.close();
+    }
+  }
+}, 20_000);

@@ -203,7 +203,7 @@ The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_requi
 
 | Limit | Value |
 |---|---|
-| Message size | 4 MiB |
+| Message size | 4 MiB. For existing data only, a server snapshot can isolate one indivisible element or the first metadata section in a part up to 8 MiB. Larger items require HTTP export and repair. |
 | Ops per transaction | 2000 |
 | Elements per snapshot part | Up to 500, subject to the frame limit |
 | Pending output per session | 64 MiB or 2,048 frames, whichever fills first, in addition to the socket buffer. Overflow closes the connection with 4429. |

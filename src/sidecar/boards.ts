@@ -729,13 +729,17 @@ class Live {
     const first = this.snapshotMetadata(bare);
     const firstBytes = Buffer.byteLength(JSON.stringify(first));
     const bareBytes = Buffer.byteLength(JSON.stringify(bare));
-    if (firstBytes > MAX_MESSAGE_BYTES) throw new BoardError(`${sizeMessage} (snapshot metadata)`);
+    // Old stores may have indivisible metadata or elements. Isolate each on output only.
+    // Preserve the normal budget for every new write and every splittable snapshot.
+    const legacyLimit = 2 * MAX_MESSAGE_BYTES;
+    if (firstBytes > legacyLimit) throw new BoardError("Snapshot metadata exceeds 8 MiB. Export via HTTP to recover.");
     let part: CanonicalElement[] = [];
     const parts = [part];
     let bytes = firstBytes;
     for (const { element } of this.canon.elements(this.id)) {
       const elementBytes = Buffer.byteLength(JSON.stringify(element));
-      if (bareBytes + elementBytes > MAX_MESSAGE_BYTES) throw new BoardError(`${sizeMessage} (snapshot element)`);
+      if (bareBytes + elementBytes > legacyLimit)
+        throw new BoardError("Snapshot element exceeds 8 MiB. Export via HTTP to recover.");
       if (part.length >= SNAPSHOT_PART_ELEMENTS || bytes + elementBytes + Number(part.length > 0) > MAX_MESSAGE_BYTES) {
         part = [];
         parts.push(part);
