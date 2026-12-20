@@ -29,6 +29,7 @@ export function watchAbandoned(
             outbox: box,
             onNack: (n) => warn(n.message),
             onStatus: (s) => {
+              if (s.state === "incompatible") clearInterval(timer);
               if (s.storageError || s.state === "incompatible" || s.state === "read-only" || s.state === "conflict") {
                 warn(s.storageError || s.detail || "Unable to recover pending changes");
                 resolve();

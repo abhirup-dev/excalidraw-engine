@@ -368,14 +368,22 @@ export class Session {
     this.resync(reason);
   }
 
-  private sendTx(tx: PendingTx): void {
+  private sendPending(): void {
+    // Reverting an overlay can capture a fresh editor change. Finish dispatching
+    // earlier queued writes before letting that change enter the session.
+    const rejected: string[] = [];
+    for (const tx of this.outbox.list()) this.sendTx(tx, rejected);
+    for (const id of rejected) this.opts.onOversize?.(id);
+  }
+
+  private sendTx(tx: PendingTx, rejected?: string[]): void {
     if (this.replaying.size && this.outbox.list()[0] !== tx) return;
     if (this.inFlight.has(tx.id)) return;
     const replay = this.replaying.has(tx.id);
     // Serialized once: the bytes checked here are the bytes sent. Guarded replay sends one at a time, so the
     // queue reaches an oversized transaction only here (queued before the check in transact(), or grown by the guard).
     const wire = this.frame(tx, replay && this.rev !== null ? this.rev : undefined);
-    if (frameBytes(wire) > MAX_MESSAGE_BYTES) return this.recoverOversize(tx);
+    if (frameBytes(wire) > MAX_MESSAGE_BYTES) return this.recoverOversize(tx, rejected);
     this.inFlight.add(tx.id);
     const socket = this.ws;
     this.outbox.sendWhenOwned(
@@ -395,12 +403,13 @@ export class Session {
    * reconnect. It is never sent and never acknowledged: it leaves the queue as a recovery record, and the caller's
    * replay goes on to what follows it.
    */
-  private recoverOversize(tx: PendingTx): void {
+  private recoverOversize(tx: PendingTx, rejected?: string[]): void {
     this.replaying.delete(tx.id);
     if (this.epoch === null) return;
     const saved = this.outbox.recover(tx.id, this.epoch);
     if (!saved) return;
-    this.opts.onOversize?.(tx.id);
+    if (rejected) rejected.push(tx.id);
+    else this.opts.onOversize?.(tx.id);
     saved.then(
       (r) => this.opts.onRecovery?.(r),
       () => {},
@@ -434,7 +443,7 @@ export class Session {
     }
     this.replaying.clear();
     if (this.outbox.guardedReplay) for (const tx of this.outbox.list()) this.replaying.add(tx.id);
-    for (const tx of this.outbox.list()) this.sendTx(tx);
+    this.sendPending();
     this.refresh();
   }
 
@@ -616,7 +625,7 @@ export class Session {
       if (msg.rev - 1 === this.rev) this.rev = msg.rev;
       else if (msg.rev - 1 > this.rev) return this.resync(`missed revisions ${this.rev + 1}-${msg.rev - 1}`);
     }
-    if (this.replaying.delete(msg.id) && this.isSynced()) for (const tx of this.outbox.list()) this.sendTx(tx);
+    if (this.replaying.delete(msg.id) && this.isSynced()) this.sendPending();
     this.refresh();
   }
 

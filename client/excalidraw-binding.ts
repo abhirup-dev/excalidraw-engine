@@ -260,7 +260,8 @@ export class ExcalidrawBinding {
   /** The editor's elements as of the last capture or apply. */
   private baseline = new Map<string, EditorElement>();
   /** Remote states for elements that were mid-gesture when they arrived. */
-  private readonly held = new Set<string>();
+  // Held gesture ids remember whether release must undo a rejected local create.
+  private readonly held = new Map<string, boolean>();
   private readonly fileInfo = new Map<string, FileInfo>();
   private readonly downloaded = new Map<string, string>();
   private readonly fetching = new Set<string>();
@@ -337,7 +338,7 @@ export class ExcalidrawBinding {
       else if (this.timer === null) this.timer = (this.opts.timers ?? realTimers).set(() => this.flush(), ms);
       if (this.held.size) {
         const active = activeIds(this.editor.getAppState());
-        if ([...this.held].some((id) => !active.has(id))) this.apply([]);
+        if ([...this.held.keys()].some((id) => !active.has(id))) this.apply([]);
       }
     } catch (e) {
       this.opts.onError?.(e);
@@ -495,7 +496,7 @@ export class ExcalidrawBinding {
     const active = activeIds(this.editor.getAppState());
     const pending = overlays(this.session?.pending ?? []);
     const current = this.read();
-    const touched = new Set([...ids, ...pending.keys(), ...this.held]);
+    const touched = new Set([...ids, ...pending.keys(), ...this.held.keys()]);
     if (full) for (const id of current.keys()) touched.add(id);
     // Keep the editor's own objects for unchanged elements. The baseline is an
     // independent copy and must never be given back to the mutable editor.
@@ -510,8 +511,9 @@ export class ExcalidrawBinding {
       !(e.groupIds as unknown[] | undefined)?.length;
     let changed = false;
     for (const id of touched) {
+      const undoLocal = reverted.has(id) || this.held.get(id) === true;
       if (active.has(id)) {
-        if (this.shadow.has(id)) this.held.add(id);
+        if (this.shadow.has(id) || undoLocal) this.held.set(id, undoLocal);
         continue;
       }
       this.held.delete(id);
@@ -519,7 +521,7 @@ export class ExcalidrawBinding {
       if (cur && !this.types.has(cur.type)) continue;
       const server = this.shadow.get(id);
       if (server && !this.types.has(server.type)) continue;
-      const value = this.merge(server, pending.get(id), cur, full || reverted.has(id));
+      const value = this.merge(server, pending.get(id), cur, full || undoLocal);
       if (!value || (cur && sameContent(cur, value))) continue;
       if (!standalone(value) || (cur && !standalone(cur))) repair = true;
       isolated.push(value);

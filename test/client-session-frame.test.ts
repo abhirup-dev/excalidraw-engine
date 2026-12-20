@@ -426,3 +426,25 @@ test("same-millisecond recovery records cannot overwrite each other", async () =
   expect(first).not.toBe(second);
   expect(JSON.parse(readFileSync(first, "utf8")).txs[0].id).toBe("first");
 });
+
+test("a coalesced edit captured during recovery follows older writes to the same element", async () => {
+  const box = await Outbox.open(new MemoryStorage(), BASE);
+  box.add(sized(MAX_MESSAGE_BYTES + 1, "huge"), "e1");
+  box.add({ id: "older", ops: [{ op: "set", id: "box", fields: { x: 1 } }] }, "e1");
+  const t = scripted({
+    outbox: box,
+    onOversize: () => {
+      t.s.transact([{ op: "set", id: "box", fields: { x: 2 } }], { id: "newer" });
+    },
+  });
+  t.s.start();
+  t.sync();
+  expect(
+    t
+      .ws()
+      .txs()
+      .map((tx) => tx.id),
+  ).toEqual(["older", "newer"]);
+  t.s.stop();
+  await box.flush();
+});

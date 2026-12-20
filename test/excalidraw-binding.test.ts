@@ -678,3 +678,16 @@ test("a multi-shape delta repairs old and new binding peers without restoring un
   expect(repaired.at(-1)).toEqual(["a", "b", "new", "old"]);
   expect(session.sent).toEqual([]);
 });
+
+test("a rejected local create disappears when its active gesture ends", () => {
+  const { editor, session, binding } = local();
+  binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });
+  editor.draw(rect("bad", 30));
+  editor.setState({ selectedElementsAreBeingDragged: true, selectedElementIds: { bad: true } });
+  session.ack("t1");
+  binding.handlers.onOversize?.("t1");
+  expect(editor.get("bad")?.isDeleted).toBe(false);
+  editor.setState({});
+  expect(editor.get("bad")?.isDeleted).toBe(true);
+  expect(session.sent).toHaveLength(1);
+});
