@@ -30,13 +30,15 @@ export function EditorControls({ api }: { api: ExcalidrawImperativeAPI }) {
       const button = editor?.querySelector(selector);
       if (button && !button.hasAttribute("aria-label")) button.setAttribute("aria-label", name);
     }
-    let previous = "";
+    let previous: Pick<ReturnType<typeof api.getAppState>, "openDialog" | "openSidebar" | "openMenu"> | undefined;
     let frame = 0;
     function refresh() {
-      const { openDialog, openSidebar, openMenu } = api.getAppState();
-      const key = [openDialog?.name, openSidebar?.name, openSidebar?.tab, openMenu].join("/");
-      if (previous === key) return;
-      previous = key;
+      const state = api.getAppState();
+      const { openDialog, openSidebar, openMenu } = state;
+      if (previous && previous.openDialog === openDialog && previous.openSidebar === openSidebar &&
+          previous.openMenu === openMenu) return;
+      previous = { openDialog, openSidebar, openMenu };
+      cancelAnimationFrame(frame);
       label(".main-menu-trigger", "Canvas menu");
       if (openSidebar) {
         // Upstream excludes the inner icon from outside clicks. VoiceOver can
