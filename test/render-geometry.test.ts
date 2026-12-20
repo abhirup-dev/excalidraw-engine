@@ -183,13 +183,14 @@ test("oversized labels clear bound boxes and leave native and SVG shafts intact"
 
 test("add, apply and update expose only nonempty top-level warnings", async () => {
   const { run } = await import("../src/board/cli.ts");
-  const { handle } = await import("../src/board/http.ts");
+  const { startEngine } = await import("./support/v2-engine.ts");
   const { Registry } = await import("../src/sidecar/boards.ts");
   const boards = new Registry(convert);
-  const originalFetch = globalThis.fetch;
+  await boards.lifecycle("render-test", "create");
+  const engine = startEngine(boards);
+  const url = engine.server.url.origin + "/b/render-test";
   const originalWrite = process.stdout.write;
   let output = "";
-  globalThis.fetch = (async (url, options) => handle(boards, new Request(url as string, options))) as typeof fetch;
   process.stdout.write = ((data: string) => {
     output += data;
     return true;
@@ -216,18 +217,14 @@ test("add, apply and update expose only nonempty top-level warnings", async () =
       [["update", "short", "--set", '{"label":{"text":"Still too long"}}'], null],
     ] as const) {
       output = "";
-      expect(
-        await run([...command], { url: "http://127.0.0.1/b/render-test", stdin: async () => JSON.stringify(input) }),
-      ).toBe(0);
+      expect(await run([...command], { url, stdin: async () => JSON.stringify(input) })).toBe(0);
       expect(JSON.parse(output).warnings).toEqual([expect.stringMatching(/^arrow short:/)]);
     }
     output = "";
-    expect(
-      await run(["update", "short", "--set", '{"points":[[0,0],[1000,0]]}'], { url: "http://127.0.0.1/b/render-test" }),
-    ).toBe(0);
+    expect(await run(["update", "short", "--set", '{"points":[[0,0],[1000,0]]}'], { url })).toBe(0);
     expect(JSON.parse(output)).not.toHaveProperty("warnings");
   } finally {
-    globalThis.fetch = originalFetch;
+    engine.stop();
     process.stdout.write = originalWrite;
   }
 });
