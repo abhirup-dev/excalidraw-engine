@@ -84,7 +84,7 @@ export const unscoped = new Set(["home", "list", ...local]);
 const options: Record<string, [syntax: string, description: string]> = {
   help: ["-h, --help", "Show command help"],
   json: ["--json", "Print JSON instead of TOON"],
-  target: ["--target <URL>", "Override the engine address set by BOARD_URL or the local default"],
+  target: ["--target <URL>", "Engine origin or full board link, overriding BOARD_URL and the local default"],
   board: ["--board <ID>", "Select a board or override BOARD"],
   fields: ["--fields <NAMES>", "Comma-separated list of fields (id,elements,viewers)"],
   full: ["--full", "Show the full response without truncation"],

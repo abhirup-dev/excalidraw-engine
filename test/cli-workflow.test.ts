@@ -47,6 +47,19 @@ test("board can open a link and reply as the selected agent without overwriting 
       return JSON.parse(out);
     };
     await run("create");
+    const byLink = async (...extra: string[]) => {
+      const child = Bun.spawn(
+        [process.execPath, "cli/board.ts", "status", "--target", engine.origin + "/b/001", "--json", ...extra],
+        {
+          env: { ...process.env, BOARD: "wrong" },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      return { code: await child.exited, text: await new Response(child.stdout).text() };
+    };
+    expect(JSON.parse((await byLink()).text).board).toBe("001");
+    expect((await byLink("--board", "other")).code).not.toBe(0);
     await run("open");
     expect(readFileSync(join(dir, "opened"), "utf8")).toBe(engine.origin + "/b/001");
     const thread = {

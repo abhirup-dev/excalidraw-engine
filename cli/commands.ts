@@ -10,6 +10,7 @@ import { boardOrigin, tailnet } from "../src/sidecar/tailnet.ts";
 import { homedir } from "node:os";
 import { encode } from "@toon-format/toon";
 import { version } from "../package.json";
+import { parseBoardPath } from "../client/board-address.ts";
 import { isBoardId as isLocalBoardId } from "../src/protocol/elements.ts";
 import { runtimeConfig, settings } from "../src/config.ts";
 import { z } from "zod";
@@ -138,11 +139,16 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       print(data);
       return "ok" in data && !data.ok ? 1 : 0;
     }
-    const board = unscoped.has(cmd) ? undefined : (o.board ?? settings.selectedBoard);
-    if (!unscoped.has(cmd))
-      check(board && isLocalBoardId(board), "Supply --board ID or BOARD (1–64 path-safe characters)");
     const target = o.target ?? settings.target ?? "http://127.0.0.1:" + runtimeConfig().port;
-    const origin = engineOrigin.safeParse(target);
+    const link = parseBoardPath(target);
+    if (link && o.board) check(link.board === o.board, "Board link conflicts with --board");
+    const board = unscoped.has(cmd) ? undefined : (link?.board ?? o.board ?? settings.selectedBoard);
+    if (!unscoped.has(cmd))
+      check(
+        board && isLocalBoardId(board),
+        "Supply a board link as --target, --board ID or BOARD (1–64 path-safe characters)",
+      );
+    const origin = engineOrigin.safeParse(link ? new URL(link.url).origin : target);
     check(origin.success, "Use --target http://host:port");
     const url = origin.data;
     const host = url.origin;
