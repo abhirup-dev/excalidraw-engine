@@ -177,12 +177,14 @@ test("status and board listings count live labels separately before and after re
   const id = "counts";
   await boards.lifecycle(id, "create");
   expect(
-    (await edit(boards, id, "add", {
-      elements: [
-        { id: "kept", type: "rectangle", x: 0, y: 0, label: { text: "Kept" } },
-        { id: "removed", type: "rectangle", x: 100, y: 0 },
-      ],
-    })).status,
+    (
+      await edit(boards, id, "add", {
+        elements: [
+          { id: "kept", type: "rectangle", x: 0, y: 0, label: { text: "Kept" } },
+          { id: "removed", type: "rectangle", x: 100, y: 0 },
+        ],
+      })
+    ).status,
   ).toBe(200);
   expect((await edit(boards, id, "delete", { target: "removed" })).status).toBe(200);
   const get = async (action: string) =>
