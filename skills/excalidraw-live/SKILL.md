@@ -19,6 +19,10 @@ For a new task, choose a unique ID, set BOARD in the shell and run `board create
 4. On a stale revision, read `board changes --epoch E --since 1` and `board describe`. Preserve edits by others, recalculate the patch and preview at the new revision. Use `board wait --epoch E --since 2 --timeout 30000` for further edits or comments. Timeout is in milliseconds. If the epoch changed or history expired, read a fresh export.
 5. Inspect `board screenshot --format png --out review.png` for clipping and overlap. Correct issues and check again. Use `board camera '{"action":"fit"}'` only when a viewer is connected. Report unsynced changes explicitly.
 
+Use `board open` to launch the web editor on the current machine. Share the URL from `board link --target http://host:3077 --board design` using the engine host reachable by the recipient. Loopback links only work on the engine machine.
+
+For review, run `board comments` and read the selected thread with `board comments --full`. Reply with `board reply THREAD "Done" --if-epoch E` using the thread ID and epoch from that read. Check the thread before retrying an interrupted reply. The agent name comes from `AGENT_BOARDS_ACTOR`, a detected Codex or Claude session, or `board-cli`. Use `board wait --epoch E --since 2` with the latest revision to follow further comments and edits.
+
 For a bound arrow, use `board add '{"id":"flow","type":"arrow","x":0,"y":0,"start":{"id":"api"},"end":{"id":"db"}}' --dry-run` with two existing shape IDs. Check startBinding and endBinding in the preview before committing.
 
 Save a checkpoint with `board snapshot before` ahead of large changes. Restore with `board restore before --if-epoch E --if-rev 9`. Only clear, replace, import or restore when requested. Avoid overriding revision checks. Archive is recoverable with `board unarchive`.

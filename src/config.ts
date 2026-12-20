@@ -69,6 +69,11 @@ function normalized(env: Env) {
 const runtime = normalized(process.env);
 export const settings = {
   board: runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
+  actorName:
+    runtime.AGENT_BOARDS_ACTOR ||
+    (runtime.CODEX_THREAD_ID && "codex-" + runtime.CODEX_THREAD_ID) ||
+    (runtime.CLAUDE_CODE_SESSION_ID && "claude-" + runtime.CLAUDE_CODE_SESSION_ID) ||
+    "board-cli",
   selectedBoard: runtime.BOARD || runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
   target: runtime.AGENT_BOARDS_TARGET,
   legacyUrl: runtime.AGENT_BOARDS_LEGACY_URL,

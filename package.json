@@ -68,6 +68,8 @@
     "@excalidraw/mermaid-to-excalidraw": "3.6.0",
     "@resvg/resvg-js": "^2.6.2",
     "@toon-format/toon": "^4.4.0",
+    "commander": "15.1.0",
+    "flatbush": "4.10.0",
     "jsdom": "26.1.0",
     "path-data-parser": "0.1.0",
     "roughjs": "4.6.6",

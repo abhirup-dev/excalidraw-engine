@@ -1,10 +1,11 @@
-import { applyComments, commentDiff, readReview, type Thread } from "../protocol/comments.ts";
+import { applyComments, commentDiff, readReview, type Review, type Thread } from "../protocol/comments.ts";
 import { type Author, MAX_REVIEW } from "../protocol/ops.ts";
 import { type DiscussionChange, discussionChangeSchema } from "./comments-schema.ts";
 import type { SqliteStore } from "./store.ts";
 import type { Ack } from "./tx.ts";
 
 export type { DiscussionChange };
+export class DiscussionTooLarge extends Error {}
 type ThreadRow = { id: string; ids: string; created_at: number; resolved: number };
 type MessageRow = {
   id: string;
@@ -38,7 +39,7 @@ export class Comments {
     const meta = this.db
       .query("SELECT discussion_version AS version,discussion_labels AS labels FROM boards WHERE id=?")
       .get(board) as { version: number; labels: string } | null;
-    if (!meta?.version) return { version: 0, value: null, threads: [] as Thread[] };
+    if (!meta?.version) return { version: 0, value: null, threads: [] as Thread[], labels: {} };
     const rows = this.db
       .query("SELECT * FROM threads WHERE board=? AND deleted=0 ORDER BY position,id")
       .all(board) as ThreadRow[];
@@ -63,8 +64,8 @@ export class Comments {
         ...(m.edited_at === null ? {} : { edited: m.edited_at }),
         author: JSON.parse(m.author || "{}"),
       });
-    const review = { threads: [...threads.values()], labels: JSON.parse(meta.labels) };
-    return { version: meta.version, value: JSON.stringify(review), threads: review.threads };
+    const review: Review = { threads: [...threads.values()], labels: JSON.parse(meta.labels) };
+    return { version: meta.version, value: JSON.stringify(review), ...review };
   }
 
   commit(board: string, change: DiscussionChange, who: Author): Ack | null {
@@ -123,7 +124,8 @@ export class Comments {
               .run(board, t.id, m.id, m.text, JSON.stringify(m.links), author, m.created, m.edited ?? null, rev, i);
         }
       }
-      if (Buffer.byteLength(this.read(board).value ?? "", "utf8") > MAX_REVIEW) throw Error("Discussion too large");
+      if (Buffer.byteLength(this.read(board).value ?? "", "utf8") > MAX_REVIEW)
+        throw new DiscussionTooLarge("Discussion too large");
       this.store.setRev(board, rev, at);
       this.store.recordTx({
         board,

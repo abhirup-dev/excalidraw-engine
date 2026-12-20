@@ -22,6 +22,7 @@ type Graph = {
   elements: Node[];
   comments: Thread[];
   blocks: { id: string; members: string[] }[];
+  warnings?: string[];
   lastHumanEdit?: number;
 };
 
@@ -51,6 +52,7 @@ export function graphSummary(graph: Graph, command: string) {
     ...(blocks.length
       ? { blockCount: blocks.length, blocks: blocks.slice(0, 10).map((b) => ({ id: b.id, members: b.members.length })) }
       : {}),
+    ...(graph.warnings?.length ? { warningCount: graph.warnings.length, warnings: graph.warnings.slice(0, 10) } : {}),
     unresolved: comments.length,
     ...(comments.length
       ? {

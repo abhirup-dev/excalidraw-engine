@@ -1,22 +1,31 @@
+import { z } from "zod";
 import { acceptsGzip } from "./encoding.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
 import { restAuthor } from "../board/http.ts";
 import { blockId, editBlock, failure, readBody, screenshot } from "../board/domain.ts";
 import { applyPatch, type Patch, portableElements } from "../board/operations.ts";
+import { layoutWarnings } from "../board/layout-warnings.ts";
 import { readView } from "../board/shorthand.ts";
 import { type Board, type BoardElement, BoardError, searchElements } from "../board/store.ts";
 import { isBoardId as isLocalBoardId } from "../protocol/elements.ts";
 
+import { DiscussionTooLarge } from "../core/comments.ts";
 import { withoutAgentFile } from "../core/media.ts";
+import { epoch } from "../protocol/fields-schema.ts";
 import { type Op, opsProblem } from "../protocol/ops.ts";
 import { MAX_MESSAGE_BYTES } from "../protocol/v2.ts";
 import { BUILD } from "../version.ts";
 import { actions } from "./action-schema.ts";
 import { commandSchema, parseRequest, invalidRequest } from "./command-schema.ts";
 import { parseQuery } from "./query-schema.ts";
-import type { Registry } from "./boards.ts";
+import { type Registry, WriteTooLarge } from "./boards.ts";
 
 type Body = Record<string, unknown>;
+const replySchema = z.strictObject({
+  thread: z.string().min(1),
+  text: z.string().regex(/\S/, "Expected nonempty reply text"),
+  ifEpoch: epoch,
+});
 const nackStatus: Record<string, number> = { precondition_failed: 409, not_found: 404, too_large: 413 };
 const error = (status: number, code: string, message: string, extra: Body = {}) =>
   Response.json({ code, message, ...extra }, { status });
@@ -187,14 +196,19 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
           const { id: target } = parseQuery("get", q);
           return Response.json({ ...meta, element: readView(board.shorthandElement(target)) });
         }
-        case "describe":
+        case "describe": {
+          const elements = board.shorthandElements();
           return Response.json({
             ...meta,
-            elements: board.shorthandElements().map((el) => readView(board.withImage(el))),
+            elements: elements.map(readView),
+            warnings: layoutWarnings(elements),
             blocks: board.blocks(),
             lastHumanEdit: boards.lastHumanEdit(id),
             comments: board.comments().filter((c) => !("resolved" in c) || !c.resolved),
           });
+        }
+        case "comments":
+          return Response.json({ ...meta, comments: board.comments() });
         case "changes":
         case "wait": {
           const query = action === "wait" ? parseQuery("wait", q) : { ...parseQuery("changes", q), timeout: 30000 };
@@ -281,6 +295,13 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       raw = JSON.parse(text);
     } catch {
       return error(400, "invalid", "Expected JSON");
+    }
+    if (action === "reply") {
+      const { thread, text, ifEpoch } = parseRequest(replySchema, raw);
+      const result = await boards.reply(id, thread, text, ifEpoch, restAuthor(req, peer));
+      if ("code" in result)
+        return error(409, result.code, result.message, { board: id, epoch: result.epoch, rev: result.rev });
+      return Response.json(result);
     }
     const candidate = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Body) : undefined;
     if (
@@ -370,6 +391,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       ...view,
     });
   } catch (e) {
+    if (e instanceof DiscussionTooLarge || e instanceof WriteTooLarge) return error(413, "too_large", e.message);
     if (e instanceof BoardError)
       return error(e.status, e.status === 404 ? "not_found" : e.status === 409 ? "conflict" : "invalid", e.message);
     throw e;

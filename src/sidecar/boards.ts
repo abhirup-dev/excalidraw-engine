@@ -357,7 +357,7 @@ class Live extends BoardView {
 
   /** A missed revision requires a fresh subscription. A failed socket must not
    * prevent the other sockets or the export mirror from receiving this commit. */
-  private deliver(peer: V2Sub, rev: number, frame: () => string): void {
+  private deliver(peer: Pick<V2Sub, "send" | "close">, rev: number, frame: () => string): void {
     try {
       peer.send(frame());
     } catch (error) {
@@ -564,23 +564,56 @@ class Live extends BoardView {
     return { epoch: row.epoch, rev: row.rev, readers: 0, frames };
   }
 
-  changeComments(change: DiscussionChange, who: Author, epoch?: string) {
+  private commitComments(comments: Comments, change: DiscussionChange, who: Author, origin?: Reviewer) {
+    const ack = this.canon.atomic(() => {
+      const committed = comments.commit(this.id, change, who);
+      if (committed) {
+        const problem = this.writeSizeProblem(committed, { metadataChanged: true });
+        if (problem) throw new WriteTooLarge(problem);
+      }
+      return committed;
+    });
+    const review = comments.read(this.id);
+    if (ack) {
+      this.publish(ack);
+      if (this.reviewers.size) {
+        const frame = JSON.stringify({
+          review: { version: review.version, value: review.value, epoch: ack.epoch },
+          conflict: false,
+        });
+        for (const peer of this.reviewers) if (peer !== origin) this.deliver(peer, ack.rev, () => frame);
+      }
+    }
+    return { ack, review };
+  }
+
+  changeComments(change: DiscussionChange, who: Author, epoch?: string, origin?: Reviewer) {
     return this.run(() => {
       const comments = this.core.comments;
       if (!comments) throw Error("Comments unavailable");
       const row = this.canon.board(this.id);
       if (!row || row.archived || (epoch !== undefined && epoch !== row.epoch))
         return { review: comments.read(this.id), conflict: true };
-      const ack = this.canon.atomic(() => {
-        const committed = comments.commit(this.id, change, who);
-        if (committed) {
-          const problem = this.writeSizeProblem(committed, { metadataChanged: true });
-          if (problem) throw new WriteTooLarge(problem);
-        }
-        return committed;
-      });
-      if (ack) this.publish(ack);
-      return { review: comments.read(this.id), conflict: !ack };
+      const { ack, review } = this.commitComments(comments, change, who, origin);
+      return { review, conflict: !ack };
+    });
+  }
+
+  reply(threadId: string, text: string, ifEpoch: string, who: Author) {
+    return this.run(() => {
+      const row = this.canon.board(this.id);
+      if (!row || row.archived) throw new BoardError("Board not found", 404);
+      if (row.epoch !== ifEpoch) return { ...historyChanged(row.rev), epoch: row.epoch };
+      const comments = this.core.comments;
+      if (!comments) throw Error("Comments unavailable");
+      const { threads, labels, version } = comments.read(this.id);
+      const thread = threads.find((thread) => thread.id === threadId);
+      if (!thread) throw new BoardError("Thread not found", 404);
+      const message = crypto.randomUUID();
+      thread.messages.push({ id: message, text, created: Date.now(), links: [] });
+      const { ack } = this.commitComments(comments, { version, labels, ops: [{ op: "comment.put", thread }] }, who);
+      if (!ack) throw Error("Discussion changed during queued reply");
+      return { board: this.id, epoch: ack.epoch, rev: ack.rev, thread: threadId, message };
     });
   }
 
@@ -1149,6 +1182,10 @@ export class Registry {
 
   agentTx(...args: Parameters<Live["agentTx"]>) {
     return this.activate(args[1].board).agentTx(...args);
+  }
+
+  reply(id: string, ...args: Parameters<Live["reply"]>) {
+    return this.activate(id).reply(...args);
   }
 
   publishFile(id: string, ...args: Parameters<Live["publishFile"]>) {

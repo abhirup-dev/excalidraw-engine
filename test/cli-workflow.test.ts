@@ -1,0 +1,77 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Registry } from "../src/sidecar/boards.ts";
+import { openDatabase } from "../src/core/schema.ts";
+import { Comments } from "../src/core/comments.ts";
+import { SqliteStore } from "../src/core/store.ts";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { startEngine } from "./support/v2-engine.ts";
+import { layoutWarnings } from "../src/board/layout-warnings.ts";
+
+test("layout flags overlaps but not touching boxes or frame containment", () => {
+  const box = (id: string, x: number) => ({ id, x, y: 0, width: 40, height: 40, type: "rectangle" });
+  expect(layoutWarnings([box("a", 0), box("b", 20), box("c", 60), { ...box("frame", 0), type: "frame" }])).toEqual([
+    "a has overlapping bounds",
+    "b has overlapping bounds",
+  ]);
+});
+
+test("board can open a link and reply as the selected agent without overwriting the reviewer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "board-launch-"));
+  const db = openDatabase(":memory:");
+  const store = new SqliteStore(db);
+  const comments = new Comments(store);
+  const engine = startEngine(
+    new Registry(
+      (raw) => prepareElements(raw),
+      () => {},
+      { store, comments },
+    ),
+  );
+  try {
+    const launcher = join(dir, process.platform === "darwin" ? "open" : "xdg-open");
+    writeFileSync(launcher, '#!/bin/sh\nprintf "%s" "$1" > "$OPENED"\n', { mode: 0o755 });
+    const run = async (...args: string[]) => {
+      const child = Bun.spawn(
+        [process.execPath, "cli/board.ts", ...args, "--board", "001", "--target", engine.origin, "--json"],
+        {
+          env: { ...process.env, PATH: dir, OPENED: join(dir, "opened"), AGENT_BOARDS_ACTOR: "Review agent" },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const out = await new Response(child.stdout).text();
+      expect(await child.exited, out).toBe(0);
+      return JSON.parse(out);
+    };
+    await run("create");
+    await run("open");
+    expect(readFileSync(join(dir, "opened"), "utf8")).toBe(engine.origin + "/b/001");
+    const thread = {
+      id: "topic",
+      created: 1,
+      resolved: false,
+      ids: [],
+      messages: [{ id: "first", created: 1, text: "Check me", links: [] }],
+    };
+    comments.commit(
+      "001",
+      { version: 0, labels: {}, ops: [{ op: "comment.put", thread }] },
+      { client: "test", actor: { kind: "human" } },
+    );
+    const initial = await run("comments");
+    expect(initial.comments[0].messages).toHaveLength(1);
+    await run("reply", "topic", "Done", "--if-epoch", initial.epoch);
+    const update = await run("wait", "--since", String(initial.rev), "--epoch", initial.epoch, "--timeout", "200");
+    expect(update.comments[0].messages).toMatchObject([
+      { text: "Check me" },
+      { text: "Done", author: { kind: "agent", name: "Review agent" } },
+    ]);
+  } finally {
+    engine.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

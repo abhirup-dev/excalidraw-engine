@@ -56,6 +56,7 @@ All paths below are relative to `/v2/boards/ID/`.
 | `export?portable=1` | Canonical scene with inline file dictionary for transport |
 | `changes?since=N&epoch=E` | Changes since N, including tombstones |
 | `wait?since=N&epoch=E&timeout=30000` | Changes or `timedOut: true` after at most 60000 ms |
+| `comments` | All current discussion threads, including resolved threads, with `board`, `epoch` and `rev` |
 | `search` | Matching shorthand elements and count |
 | `blocks` or `blocks?target=ID` | All diagram blocks or a single block with its source |
 | `snapshots` or `snapshots?name=NAME` | Named snapshot summaries or one saved scene |
@@ -67,6 +68,19 @@ only the intended fields. On a different epoch or `resync_required`, discard
 the old cursor and read a fresh export. Equal revision numbers can refer to
 different histories. Never retry stale destructive requests with `force`.
 Invalid requests return 400. Agent errors include `code` and `message`.
+
+## Reply to a comment
+
+Read `GET comments` to get the thread ID and current epoch. Send
+`POST reply` with `{"thread":"T","text":"Updated the diagram.","ifEpoch":"E"}`,
+using that thread ID and epoch. Set `X-Actor-Name` to show a name on the
+reply. The response contains `board`, `epoch`, the committed `rev`,
+`thread` and the new `message` ID.
+
+A reply appends to the current thread, including a resolved thread, and
+leaves its resolution as it was. A missing thread returns 404. A stale
+epoch returns 409 `precondition_failed`. Each successful POST appends
+a message. If the response is lost, read the thread before retrying.
 
 ## Other writes
 

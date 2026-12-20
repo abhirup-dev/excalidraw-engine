@@ -1,13 +1,8 @@
+import { nonnegativeIntegerText } from "../protocol/fields-schema.ts";
 import { parseRequest } from "./command-schema.ts";
 import { z } from "zod";
 
 const nonempty = z.string().refine((value) => !!value.trim(), "Expected a nonempty identifier");
-const nonnegativeIntegerText = z
-  .string()
-  .regex(/^\d+$/, "Expected a nonnegative integer")
-  .refine((value) => Number.isSafeInteger(Number(value)), "Expected a nonnegative integer")
-  .transform(Number);
-
 export const auditQuery = z.object({
   after: nonnegativeIntegerText.default(0),
   limit: nonnegativeIntegerText.pipe(z.int().min(1).max(1000)).default(100),

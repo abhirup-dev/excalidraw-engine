@@ -122,11 +122,10 @@ export function startEngine(config = runtimeConfig()) {
       return;
     }
     void discussion.live
-      .changeComments(msg, discussion.author, msg.epoch ?? discussion.epoch)
+      .changeComments(msg, discussion.author, msg.epoch ?? discussion.epoch, ws)
       .then(({ review, conflict }) => {
         const frame = { review: { version: review.version, value: review.value, epoch: discussion.epoch }, conflict };
         ws.send(JSON.stringify({ ...frame, ...(!conflict && msg.requestId ? { accepted: msg.requestId } : {}) }));
-        if (!conflict) for (const peer of discussion.live.reviewers) if (peer !== ws) peer.send(JSON.stringify(frame));
       })
       .catch((error) => {
         if (error instanceof WriteTooLarge) {
