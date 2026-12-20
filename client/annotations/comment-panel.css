@@ -393,9 +393,15 @@
   min-height: 32px;
 }
 .comments .meta strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: var(--ab-strong, 600 14px / 20px var(--font));
 }
 .comments .meta .time {
+  flex-shrink: 0;
+  white-space: nowrap;
   margin-right: auto;
 }
 .comments .meta .icon {

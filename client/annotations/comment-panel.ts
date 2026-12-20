@@ -299,7 +299,7 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
       picking ? (phone() ? "Cancel link" : "Picking…") : "Link",
       picking ? "on attach" : "text attach",
     );
-    controls.append(attach);
+    if (phone() || !state.composing || state.targets.length) controls.append(attach);
     if (editing || state.composing) controls.append(button("Cancel", cancel, undefined, "Cancel", "text"));
     const caption = editing ? "Save" : state.composing ? "Comment" : "Reply";
     function send() {
@@ -383,8 +383,10 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
       }) + (m.edited ? " · edited" : ""),
     );
     time.title = when.toLocaleString();
+    const author = element("strong", "", m.author?.tailscale ?? m.author?.name ?? (window.submitReview ? "Reviewer" : "You"));
+    author.title = author.textContent ?? "";
     meta.append(
-      element("strong", "", m.author?.tailscale ?? m.author?.name ?? (window.submitReview ? "Reviewer" : "You")),
+      author,
       time,
       button(
         "Edit comment",
@@ -597,9 +599,12 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
             "hint",
             mobile
               ? "Tap a shape or drag across several to comment."
-              : "Click a shape or drag across several to comment.",
+              : "Click a shape on the canvas to attach this comment, or drag across several.",
           ),
         );
+      if (!mobile && !state.layer) {
+        targets.append(button("Enable shape selection", actions.toggleLayer, undefined, "Enable shape selection", "text"));
+      }
       card.append(targets, composer());
       list.append(card);
     }
@@ -617,7 +622,7 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
             "",
             mobile
               ? "Tap a shape or drag across several to comment."
-              : "Click a shape or drag across several to comment.",
+              : "Click a shape on the canvas to attach this comment, or drag across several.",
           ),
         );
       else
