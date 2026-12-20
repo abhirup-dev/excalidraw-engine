@@ -157,7 +157,9 @@ each board's horizon) and a resend is a new transaction.
 - Same epoch, and `rev` at or after the board's garbage-collection horizon: one resume `delta` with every element,
   tombstone and block whose `changedRev > rev` (possibly empty, `from = rev`, `rev` = current).
 - Otherwise (new epoch, before the horizon, or `rev` ahead of the board), or when more than one snapshot part (500)
-  of elements changed: a full `snapshot`.
+  of elements changed, or if the resume delta exceeds 4 MiB, send a full `snapshot`.
+  Each part fits the UTF-8 frame budget. The first carries all metadata and may contain no elements.
+  An individual element or the combined metadata must fit in one part.
 
 Either way the session is subscribed from that point; live deltas continue from the delta's or snapshot's `rev`.
 Deleted blocks arrive as `{id, block: null}`. The client applies the resume delta before resending its outbox.
@@ -170,7 +172,7 @@ Deleted blocks arrive as `{id, block: null}`. The client applies the resume delt
 |---|---|
 | `protocol_unsupported` | `hello.protocol` outside `min..max`. |
 | `bad_message` | Not JSON, or fails validation (the message says which field). A `tx` is checked as an envelope (board, id, `ifRev`, a non-empty `ops` list); invalid ops are a `nack invalid` for that tx, not a closed socket. |
-| `too_large` | A frame over 4 MB. |
+| `too_large` | A frame over 4 MiB. |
 | `hello_required` | A message before `hello`, or a second `hello`. |
 | `unauthorized` | No `hello` within 10 s; later, a bad token. |
 | `invalid_board` | A board that cannot exist (`board` names it). |
@@ -198,9 +200,10 @@ The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_requi
 
 | Limit | Value |
 |---|---|
-| Message size | 4 MB |
+| Message size | 4 MiB |
 | Ops per transaction | 2000 |
-| Elements per snapshot part | 500 |
+| Elements per snapshot part | Up to 500, subject to the frame limit |
+| Pending output per session | 64 MiB or 2,048 frames, whichever fills first, in addition to the socket buffer. Overflow closes the connection with 4429. |
 | Time to send `hello` | 10 s |
 | Ping interval | 15 s |
 | Id length | 128 characters |

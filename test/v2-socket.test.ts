@@ -5,7 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { handle } from "../src/board/http.ts";
 import { parseServerFrame, type ServerMessage as V1Message } from "../src/canvas/protocol.ts";
-import type { CanonicalElement, ServerMessage } from "../src/protocol/index.ts";
+import { type CanonicalElement, MAX_MESSAGE_BYTES, type ServerMessage } from "../src/protocol/index.ts";
 import { Registry, type Viewer } from "../src/sidecar/boards.ts";
 import { V2Server } from "../src/sidecar/v2.ts";
 import { rect, startEngine, until } from "./support/v2-engine.ts";
@@ -321,6 +321,48 @@ test("a dropped socket send closes once without recursively sending errors", asy
     await server.message(ws, JSON.stringify({ type: "hello", protocol: 2, client: { id: "slow", kind: "web" } }));
     expect(codes).toEqual([4429]);
     expect(calls).toBe(1);
+  } finally {
+    server.close(ws);
+  }
+});
+
+test("a slow v2 socket drains in order and discards the pending backlog when closed", async () => {
+  const server = new V2Server(boards, { version: "test", instance: "test" });
+  const inbox: Msg[] = [];
+  const codes: number[] = [];
+  let blocked = true;
+  let buffered = MAX_MESSAGE_BYTES + 1;
+  const ws = {
+    send: (wire: string) => {
+      inbox.push(JSON.parse(wire));
+      return blocked ? -1 : wire.length;
+    },
+    getBufferedAmount: () => buffered,
+    close: (code?: number) => codes.push(code ?? 0),
+  };
+  const ping = (t: number) => server.message(ws, JSON.stringify({ type: "ping", t }));
+  server.open(ws);
+  try {
+    await server.message(ws, JSON.stringify({ type: "hello", protocol: 2, client: { id: "slow-drain", kind: "web" } }));
+    await ping(1);
+    await ping(2);
+    expect(inbox.map((m) => m.type)).toEqual(["welcome"]);
+    server.drain(ws); // A partial drain leaves too much in Bun's send buffer.
+    expect(inbox.map((m) => m.type)).toEqual(["welcome"]);
+    buffered = 0;
+    server.drain(ws); // Pong 1 is accepted with backpressure again.
+    expect(inbox.slice(1).map((m) => m.t)).toEqual([1]);
+    await ping(3);
+    blocked = false;
+    server.drain(ws);
+    expect(inbox.slice(1).map((m) => m.t)).toEqual([1, 2, 3]);
+
+    blocked = true;
+    await ping(4);
+    for (let i = 0; i < 2049; i++) await ping(5 + i);
+    expect(codes).toEqual([4429]);
+    server.drain(ws);
+    expect(inbox.slice(1).map((m) => m.t)).toEqual([1, 2, 3, 4]);
   } finally {
     server.close(ws);
   }

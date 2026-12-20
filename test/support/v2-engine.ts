@@ -18,6 +18,7 @@ export function startEngine(boards = new Registry((raw) => prepareElements(raw))
       open: (ws) => (ws.data?.v2 ? v2.open(ws) : undefined),
       message: (ws, d) =>
         ws.data?.v2 ? void v2.message(ws, typeof d === "string" ? d : new Uint8Array(d)) : undefined,
+      drain: (ws) => (ws.data?.v2 ? v2.drain(ws) : undefined),
       close: (ws) => (ws.data?.v2 ? v2.close(ws) : undefined),
     },
   });

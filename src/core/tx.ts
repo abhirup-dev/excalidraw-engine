@@ -57,6 +57,8 @@ export interface TxOptions {
   /** Trusted adapter only: mappings already staged inside the same atomic transaction. */
   readonly stagedFiles?: number;
   readonly hasFile?: (id: string) => boolean;
+  /** Return a size refusal for a new receipt while its writes can still be rolled back. */
+  readonly sizeProblem?: (ack: Ack) => string | undefined;
   readonly now?: () => number;
   readonly random?: () => number;
   /** Create the board on first write instead of answering `not_found`. */
@@ -276,6 +278,21 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
       const noop = !options.stagedFiles && !changed.size && !blocks.size && !summary["snapshot.save"];
       if (noop) rev = row.rev;
       else store.setRev(board, rev, at);
+      const ack: Ack = {
+        ok: true,
+        ...(noop ? { noop: true } : {}),
+        board,
+        epoch: row.epoch,
+        rev,
+        tx: tx.id,
+        client,
+        actor,
+        results,
+        elements: [...changed.values()],
+        ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),
+      };
+      const tooLarge = options.sizeProblem?.(ack);
+      if (tooLarge) throw new Abort("too_large", tooLarge, row.rev);
       store.recordTx(
         {
           board,
@@ -289,25 +306,13 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
           ack: {
             rev,
             results,
-            elements: [...changed.values()],
-            ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),
+            elements: ack.elements,
+            ...(ack.blocks ? { blocks: ack.blocks } : {}),
           },
         },
         noop,
       );
-      return {
-        ok: true,
-        ...(noop ? { noop: true } : {}),
-        board,
-        epoch: row.epoch,
-        rev,
-        tx: tx.id,
-        client,
-        actor,
-        results,
-        elements: [...changed.values()],
-        ...(blocks.size ? { blocks: [...blocks].map(([id, block]) => ({ id, block })) } : {}),
-      };
+      return ack;
     });
   } catch (e) {
     if (e instanceof Abort) return nack(board, txId, e.code, e.message, e.rev);
@@ -316,9 +321,10 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
 }
 
 /**
- * Applies `ops` as consecutive transactions of at most MAX_OPS ops each (ids `tx.id`, then `tx.id-1`, `tx.id-2`, …),
- * stopping at the first refusal. Call it inside `store.atomic` and throw on a nack, so all of them commit or none:
- * the one way a change too big for a single transaction (an import, a large v1 write) goes in.
+ * Applies `ops` as consecutive transactions of at most MAX_OPS ops each (ids `tx.id`, then `tx.id-1`, `tx.id-2`, …).
+ * With a size check, bisect an oversized chunk after it rolls back and retry in order.
+ * Stop at the first refusal that cannot be split. Call inside `store.atomic` and throw on a nack
+ * so every chunk commits or none does.
  */
 export function applyChunked(
   store: Store,
@@ -331,15 +337,33 @@ export function applyChunked(
   const { ifRev, ...later } = tx;
   const { stagedFiles, ...laterOptions } = options;
   const acks: Ack[] = [];
-  for (let i = 0, n = 0; i < ops.length; i += MAX_OPS, n++) {
+  const apply = (chunk: readonly Op[]): Nack | undefined => {
+    const n = acks.length;
     const out = applyTx(
       store,
       board,
-      { ...(n ? later : tx), id: n ? `${tx.id}-${n}` : tx.id, ops: ops.slice(i, i + MAX_OPS) },
+      { ...(n ? later : tx), id: n ? `${tx.id}-${n}` : tx.id, ops: chunk },
       n ? laterOptions : options,
     );
-    if (!out.ok) return { acks, nack: out };
-    acks.push(out);
+    if (out.ok) {
+      acks.push(out);
+      return;
+    }
+    if (out.code !== "too_large" || !options.sizeProblem) return out;
+    if (chunk.length > 1) {
+      const middle = Math.floor(chunk.length / 2);
+      return apply(chunk.slice(0, middle)) ?? apply(chunk.slice(middle));
+    }
+    const op = chunk[0];
+    if ((op?.op === "delete" || op?.op === "restore") && op.ids.length > 1) {
+      const middle = Math.floor(op.ids.length / 2);
+      return apply([{ ...op, ids: op.ids.slice(0, middle) }]) ?? apply([{ ...op, ids: op.ids.slice(middle) }]);
+    }
+    return out;
+  };
+  for (let i = 0; i < ops.length; i += MAX_OPS) {
+    const refused = apply(ops.slice(i, i + MAX_OPS));
+    if (refused) return { acks, nack: refused };
   }
   return { acks };
 }

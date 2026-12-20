@@ -191,11 +191,16 @@ test("a failure adopting a v2 commit still acks it and the raw model shows the s
     })(db, dir);
     const store = new SqliteStore(db);
     const logs: string[] = [];
-    const boards = new Registry(convert, (m) => logs.push(m), undefined, undefined, undefined, { store, blobs });
+    const boards = new Registry(convert, (m) => logs.push(m), undefined, undefined, undefined, {
+      store,
+      blobs,
+      event: ({ tx }) => {
+        if (tx === "t-pic") fail = true;
+      },
+    });
     await boards.write("img", (b) => b.create({ ...rect, id: "pic", type: "image", fileId: "f1" }), me);
     await boards.write("img", (b) => b.create({ id: "box", ...rect }), me);
 
-    fail = true;
     const s = sub();
     await boards.v2Subscribe(s, "img", undefined, true);
     const ack = await boards.v2Transact(s, {

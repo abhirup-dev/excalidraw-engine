@@ -7,6 +7,7 @@ import {
   type ClientInfo,
   type ClientMessage,
   type ErrorCode,
+  MAX_MESSAGE_BYTES,
   MIN_PROTOCOL_VERSION,
   PING_INTERVAL_MS,
   PROTOCOL_VERSION,
@@ -19,6 +20,7 @@ import type { Registry, V2Sub } from "./boards.ts";
 export interface V2Socket {
   /** Bun: bytes sent, -1 when queued under backpressure, 0 when dropped. */
   send(data: string): number;
+  getBufferedAmount?(): number;
   close(code?: number, reason?: string): void;
 }
 
@@ -39,6 +41,10 @@ const CLOSE: Record<ErrorCode, number> = {
 /** Agents act as agents; everything else is a person at an editor. */
 const actorKind = (kind: string) => (kind === "cli" || kind === "agent" ? "agent" : "human");
 
+// Leave room for a full agent import burst after Bun first asks the session to wait for drain.
+const MAX_PENDING_BYTES = 64 * 1024 * 1024;
+const MAX_PENDING_FRAMES = 2048;
+
 class Session implements V2Sub {
   readonly id = crypto.randomUUID();
   readonly acked = new Map<string, number>();
@@ -50,6 +56,9 @@ class Session implements V2Sub {
   /** Frames are handled one at a time, in arrival order (a tx right after its sub waits for the snapshot). */
   queue: Promise<void> = Promise.resolve();
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
+  private readonly pending: { data: string; bytes: number }[] = [];
+  private pendingBytes = 0;
+  private backpressured = false;
 
   constructor(
     private readonly ws: V2Socket,
@@ -65,7 +74,43 @@ class Session implements V2Sub {
 
   send(data: string): void {
     if (this.closed) return;
-    if (this.ws.send(data) === 0) this.close(CLOSE.backpressure, "backpressure");
+    if (!this.backpressured) {
+      this.write(data);
+      return;
+    }
+    const bytes = Buffer.byteLength(data);
+    if (this.pendingBytes + bytes > MAX_PENDING_BYTES || this.pending.length >= MAX_PENDING_FRAMES) {
+      this.close(CLOSE.backpressure, "backpressure");
+      return;
+    }
+    this.pending.push({ data, bytes });
+    this.pendingBytes += bytes;
+  }
+
+  drain(): void {
+    // Bun can signal drain after a partial write. Keep headroom for a whole frame.
+    if (this.nativeBufferFull()) return;
+    this.backpressured = false;
+    while (!this.closed && !this.backpressured) {
+      const next = this.pending.shift();
+      if (!next) return;
+      this.pendingBytes -= next.bytes;
+      this.write(next.data);
+    }
+  }
+
+  private write(data: string): void {
+    const sent = this.ws.send(data);
+    if (sent === 0) {
+      this.close(CLOSE.backpressure, "backpressure");
+      return;
+    }
+    // Bun accepted the frame at -1. Drain resumes with the following frame.
+    this.backpressured = sent === -1 || this.nativeBufferFull();
+  }
+
+  private nativeBufferFull(): boolean {
+    return (this.ws.getBufferedAmount?.() ?? 0) >= MAX_MESSAGE_BYTES;
   }
 
   message(m: ServerMessage): void {
@@ -75,9 +120,10 @@ class Session implements V2Sub {
 
   fail(code: ErrorCode, message: string, extra: { min?: number; max?: number; board?: string } = {}): void {
     if (this.closed) return;
-    this.message({ type: "error", code, message, ...extra });
-    this.closed = true;
-    this.ws.close(CLOSE[code], code);
+    this.stop();
+    const wire = JSON.stringify({ type: "error", code, message, ...extra } satisfies ServerMessage);
+    if (this.ws.send(wire) === 0) this.ws.close(CLOSE.backpressure, "backpressure");
+    else this.ws.close(CLOSE[code], code);
   }
 
   close(code: number, reason: string): void {
@@ -87,6 +133,8 @@ class Session implements V2Sub {
 
   stop(): void {
     this.closed = true;
+    this.pending.length = 0;
+    this.pendingBytes = 0;
     for (const t of this.timers) clearTimeout(t);
   }
 }
@@ -115,6 +163,10 @@ export class V2Server {
     s.stop();
     this.boards.v2Unsubscribe(s);
     this.sessions.delete(ws);
+  }
+
+  drain(ws: V2Socket): void {
+    this.sessions.get(ws)?.drain();
   }
 
   /** One frame from the client. Resolves when it (and every frame before it) has been handled. */

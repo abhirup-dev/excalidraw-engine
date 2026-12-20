@@ -39,7 +39,7 @@ import { resumable } from "../core/gc.ts";
 import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { attachMedia, detachMedia, filesOf, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
-import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
+import { type BoardRow, type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
 import { type Ack, applyChunked, applyTx, type Op, type TxOptions, type TxOutcome } from "../core/tx.ts";
 import { importSavedBoard } from "../legacy/convert.ts";
 import { logger } from "../log/log.mjs";
@@ -50,13 +50,13 @@ import {
   type ClientMessage as ClientMessageV2,
   type DiagramBlock,
   type FileInfo,
+  MAX_MESSAGE_BYTES,
   MAX_OPS,
   type NackCode as NackCodeV2,
   RETRYABLE_NACKS,
   type ServerMessage as ServerMessageV2,
   type Since,
   SNAPSHOT_PART_ELEMENTS,
-  snapshotParts,
   tooManyOps,
 } from "../protocol/index.ts";
 import type { BoardSaver, SavedBoard } from "./save.ts";
@@ -97,6 +97,21 @@ export interface V2Sub {
 }
 
 const serverUndo = (sub: V2Sub) => sub.caps?.includes("server-undo") ?? false;
+
+type SnapshotFrame = Extract<ServerMessageV2, { type: "snapshot" }>;
+const frameFits = (wire: string) => Buffer.byteLength(wire) <= MAX_MESSAGE_BYTES;
+const sizeMessage = `Change exceeds the v2 message limit of ${MAX_MESSAGE_BYTES} bytes`;
+
+const ackMessage = (ack: Ack, duplicate = ack.duplicate): Extract<ServerMessageV2, { type: "ack" }> => ({
+  type: "ack",
+  board: ack.board,
+  id: ack.tx,
+  rev: ack.rev,
+  results: ack.results,
+  elements: ack.elements,
+  blocks: ack.blocks ?? [],
+  ...(duplicate ? { duplicate: true } : {}),
+});
 
 const MOD: Author = { client: "v1-mod", actor: { kind: "human" } };
 
@@ -512,8 +527,8 @@ class Live {
   }
 
   /**
-   * Commits derived ops as `who`, all or nothing: chunks of at most MAX_OPS in one SQLite transaction (applyChunked),
-   * and a rejected chunk throws (nothing commits). Each transaction is published once the SQLite transaction is done.
+   * Commits derived ops as `who`, all or nothing. Each chunk fits MAX_OPS and the v2 message size limit.
+   * A refused chunk rolls back the SQLite transaction, including all preceding chunks.
    */
   private commit(input: Op[], who: Author): Ack[] {
     // Blob references need the board row, so it exists before images are detached (all in one SQLite transaction).
@@ -521,7 +536,10 @@ class Live {
       if (this.blobs && !this.canon.board(this.id)) this.canon.createBoard(this.id, { now: Date.now() });
       const ops = input.map((op) => this.detach(op));
       const tx = { id: crypto.randomUUID(), client: who.client, actor: who.actor };
-      const { acks, nack } = applyChunked(this.canon, this.id, tx, ops, { create: true });
+      const { acks, nack } = applyChunked(this.canon, this.id, tx, ops, {
+        create: true,
+        sizeProblem: (ack) => this.writeSizeProblem(ack),
+      });
       if (nack)
         throw new BoardError(`Change not committed: ${nack.message}`, nack.code === "precondition_failed" ? 409 : 400);
       return acks;
@@ -581,18 +599,7 @@ class Live {
       let data: string | undefined;
       const encode = () => {
         if (data !== undefined) return data;
-        const delta: ServerMessageV2 = {
-          type: "delta",
-          board: this.id,
-          rev: ack.rev,
-          from: ack.rev - 1,
-          tx: { id: ack.tx, client: ack.client, actor: ack.actor },
-          elements,
-          blocks: ack.blocks ?? [],
-          files: this.filesFor(elements, ack.rev - 1),
-          comments: this.core.comments?.since(this.id, ack.rev - 1) ?? [],
-        };
-        data = JSON.stringify(delta);
+        data = this.encodeDelta(ack);
         return data;
       };
       for (const sub of this.v2)
@@ -604,6 +611,64 @@ class Live {
           });
     }
     this.core.mirror?.changed(this.id);
+  }
+
+  private encodeDelta(ack: Ack): string {
+    const from = ack.rev - 1;
+    const delta: ServerMessageV2 = {
+      type: "delta",
+      board: this.id,
+      rev: ack.rev,
+      from,
+      tx: { id: ack.tx, client: ack.client, actor: ack.actor },
+      elements: ack.elements,
+      blocks: ack.blocks ?? [],
+      files: this.filesFor(ack.elements, from),
+      comments: this.core.comments?.since(this.id, from) ?? [],
+    };
+    return JSON.stringify(delta);
+  }
+
+  private emptySnapshot(row: Pick<BoardRow, "epoch" | "rev">): SnapshotFrame {
+    return {
+      type: "snapshot",
+      board: this.id,
+      epoch: row.epoch,
+      rev: row.rev,
+      // Reserve enough digits for all valid part counts, including a metadata-only first part.
+      part: Number.MAX_SAFE_INTEGER,
+      parts: Number.MAX_SAFE_INTEGER,
+      elements: [],
+      blocks: [],
+      files: {},
+      comments: [],
+    };
+  }
+
+  private snapshotMetadata(base: SnapshotFrame): SnapshotFrame {
+    return {
+      ...base,
+      blocks: this.canon.blocks(this.id),
+      files: this.filesFor(),
+      comments: this.core.comments?.read(this.id).threads ?? [],
+    };
+  }
+
+  private writeSizeProblem(ack: Ack, socketAck = false, stagedFiles = false): string | undefined {
+    if (socketAck && !frameFits(JSON.stringify(ackMessage(ack, true)))) return sizeMessage;
+    if (ack.noop) return;
+    const deltaBytes = Buffer.byteLength(this.encodeDelta(ack));
+    if (deltaBytes > MAX_MESSAGE_BYTES) return sizeMessage;
+    const bare = this.emptySnapshot({ epoch: ack.epoch, rev: Number.MAX_SAFE_INTEGER });
+    if ((stagedFiles || ack.blocks?.length) && !frameFits(JSON.stringify(this.snapshotMetadata(bare))))
+      return `${sizeMessage} (snapshot metadata)`;
+    // A later snapshot must be able to carry each live element on its own.
+    const elementBudget = MAX_MESSAGE_BYTES - Buffer.byteLength(JSON.stringify(bare));
+    if (
+      deltaBytes > elementBudget &&
+      ack.elements.some((e) => !e.isDeleted && Buffer.byteLength(JSON.stringify(e)) > elementBudget)
+    )
+      return `${sizeMessage} (snapshot element)`;
   }
 
   /**
@@ -632,7 +697,7 @@ class Live {
   /**
    * Adds a v2 subscriber and sends it where the board stands; nothing can commit in between. With a usable `since`
    * (same epoch, at or after the GC horizon, not ahead) that is one resume delta of everything changed after it
-   * (tombstones and deleted blocks included); otherwise, or when more than a snapshot part changed, a snapshot.
+   * (tombstones and deleted blocks included). Send a snapshot when the resume delta exceeds the element or byte limit.
    */
   v2Subscribe(sub: V2Sub, since?: Since): void {
     const row = this.canon.board(this.id) ?? this.canon.createBoard(this.id, { now: Date.now() });
@@ -651,30 +716,41 @@ class Live {
           comments: this.core.comments?.since(this.id, since.rev) ?? [],
         };
         const wire = JSON.stringify(delta);
-        sub.send(wire);
-        this.metrics.deltaBytes += Buffer.byteLength(wire);
-        this.metrics.resumed++;
-        this.v2.add(sub);
-        return;
+        if (frameFits(wire)) {
+          sub.send(wire);
+          this.metrics.deltaBytes += Buffer.byteLength(wire);
+          this.metrics.resumed++;
+          this.v2.add(sub);
+          return;
+        }
       }
     }
-    const elements = this.canon.elements(this.id).map((s) => s.element);
-    const parts = snapshotParts(elements);
-    const blocks = this.canon.blocks(this.id);
-    const files = this.filesFor();
+    const bare = this.emptySnapshot(row);
+    const first = this.snapshotMetadata(bare);
+    const firstBytes = Buffer.byteLength(JSON.stringify(first));
+    const bareBytes = Buffer.byteLength(JSON.stringify(bare));
+    if (firstBytes > MAX_MESSAGE_BYTES) throw new BoardError(`${sizeMessage} (snapshot metadata)`);
+    let part: CanonicalElement[] = [];
+    const parts = [part];
+    let bytes = firstBytes;
+    for (const { element } of this.canon.elements(this.id)) {
+      const elementBytes = Buffer.byteLength(JSON.stringify(element));
+      if (bareBytes + elementBytes > MAX_MESSAGE_BYTES) throw new BoardError(`${sizeMessage} (snapshot element)`);
+      if (part.length >= SNAPSHOT_PART_ELEMENTS || bytes + elementBytes + Number(part.length > 0) > MAX_MESSAGE_BYTES) {
+        part = [];
+        parts.push(part);
+        bytes = bareBytes;
+      }
+      bytes += elementBytes + Number(part.length > 0); // JSON array separator
+      part.push(element);
+    }
     this.metrics.full++;
     parts.forEach((part, i) => {
-      const msg: ServerMessageV2 = {
-        type: "snapshot",
-        board: this.id,
-        epoch: row.epoch,
-        rev: row.rev,
+      const msg: SnapshotFrame = {
+        ...(i === 0 ? first : bare),
         part: i + 1,
         parts: parts.length,
         elements: part,
-        blocks: i === 0 ? blocks : [],
-        files: i === 0 ? files : {},
-        comments: i === 0 ? (this.core.comments?.read(this.id).threads ?? []) : [],
       };
       const wire = JSON.stringify(msg);
       sub.send(wire);
@@ -742,7 +818,7 @@ class Live {
     m: Extract<ClientMessageV2, { type: "tx" }>,
     preview = false,
     images: object[] = [],
-    /** The ops were derived from shorthand (agentTx): over MAX_OPS they go in as chunks (commitChunks). */
+    /** The ops were derived from shorthand (agentTx) and may be split to fit the count and byte limits. */
     chunked = false,
   ): ServerMessageV2 {
     const nack = (code: NackCodeV2, message: string, rev?: number): ServerMessageV2 => ({
@@ -766,6 +842,7 @@ class Live {
     const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
     const options = (stagedFiles?: number): TxOptions => ({
       create: true,
+      sizeProblem: (ack) => this.writeSizeProblem(ack, !chunked, !!stagedFiles),
       hasFile: (id) => {
         if (!this.blobs) return true;
         const ref = this.blobs.file(this.id, id);
@@ -775,8 +852,9 @@ class Live {
     });
     /** One applied change: `out` answers the request, `chunks` are the transactions to publish. */
     const commit = (stagedFiles?: number): { out: TxOutcome; chunks: Ack[] } => {
+      const txOptions = options(stagedFiles);
       if (chunked && tooManyOps(m.ops)) {
-        return this.commitChunks(m, sub, options(stagedFiles));
+        return this.commitChunks(m, sub, txOptions);
       }
       const out = applyTx(
         this.canon,
@@ -788,8 +866,9 @@ class Live {
           ops: m.ops,
           ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
         },
-        options(stagedFiles),
+        txOptions,
       );
+      if (chunked && m.ops.length && !out.ok && out.code === "too_large") return this.commitChunks(m, sub, txOptions);
       return { out, chunks: out.ok ? [out] : [] };
     };
     // Publish only after the scene and its file mappings commit together.
@@ -826,16 +905,7 @@ class Live {
       this.afterCommit(() => this.adopt(out, m.ops));
       if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
-    return {
-      type: "ack",
-      board: this.id,
-      id: m.id,
-      rev: out.rev,
-      results: out.results,
-      elements: out.elements,
-      blocks: out.blocks ?? [],
-      ...(out.duplicate ? { duplicate: true } : {}),
-    };
+    return ackMessage(out);
   }
 
   // Internal IDs must not reserve predictable follow-up request IDs such as "import-1".
@@ -886,7 +956,10 @@ class Live {
         return { chunks: acks, out };
       });
     } catch (e) {
-      if (refused && e === refused) return { out: refused, chunks: [] };
+      if (refused && e === refused) {
+        const rev = this.canon.board(this.id)?.rev;
+        return { out: { ...refused, ...(rev === undefined ? {} : { rev }) }, chunks: [] };
+      }
       throw e;
     }
   }

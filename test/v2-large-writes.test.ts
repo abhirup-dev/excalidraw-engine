@@ -172,14 +172,19 @@ type Delta = Extract<ServerMessage, { type: "delta" }>;
 async function session(id: string) {
   const ws = new WebSocket(engine.url);
   const inbox: Msg[] = [];
-  ws.onmessage = (e) => inbox.push(JSON.parse(String(e.data)));
+  const frameBytes: number[] = [];
+  ws.onmessage = (e) => {
+    const wire = String(e.data);
+    frameBytes.push(Buffer.byteLength(wire));
+    inbox.push(JSON.parse(wire));
+  };
   await until(() => ws.readyState === WebSocket.OPEN, "open");
   ws.send(JSON.stringify({ type: "hello", protocol: 2, client: { id, kind: "web", name: id } }));
   await until(() => inbox.some((m) => m.type === "welcome"), "welcome");
   const send = (m: object) => ws.send(JSON.stringify(m));
   const ofType = <T extends Msg["type"]>(type: T) =>
     inbox.filter((m): m is Extract<Msg, { type: T }> => m.type === type);
-  return { ws, inbox, send, ofType };
+  return { ws, inbox, frameBytes, send, ofType };
 }
 
 test("the CLI imports more shapes than one transaction takes, plain or labelled", async () => {
@@ -509,3 +514,130 @@ test.serial("a generated chunk ID cannot shadow the caller's receipt", async () 
   expect(store.findTx(board, CLIENT, id)).toBeNull();
   expect((await post(board, "append", { id, elements })).rev).toBe(2);
 });
+
+test.each([
+  { label: "2,001 ASCII elements", count: MAX_OPS + 1, note: "x".repeat(3_000) },
+  { label: "400 multibyte elements", count: 400, note: "é".repeat(6_000) },
+  { label: "24 MB across 400 elements", count: 400, note: "x".repeat(60_000) },
+])(
+  "$label fit on the live and reconnect sockets",
+  async ({ count, note }) => {
+    const board = await create();
+    const live = await session("heavy-live");
+    live.send({ type: "sub", board });
+    const initial = await until(() => live.ofType("snapshot")[0], "initial snapshot");
+    const elements = range(count).map((i) => ({ ...rect(`heavy${i}`, i), customData: { note } }));
+    const body = { id: "heavy", elements };
+    const done = await post(board, "append", body);
+    expect(done).toMatchObject({ http: 200, type: "ack" });
+    expect(ids(done.elements)).toEqual(ids(elements));
+
+    await until(() => {
+      if (live.ws.readyState !== WebSocket.OPEN)
+        throw new Error(`live socket closed at revisions ${live.ofType("delta").map((d) => d.rev)} of ${done.rev}`);
+      return live.ofType("delta").at(-1)?.rev === done.rev;
+    }, "final live delta");
+    const deltas = live.ofType("delta");
+    expect(deltas.length).toBeGreaterThan(1);
+    expect(Math.max(...live.frameBytes)).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+    expect(deltas.flatMap((d) => ids(d.elements))).toEqual(ids(elements));
+    const published = deltas.map((d) => [d.rev, d.tx?.id ?? ""]);
+    expect(audit(board).map((t) => [t.rev, t.txId])).toEqual(published);
+    expect(deltas.map((d) => [d.from, d.rev])).toEqual(deltas.map((_, i) => [i, i + 1]));
+    expect(deltas.every((d) => !serverMessageProblems(d).length)).toBe(true);
+
+    const retry = await post(board, "append", body);
+    expect(retry).toMatchObject({ http: 200, rev: done.rev, duplicate: true });
+    expect(retry.elements).toEqual(done.elements as object[]);
+    live.send({ type: "ping", t: 17 });
+    await until(() => live.inbox.some((m) => m.type === "pong" && m.t === 17), "live pong");
+    expect(live.ofType("delta").map((d) => [d.rev, d.tx?.id ?? ""])).toEqual(published);
+    expect(live.ofType("snapshot")).toHaveLength(1);
+    expect(live.ofType("error")).toEqual([]);
+    live.ws.close();
+
+    const reconnected = await session("heavy-reconnect");
+    reconnected.send({ type: "sub", board, since: { epoch: initial.epoch, rev: initial.rev } });
+    const last = await until(() => {
+      const part = reconnected.ofType("snapshot").at(-1);
+      return part && part.part === part.parts && part;
+    }, "last bounded snapshot part");
+    const parts = reconnected.ofType("snapshot");
+    expect(last.rev).toBe(done.rev as number);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.every((part) => !serverMessageProblems(part).length)).toBe(true);
+    expect(done.elements).toEqual(parts.flatMap((part) => part.elements));
+    expect(Math.max(...reconnected.frameBytes)).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+    expect(reconnected.ofType("delta")).toEqual([]);
+    expect(reconnected.ofType("error")).toEqual([]);
+    reconnected.send({ type: "ping", t: 18 });
+    await until(() => reconnected.inbox.some((m) => m.type === "pong" && m.t === 18), "reconnected pong");
+    expect(reconnected.ofType("snapshot").map((part) => part.part)).toEqual(range(last.parts, 1));
+    reconnected.ws.close();
+  },
+  20_000,
+);
+
+test("an unrepresentable element rolls back earlier trial chunks, files and the receipt", async () => {
+  const board = await create();
+  const pics = images(1);
+  const tooBig = { ...rect("too-big"), customData: { note: "é".repeat(MAX_MESSAGE_BYTES / 2) } };
+  const body = { id: "retry-size", elements: [rect("first"), ...pics.elements, tooBig], files: pics.files };
+  const preview = await post(board, "append", { ...body, dryRun: true });
+  expect(preview).toMatchObject({ http: 400, code: "too_large", rev: 0 });
+  const refused = await post(board, "append", body);
+  expect(refused).toMatchObject({ http: 400, code: "too_large", rev: 0 });
+  expect(store.board(board)?.rev).toBe(0);
+  expect(await described(board)).toEqual([]);
+  expect(blobs.files(board)).toEqual([]);
+  expect(audit(board)).toEqual([]);
+  expect(store.findTx(board, CLIENT, body.id)).toBeNull();
+
+  const watch = await session("after-refusal");
+  watch.send({ type: "sub", board });
+  expect(await until(() => watch.ofType("snapshot")[0], "unchanged snapshot")).toMatchObject({ rev: 0, elements: [] });
+  expect(await post(board, "append", body)).toMatchObject({ http: 400, code: "too_large", rev: 0 });
+  watch.send({ type: "ping", t: 19 });
+  await until(() => watch.inbox.some((m) => m.type === "pong" && m.t === 19), "pong after refusal");
+  expect(watch.ofType("delta")).toEqual([]);
+  const retried = await post(board, "append", { ...pics, id: body.id });
+  expect(retried).toMatchObject({ http: 200, rev: 1 });
+  const delta = await until(() => watch.ofType("delta")[0], "successful retry");
+  expect(delta).toMatchObject({ from: 0, rev: 1 });
+  expect(Object.keys(delta.files)).toEqual(["f0"]);
+  watch.ws.close();
+}, 20_000);
+
+test("an oversized tombstone delta is split for shorthand, while raw tx stays atomic", async () => {
+  const board = await create();
+  const elements = range(30).map((i) => ({
+    ...rect(`heavy${i}`, i),
+    customData: { note: "x".repeat(150_000) },
+  }));
+  const initial = await post(board, "append", { id: "heavy", elements });
+  expect(initial.http).toBe(200);
+  const live = await session("heavy-clear");
+  live.send({ type: "sub", board });
+  await until(() => {
+    const part = live.ofType("snapshot").at(-1);
+    return part && part.part === part.parts;
+  }, "initial snapshots");
+
+  // The incoming tx is small, but the ack would contain all of the full tombstones.
+  live.send({ type: "tx", board, id: "raw-clear", ops: [{ op: "delete", ids: ids(elements) }] });
+  const refusal = await until(() => live.ofType("nack")[0], "raw tx refusal");
+  expect(refusal).toMatchObject({ id: "raw-clear", code: "too_large", rev: initial.rev });
+  expect(store.findTx(board, "heavy-clear", "raw-clear")).toBeNull();
+  expect(await described(board)).toEqual(ids(elements));
+
+  const cleared = await post(board, "clear", { id: "clear", ...(await guards(board)) });
+  expect(cleared.http).toBe(200);
+  await until(() => live.ofType("delta").at(-1)?.rev === cleared.rev, "last clear delta");
+  const deltas = live.ofType("delta");
+  expect(deltas).toHaveLength(2);
+  expect(deltas.flatMap((d) => d.elements).every((e) => e.isDeleted)).toBe(true);
+  expect(deltas.flatMap((d) => ids(d.elements))).toEqual(ids(elements));
+  expect(await described(board)).toEqual([]);
+  expect(Math.max(...live.frameBytes)).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
+  live.ws.close();
+}, 20_000);

@@ -326,6 +326,9 @@ export function startEngine(host: Host = {}, config = runtimeConfig()) {
           if (ws.data?.v2) return void v2.message(ws, typeof data === "string" ? data : new Uint8Array(data));
           return ws.data?.viewer ? viewerMessage(ws, ws.data.viewer, String(data)) : onMessage(ws, String(data));
         },
+        drain: (ws) => {
+          if (ws.data?.v2) v2.drain(ws);
+        },
         close: (ws, code) => {
           log.debug(`ws ${socketId(ws)} closed (${code})`);
           if (ws.data?.v2) return v2.close(ws);
