@@ -30,10 +30,46 @@ sequenceDiagram
 EOF
 ```
 
+Chart and flow-mix diagrams use the same stdin form:
+
+```bash
+board block put budget - <<'EOF'
+pie title Spend
+  "Compute" : 60
+  "Storage" : 40
+EOF
+
+board block put latency - <<'EOF'
+xychart-beta
+  title "API p95 (ms)"
+  x-axis [Mon, Tue, Wed]
+  y-axis "ms" 0 --> 100
+  bar [42, 68, 55]
+EOF
+
+board block put flow-mix - <<'EOF'
+sankey-beta
+  Traffic,API,60
+  Traffic,Cache,40
+  API,DB,60
+EOF
+```
+
 For more syntax, see [flowchart](https://mermaid.js.org/syntax/flowchart.html),
 [sequence](https://mermaid.js.org/syntax/sequenceDiagram.html), [Gantt](https://mermaid.js.org/syntax/gantt.html),
-and [Sankey](https://mermaid.js.org/syntax/sankey.html). Use Gantt `after <task-id>` for dependent dates.
+[Sankey](https://mermaid.js.org/syntax/sankey.html), [pie](https://mermaid.js.org/syntax/pie.html),
+[XY chart](https://mermaid.js.org/syntax/xyCharts.html), and [mindmap](https://mermaid.js.org/syntax/mindmap.html).
+Use Gantt `after <task-id>` for dependent dates.
 For Sankey, check input totals. Add native value labels if each ribbon needs a number.
+Only `flowchart`, `swimlane`, `sequence`, `class`, `state`, `sankey`, and `mindmap` emit stable
+`:anchor:` node IDs across regenerations; `pie`, `xychart`, and `gantt` emit ephemeral `:part:` IDs.
+
+## Current offline limits
+
+The public `board` CLI requires a running engine and does not yet expose standalone offline Mermaid
+conversion or local `.excalidraw` rendering (unlike `herdr-draw mermaid convert` and `herdr-draw render`).
+To render or export via `board`, place the diagram on a board and use `board screenshot --format png|svg --out FILE`
+or `board export --json`.
 ## Choose the edit by what changes
 
 | Request | Approach |

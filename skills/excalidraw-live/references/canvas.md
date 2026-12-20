@@ -21,7 +21,7 @@ Set `BOARD` and `BOARD_URL`, or pass `--board NAME --target http://host:3077`. U
 - `fontFamily`: `"excalifont"`, `"helvetica"`, `"cascadia"`, or `"1"`-`"8"`.
 
 ```bash
-board add <<'EOF'
+board add - <<'EOF'
 [
   {"id": "zone", "type": "rectangle", "x": 0, "y": 0, "width": 320, "height": 380,
    "strokeStyle": "dashed", "text": "Backend", "verticalAlign": "top", "textAlign": "left"},
@@ -65,4 +65,4 @@ needs), fix them before you go on.
 
 ## Check, then edit
 
-Read `board describe` and inspect a specific shape with `board get ID --full`. Supply the observed `--if-epoch` and `--if-rev` on edits. Preview with `--dry-run`, then commit against the same revision. Check `board screenshot --format png --out review.png` and resolve warnings. See [structured formats](visual-formats-structured.md) for Mermaid blocks.
+Read `board describe` and inspect a specific shape with `board get ID --full`. Supply the observed `--if-epoch` and `--if-rev` on edits. Preview with `--dry-run`, then commit against the same revision. Check `board screenshot --format png --out review.png` (works headlessly with no viewer connected) and resolve warnings. See [structured formats](visual-formats-structured.md) for Mermaid blocks.
