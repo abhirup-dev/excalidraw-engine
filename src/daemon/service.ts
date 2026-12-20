@@ -163,7 +163,7 @@ export const installHint = [
 
 type Identity = { version: string; git: string };
 async function probeRelease(port: number): Promise<Identity> {
-  const res = await fetch("http://127.0.0.1:" + port + "/health", {
+  const res = await fetch("http://127.0.0.1:" + port + "/v2/health", {
     signal: AbortSignal.timeout(1000),
     redirect: "error",
   });

@@ -43,14 +43,14 @@ const engine = Bun.spawn([process.execPath, join(root, "src/sidecar/main.ts")], 
 });
 const base = `http://127.0.0.1:${port}`;
 for (let i = 0; i < 100; i++) {
-  if ((await fetch(`${base}/health`).catch(() => null))?.ok) break;
+  if ((await fetch(`${base}/v2/health`).catch(() => null))?.ok) break;
   await Bun.sleep(50);
 }
-const listed = ((await (await fetch(`${base}/boards`)).json()) as { boards: { id: string; elements: number }[] })
+const listed = ((await (await fetch(`${base}/v2/boards`)).json()) as { boards: { id: string; elements: number }[] })
   .boards;
 let bad = 0;
 for (const [id, n] of [...expected].sort()) {
-  const r = await fetch(`${base}/b/${id}/api/elements`);
+  const r = await fetch(`${base}/v2/boards/${encodeURIComponent(id)}/search`);
   const body = (await r.json()) as { elements?: unknown[] };
   const opened = body.elements?.length ?? -1;
   const inList = listed.find((b) => b.id === id)?.elements;

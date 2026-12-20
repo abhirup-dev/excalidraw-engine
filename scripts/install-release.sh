@@ -60,7 +60,7 @@ for i in {1..100}; do
   kill -0 "$probe" 2>/dev/null || break
   if [[ -s "$stage/store/.engine.lock" ]] && bun -e '
     const port=(await Bun.file(process.argv[1]).json()).port;
-    const h=await (await fetch("http://127.0.0.1:"+port+"/health",{signal:AbortSignal.timeout(1000)})).json();
+    const h=await (await fetch("http://127.0.0.1:"+port+"/v2/health",{signal:AbortSignal.timeout(1000)})).json();
     process.exit(h.version===process.argv[2] && h.pid===Number(process.argv[3])?0:1)' "$stage/store/.engine.lock" "${tag#v}" "$probe"; then ready=1; break; fi
   sleep .1
 done
@@ -84,7 +84,7 @@ if [[ ${AGENT_BOARDS_NO_SERVICE:-0} != 1 ]]; then
       const config=runtimeConfig();
       await activateRelease(currentSpec(),config.logsDir,BUILD,config.port);'
   ); then
-    echo "Activation failed. Running version unverified. Check /health and service logs." >&2
+    echo "Activation failed. Running version unverified. Check /v2/health and service logs." >&2
     # A supervisor may still be starting the target. Never select an older
     # reader if even a pending migration could leave it unable to start.
     if [[ -n "$prior" ]] && schema_check "$prior" &&

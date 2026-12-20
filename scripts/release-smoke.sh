@@ -33,7 +33,7 @@ start_engine() {
     if [[ -s "$home/store/.engine.lock" ]]; then
       port=$(bun -e 'console.log((await Bun.file("store/.engine.lock").json()).port)')
       export BOARD_URL="http://127.0.0.1:$port"
-      if curl -fsS "$BOARD_URL/health" | bun -e 'const h=await Bun.stdin.json(); process.exit(h.version===process.argv[1] && h.pid===Number(process.argv[2])?0:1)' "${1#v}" "$pid"; then return; fi
+      if curl -fsS "$BOARD_URL/v2/health" | bun -e 'const h=await Bun.stdin.json(); process.exit(h.version===process.argv[1] && h.pid===Number(process.argv[2])?0:1)' "${1#v}" "$pid"; then return; fi
     fi
     sleep .1
   done
