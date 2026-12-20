@@ -19,6 +19,9 @@ shorthand receipt the CLI expects. Stop before sending any edits in that case.
    `archived` IDs. Both the list and board `status` count live canonical elements,
    including generated labels and excluding deleted elements. A rectangle with
    a generated label counts as two even when `describe` folds it into one row.
+   Add `?include=activity` for `rev`, `openComments` (unresolved threads), `updatedAt`
+   (including lifecycle changes) and `lastEditedAt` (current revision, including comments).
+   Times are Unix milliseconds. A null edit time means no retained transaction for that revision.
    Pick an unused ID. `POST /v2/boards/guide` with `{}`
    creates it (201). Reads of unknown boards return 404.
 2. Read `GET /v2/boards/guide/describe`. Keep its `epoch` and `rev` together.

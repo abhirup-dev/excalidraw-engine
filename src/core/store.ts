@@ -5,6 +5,15 @@ import { type CanonicalElement, type DiagramBlock, GC_HORIZON_MS } from "../prot
 import { pinSnapshotFiles } from "./schema.ts";
 import { decodeSnapshotContent, decodeTxAuditRecord, decodeTxRecord } from "./store-schema.ts";
 
+interface BoardListing {
+  id: string;
+  elements: number;
+  updatedAt?: number;
+  lastEditedAt?: number | null;
+  openComments?: number;
+  rev?: number;
+}
+
 export interface BoardRow {
   readonly id: string;
   /** Random id of this board history; changes on restore or reset. */
@@ -68,7 +77,7 @@ export interface Store {
   setArchived(id: string, archived: boolean): void;
   archivedIds(): string[];
   /** Every board with its live (non-deleted) element count, by id. */
-  boardList(): { id: string; elements: number }[];
+  boardList(activity?: boolean): BoardListing[];
   liveElementCount(board: string): number;
   createBoard(id: string, init: { now: number; epoch?: string; title?: string; gcHorizonMs?: number }): BoardRow;
   setRev(board: string, rev: number, now: number): void;
@@ -182,12 +191,19 @@ export class SqliteStore implements Store {
     return r ? boardRow(r) : null;
   }
 
-  boardList(): { id: string; elements: number }[] {
+  boardList(activity = false): BoardListing[] {
+    // The tx table is pruned. Only report an edit time if the current revision is retained.
+    const details = activity
+      ? `, b.rev, b.updated_at AS updatedAt,
+          (SELECT at FROM tx WHERE board=b.id AND rev=b.rev AND epoch=b.epoch) AS lastEditedAt,
+          (SELECT count(*) FROM threads WHERE board=b.id AND deleted=0 AND resolved=0) AS openComments`
+      : "";
     return this.db
-      .query(
-        "SELECT b.id AS id, (SELECT count(*) FROM elements e WHERE e.board = b.id AND e.deleted = 0) AS elements FROM boards b ORDER BY b.id",
+      .query<BoardListing, []>(
+        `SELECT b.id AS id, (SELECT count(*) FROM elements e WHERE e.board = b.id AND e.deleted = 0) AS elements
+       ${details} FROM boards b ORDER BY b.id`,
       )
-      .all() as { id: string; elements: number }[];
+      .all();
   }
 
   liveElementCount(board: string): number {

@@ -74,6 +74,16 @@ test("board can open a link and reply as the selected agent without overwriting 
       { version: 0, labels: {}, ops: [{ op: "comment.put", thread }] },
       { client: "test", actor: { kind: "human" } },
     );
+    const listing = async (query: string) =>
+      ((await (await fetch(engine.origin + "/v2/boards" + query)).json()) as { boards: unknown[] }).boards[0];
+    expect(await listing("")).toEqual({ id: "001", elements: 0, viewers: 0 });
+    expect(await listing("?include=activity")).toMatchObject({
+      id: "001",
+      rev: 1,
+      updatedAt: expect.any(Number),
+      lastEditedAt: expect.any(Number),
+      openComments: 1,
+    });
     const initial = await run("comments");
     expect(initial.comments[0].messages).toHaveLength(1);
     await run("reply", "topic", "Done", "--if-epoch", initial.epoch);

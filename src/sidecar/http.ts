@@ -88,7 +88,7 @@ export function sidecarFetch(
     const host = req.headers.get("host")?.toLowerCase();
     if (!host || !known(host, server.port)) return reject("Host is not allowed", 403);
 
-    const { pathname } = new URL(req.url);
+    const { pathname, searchParams } = new URL(req.url);
     const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
     const write = WRITE_METHODS.has(req.method);
     if ((upgrade || write) && !allowedOrigin(req, extraOrigins)) return reject("Origin is not allowed", 403);
@@ -123,7 +123,10 @@ export function sidecarFetch(
     }
     const resource = /^\/v2\/boards\/([^/]+)(\/restore)?$/.exec(pathname);
     if (pathname === "/v2/boards" && req.method === "GET")
-      return Response.json({ boards: boards.list(), archived: boards.archived() });
+      return Response.json({
+        boards: boards.list(searchParams.get("include") === "activity"),
+        archived: boards.archived(),
+      });
     if (resource?.[1] && (req.method === "POST" || req.method === "DELETE")) {
       if (resource[2] && req.method !== "POST") return reject("Expected POST", 405);
       const action = resource[2] ? "restore" : req.method === "DELETE" ? "archive" : "create";

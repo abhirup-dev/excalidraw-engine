@@ -1211,10 +1211,10 @@ export class Registry {
     return { id, elements: this.core.store.liveElementCount(id), viewers: this.live.get(id)?.v2.size ?? 0 };
   }
 
-  list(): BoardInfo[] {
+  list(activity = false) {
     const archived = new Set(this.archived());
     return this.core.store
-      .boardList()
+      .boardList(activity)
       .filter((b) => !archived.has(b.id))
       .map((b) => ({ ...b, viewers: this.live.get(b.id)?.v2.size ?? 0 }));
   }
