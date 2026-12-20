@@ -52,8 +52,9 @@ bun "$app/cli/board.ts" create --board smoke
 stop_engine
 "$dir/install-release.sh" install "$tag"
 start_engine "$tag"
-# The consumer lives outside the checkout and resolves only the installed package.
+# Give the consumer its own package scope even when TMPDIR is inside the checkout.
 mkdir -p consumer/node_modules/@abhirup-dev
+echo '{"name":"agent-boards-smoke","private":true}' >consumer/package.json
 ln -s "$app" consumer/node_modules/@abhirup-dev/excalidraw-engine
 cat >consumer/probe.ts <<'EOF'
 import assert from "node:assert/strict";
