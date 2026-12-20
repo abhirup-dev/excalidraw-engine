@@ -161,11 +161,11 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
   try {
     if (!isLocalBoardId(id)) throw new BoardError("Invalid board ID");
     if (!boards.exists(id)) throw new BoardError("Board not found", 404);
-    const live = boards.get(id);
     const row = boards.revision(id)!;
     const meta = { board: id, rev: row.rev, epoch: row.epoch };
     const q = new URL(req.url).searchParams;
     if (req.method === "GET") {
+      const live = boards.get(id);
       switch (action) {
         case "status":
           return Response.json({
@@ -255,6 +255,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       try {
         const o = readBody(await req.text());
         if (action === "camera") return Response.json(await boards.camera(id, o));
+        const live = boards.get(id);
         return Response.json({
           success: true,
           ...(await screenshot(
@@ -310,6 +311,8 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       action === "patch" && b.shorthand === true && Array.isArray(b.update)
         ? new Set<string>(b.update.flatMap((item) => (typeof item?.id === "string" ? [item.id] : [])))
         : undefined;
+    // An idle board may have been evicted while the request body was streaming.
+    const live = boards.get(id);
     const result = await live.agentTx(
       restAuthor(req, peer),
       tx as Extract<ClientMessage, { type: "tx" }>,
