@@ -20,7 +20,8 @@ import {
   type StoredOutbox,
 } from "../client/outbox.ts";
 import { Session, type SessionOptions, type SocketLike, type Timers, TxTooLargeError } from "../client/session.ts";
-import { MAX_MESSAGE_BYTES, parseClientMessage } from "../src/protocol/index.ts";
+import { MAX_MESSAGE_BYTES } from "../src/protocol/index.ts";
+import { parseClientMessage } from "../src/protocol/socket-schema.ts";
 import { startEngine, until } from "./support/v2-engine.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "frame-limit-"));

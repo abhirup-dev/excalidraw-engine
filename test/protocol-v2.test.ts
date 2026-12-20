@@ -4,18 +4,17 @@ import { describe, expect, test } from "bun:test";
 import { complete } from "../src/core/ingest.ts";
 import {
   type ClientMessage,
-  clientMessageProblems,
   MAX_MESSAGE_BYTES,
   MAX_OPS,
   NACK_CODES,
   opsProblem,
-  parseClientMessage,
   RETRYABLE_NACKS,
   type ServerMessage,
   SNAPSHOT_PART_ELEMENTS,
   serverMessageProblems,
   snapshotParts,
 } from "../src/protocol/index.ts";
+import { clientMessageProblems, parseClientMessage } from "../src/protocol/socket-schema.ts";
 
 const box = complete({ id: "box", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1);
 const block = { id: "flow", source: "flowchart LR\nA-->B", x: 0, y: 0, members: ["flow:a"] };
@@ -217,7 +216,11 @@ describe("server messages", () => {
     ["nack without retryable", { type: "nack", board: "b", id: "t", code: "invalid", message: "" }, /retryable/],
     ["presence without session", { type: "presence", board: "b", client }, /session/],
     ["history without flags", { type: "history", board: "b" }, /canUndo/],
-    ["history with a non-text error", { type: "history", board: "b", canUndo: true, canRedo: false, error: 413 }, /error/],
+    [
+      "history with a non-text error",
+      { type: "history", board: "b", canUndo: true, canRedo: false, error: 413 },
+      /error/,
+    ],
     ["unknown type", { type: "scene", board: "b" }, /unknown message type/],
   ];
   for (const [name, value, why] of invalid)

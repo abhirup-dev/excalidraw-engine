@@ -14,9 +14,9 @@ import {
   MIN_PROTOCOL_VERSION,
   PING_INTERVAL_MS,
   PROTOCOL_VERSION,
-  parseClientMessage,
   type ServerMessage,
 } from "../protocol/index.ts";
+import { parseClientMessage } from "../protocol/socket-schema.ts";
 import type { Registry, V2Sub } from "./boards.ts";
 
 /** What a v2 session needs from its socket (Bun's ServerWebSocket fits). */

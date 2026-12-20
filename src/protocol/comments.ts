@@ -1,48 +1,48 @@
-export type Message = {
-  author?: { kind?: string; name?: string; tailscale?: string };
-  id: string;
-  text: string;
-  created: number;
-  edited?: number;
-  links: string[];
-};
-export type Thread = { id: string; ids: string[]; messages: Message[]; resolved: boolean; created: number };
+import { z } from "zod";
 
-export type Review = { threads: Thread[]; labels: Record<string, string> };
+export const authorSchema = z.strictObject({
+  kind: z.string().exactOptional(),
+  name: z.string().exactOptional(),
+  tailscale: z.string().exactOptional(),
+});
+
+export const messageSchema = z.strictObject({
+  author: authorSchema.exactOptional(),
+  id: z.string().min(1),
+  text: z.string(),
+  created: z.number().finite(),
+  edited: z.number().finite().exactOptional(),
+  links: z.array(z.string()),
+});
+
+export const threadSchema = z.strictObject({
+  id: z.string().min(1),
+  ids: z.array(z.string()),
+  messages: z.array(messageSchema).min(1),
+  resolved: z.boolean(),
+  created: z.number().finite(),
+});
+
+export const labelsSchema = z.record(z.string(), z.string());
+
+export const commentOpSchema = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("comment.put"), thread: threadSchema }),
+  z.strictObject({ op: z.literal("comment.delete"), id: z.string().min(1) }),
+  z.strictObject({ op: z.literal("comment.resolve"), id: z.string().min(1), resolved: z.boolean() }),
+]);
+
+export const reviewSchema = z.object({ threads: z.array(threadSchema), labels: labelsSchema });
+export type Message = z.infer<typeof messageSchema>;
+export type Thread = z.infer<typeof threadSchema>;
+export type Review = z.infer<typeof reviewSchema>;
+export type CommentOp = z.infer<typeof commentOpSchema>;
+
 export function readReview(raw: string | null): Review {
   if (raw === null) return { threads: [], labels: {} };
-  const data: Review = JSON.parse(raw);
-  const strings = (x: string[]) => Array.isArray(x) && x.every((v) => typeof v === "string");
-  if (
-    !data.labels ||
-    typeof data.labels !== "object" ||
-    Array.isArray(data.labels) ||
-    !Object.values(data.labels).every((v) => typeof v === "string") ||
-    !Array.isArray(data.threads) ||
-    !data.threads.every(
-      (t) =>
-        typeof t.id === "string" &&
-        strings(t.ids) &&
-        typeof t.resolved === "boolean" &&
-        Number.isFinite(t.created) &&
-        Array.isArray(t.messages) &&
-        t.messages.length &&
-        t.messages.every(
-          (m) =>
-            typeof m.id === "string" && typeof m.text === "string" && Number.isFinite(m.created) && strings(m.links),
-        ),
-    )
-  )
-    throw Error("Invalid comment data");
-  return data;
+  const parsed = reviewSchema.safeParse(JSON.parse(raw));
+  if (!parsed.success) throw Error("Invalid comment data");
+  return parsed.data;
 }
-
-/** A discussion has its own compare-and-swap version. A put includes all messages
- * in the affected thread so replies and their targets change atomically. */
-export type CommentOp =
-  | { op: "comment.put"; thread: Thread }
-  | { op: "comment.delete"; id: string }
-  | { op: "comment.resolve"; id: string; resolved: boolean };
 
 export function commentDiff(before: Review, after: Review): CommentOp[] {
   const previous = new Map(before.threads.map((t) => [t.id, t]));
@@ -79,5 +79,5 @@ export function applyComments(before: Review, ops: readonly CommentOp[], labels:
         throw Error("Unknown comment operation");
     }
   }
-  return readReview(JSON.stringify({ threads: [...threads.values()], labels }));
+  return { threads: [...threads.values()], labels };
 }
