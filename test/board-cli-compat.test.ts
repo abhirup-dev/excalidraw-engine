@@ -19,7 +19,7 @@ beforeAll(async () => {
   proxy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const { pathname, search } = new URL(req.url);
       if (legacy.test(pathname)) {
         legacyRequests.push(`${req.method} ${pathname}`);
@@ -29,10 +29,19 @@ beforeAll(async () => {
         deniedRequests.push(`${req.method} ${pathname}`);
         return Response.json({ code: "forbidden", message: "Forbidden", error: "Forbidden" }, { status: 403 });
       }
+      if (req.method === "POST" && pathname === "/v2/boards/race") {
+        await fetch(engine.base + pathname, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
+      }
       const upstream = new Request(engine.base + pathname + search, req);
       upstream.headers.delete("host");
       upstream.headers.set("accept-encoding", "identity");
-      return fetch(upstream, { redirect: "manual" });
+      const response = await fetch(upstream, { redirect: "manual" });
+      if (pathname === "/v2/boards/lost/patch" && response.ok) return new Response(null, { status: 502 });
+      return response;
     },
   });
   target = proxy.url.origin;
@@ -87,6 +96,32 @@ function output(result: Awaited<ReturnType<typeof run>>) {
 const json = (result: Awaited<ReturnType<typeof run>>) => JSON.parse(output(result));
 const box = { id: "card", type: "rectangle", x: 1, y: 2, width: 100, height: 60, locked: true };
 
+test("legacy reads never create boards and a concurrent creator can win", async () => {
+  for (const args of [
+    ["status"],
+    ["query"],
+    ["get", "card"],
+    ["describe"],
+    ["export"],
+    ["snapshot", "list"],
+    ["block", "list"],
+  ]) {
+    expect((await old("readtypo", args)).code).not.toBe(0);
+    expect((await fetch(engine.base + "/v2/boards/readtypo/status")).status).toBe(404);
+  }
+  expect((await old("readtypo", ["apply", "-"], JSON.stringify({ delete: ["card"] }))).code).toBe(1);
+  expect((await fetch(engine.base + "/v2/boards/readtypo/status")).status).toBe(404);
+  expect(json(await old("race", ["add", "--one", JSON.stringify(box)]))).toMatchObject({ count: 1 });
+  expect(json(await modern("race", "get", "card"))).toMatchObject({ rev: 1, element: box });
+}, 15000);
+
+test("a lost write response warns the caller without retrying", async () => {
+  const result = await old("lost", ["add", "--one", JSON.stringify(box)]);
+  expect(result.code).toBe(1);
+  expect(result.err).toContain("Outcome unknown");
+  expect(json(await modern("lost", "get", "card"))).toMatchObject({ rev: 1, element: box });
+});
+
 test("explicit and implicit creation stay scoped to their CLI grammars", async () => {
   expect((await modern("typo", "add", JSON.stringify(box))).code).toBe(1);
   expect((await old("typo", ["add", "--one", JSON.stringify(box)], "", ["board", "canvas"])).code).toBe(2);
@@ -121,7 +156,7 @@ test("explicit and implicit creation stay scoped to their CLI grammars", async (
   json(await modern("bare", "archive"));
   const archived = await old("bare", ["add", "--one", JSON.stringify(box)], "", []);
   expect(archived).toMatchObject({ code: 1, out: "" });
-  expect(archived.err).toMatch(/^Error: /);
+  expect(archived.err).toContain("Board archived");
   const list = await fetch(`${engine.base}/v2/boards`);
   expect(await list.json()).toMatchObject({ archived: expect.arrayContaining(["bare"]) });
 

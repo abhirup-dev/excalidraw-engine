@@ -46,6 +46,7 @@ function array<T>(value: unknown, action: string, field: string): T[] {
 }
 
 async function request(url: string, body?: Body, signal?: AbortSignal): Promise<Body> {
+  const uncertain = body === undefined ? "" : " Outcome unknown. Inspect the board before retrying.";
   let res: Response;
   try {
     res = await fetch(url, {
@@ -56,19 +57,20 @@ async function request(url: string, body?: Body, signal?: AbortSignal): Promise<
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch (e) {
-    throw new UnreachableError(`Board at ${url} is unreachable (${e instanceof Error ? e.message : e})`);
+    throw new UnreachableError(`Board at ${url} is unreachable (${e instanceof Error ? e.message : e})${uncertain}`);
   }
   const value: unknown = await res.json().catch(() => null);
   const data = record(value) ? value : undefined;
   if (!res.ok) {
     const message = data?.message ?? data?.error;
     throw new BoardHttpError(
-      typeof message === "string" ? message : `HTTP ${res.status} ${res.statusText}`,
+      (typeof message === "string" ? message : `HTTP ${res.status} ${res.statusText}`) +
+        (res.status >= 500 ? uncertain : ""),
       res.status,
       typeof data?.code === "string" ? data.code : undefined,
     );
   }
-  if (!data) throw new BoardHttpError(`Expected a JSON object from ${url}`, res.status);
+  if (!data) throw new BoardHttpError(`Expected a JSON object from ${url}.${uncertain}`, res.status);
   return data;
 }
 
@@ -105,7 +107,6 @@ export class BoardClient {
   private readonly origin: string;
   private readonly board: string;
   private readonly resource: string;
-  private checkedBoard?: Promise<void>;
   private checkedEngine?: ReturnType<typeof engineHealth>;
 
   constructor(
@@ -132,44 +133,44 @@ export class BoardClient {
     return { ...data, board, epoch, rev };
   }
 
-  private async ensureBoard() {
+  async ensureBoard() {
+    await this.engine();
     try {
       await this.readStatus();
     } catch (e) {
-      if (
-        !(e instanceof BoardHttpError) ||
-        e.status !== 404 ||
-        e.code !== "not_found" ||
-        e.message !== "Board not found"
-      )
-        throw e;
-      await this.engine();
+      if (!(e instanceof BoardHttpError) || e.status !== 404 || e.code !== "not_found") throw e;
       const { boards, archived } = await boardList(this.origin);
-      if (archived.includes(this.board) || boards.some(({ id }) => id === this.board)) throw e;
-      await request(this.resource, { id: crypto.randomUUID() });
+      if (archived.includes(this.board)) throw new BoardHttpError("Board archived", 404);
+      if (!boards.some(({ id }) => id === this.board)) {
+        try {
+          await request(this.resource, { id: crypto.randomUUID() });
+        } catch (conflict) {
+          // Another creator may have won. Continue only if a live board now exists.
+          if (!(conflict instanceof BoardHttpError) || conflict.status !== 409) throw conflict;
+        }
+      }
       await this.readStatus();
     }
   }
 
   private async read(action: string, query?: URLSearchParams) {
-    await this.ready();
+    await this.engine();
     return request(`${this.resource}/${action}${query?.size ? `?${query}` : ""}`);
   }
 
-  private async ready() {
-    if (!this.autoCreate) return;
-    this.checkedBoard ??= this.ensureBoard();
-    await this.checkedBoard;
-  }
-
   async status() {
-    await this.ready();
+    await this.engine();
     return this.readStatus();
   }
 
   private async post(action: string, body: Body, guarded = false) {
     await this.engine();
-    await this.ready();
+    const creates =
+      (action === "patch" && Array.isArray(body.create) && body.create.length > 0) ||
+      action === "append" ||
+      action === "replace" ||
+      (action === "block" && body.action === "put");
+    if (this.autoCreate && creates) await this.ensureBoard();
     const status = guarded ? await this.readStatus() : undefined;
     const guard = status ? { ifEpoch: status.epoch, ifRev: status.rev } : {};
     const id = crypto.randomUUID();

@@ -321,6 +321,9 @@ test.serial("a v2 engine without shorthand receipts cannot receive a destructive
     },
   });
   try {
+    const read = await cli(["query"], "", server.url.origin + "/b/old");
+    expect(read.err).toContain("Upgrade the engine");
+    expect(requests.splice(0)).toEqual(["GET /v2/health"]);
     const result = await cli(["clear", "--yes"], "", server.url.origin + "/b/old");
     expect(requests).toEqual(["GET /v2/health"]);
     expect(result).toMatchObject({ code: 1, out: "", err: expect.stringContaining("Upgrade the engine") });

@@ -233,7 +233,9 @@ export async function legacy(input: string[]) {
   if (cmd === "open" || cmd === "status") {
     if (argv.length !== 1) throw Error("Unexpected options for " + cmd);
     const { legacyStatus } = await import("../src/board/cli.ts");
-    const { board: statusBoard, ...status } = await legacyStatus(new BoardClient(url, true));
+    const client = new BoardClient(url);
+    if (cmd === "open") await client.ensureBoard();
+    const { board: statusBoard, ...status } = await legacyStatus(client);
     if (cmd === "open" && process.platform !== "darwin") {
       // No native app off macOS: open the board's web address in the default browser when one is available.
       const opener = Bun.which("xdg-open");
