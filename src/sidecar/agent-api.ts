@@ -4,7 +4,7 @@ import { restAuthor } from "../board/http.ts";
 import { blockId, type BlockAction, editBlock, failure, readBody, screenshot, snapshotList } from "../board/domain.ts";
 import { applyPatch, type Patch, portableElements } from "../board/operations.ts";
 import { readView } from "../board/shorthand.ts";
-import { type Board, BoardError } from "../board/store.ts";
+import { type Board, type BoardElement, BoardError } from "../board/store.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
 
 import { withoutAgentFile } from "../core/media.ts";
@@ -37,6 +37,41 @@ function blockAction(v: unknown): BlockAction {
   throw new BoardError("Unknown block operation", 404);
 }
 
+const customData = (element?: Body) => element?.customData as Body | undefined;
+const hasAgentFile = (data?: Body) => !!data && Object.hasOwn(data, "agentFile");
+
+function patchUpdate(fields: Body, current: BoardElement): Body {
+  const data = customData(fields);
+  if (hasAgentFile(data)) return { ...fields, customData: { ...customData(current), ...data } };
+  if (
+    !Object.hasOwn(fields, "customData") &&
+    hasAgentFile(customData(current)) &&
+    ((typeof fields.type === "string" && fields.type !== current.type) ||
+      (Object.hasOwn(fields, "fileId") && fields.fileId !== current.fileId))
+  )
+    return { ...fields, customData: withoutAgentFile(current).customData };
+  return fields;
+}
+
+function editPatch(draft: Board, patch: Patch, images: object[]) {
+  const before = new Map(draft.elements);
+  const result = applyPatch(draft, patch, patchUpdate);
+  const bare: BoardElement[] = [];
+  for (const element of draft.list()) {
+    const previous = before.get(element.id);
+    if (element === previous) continue;
+    const stripped = withoutAgentFile(element);
+    if (stripped === element) continue;
+    bare.push(stripped);
+    // An inherited attachment is already stored. Stage only the bytes supplied
+    // by this patch for images still present after all its operations.
+    if (element.type === "image" && customData(element)?.agentFile !== customData(previous)?.agentFile)
+      images.push(...portableElements([element], undefined));
+  }
+  if (bare.length) draft.adopt(bare, []);
+  return result;
+}
+
 /**
  * Applies one shorthand action to the draft. `view` collects what only this edit knows, such as a snapshot's
  * shorthand element count: it is answered when the edit ran (a first execution or a preview), never otherwise.
@@ -62,11 +97,7 @@ async function edit(draft: Board, action: string, b: Body, images: object[], vie
       applyPatch(draft, { delete: [name(b.target)] });
       break;
     case "patch": {
-      const { created, updated } = applyPatch(draft, {
-        create: b.create,
-        update: b.update,
-        delete: b.delete,
-      } as Patch);
+      const { created, updated } = editPatch(draft, b as Patch, images);
       if (b.shorthand === true) {
         view.created = created.map(readView);
         view.updated = updated.map(readView);
@@ -231,8 +262,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     }
     // A portable scene includes base64 raster data. Leave ordinary messages at
     // the protocol limit and bound the wire bytes even for chunked requests.
-    const limit =
-      action === "import" || action === "replace" || action === "append" ? 32 * 1024 * 1024 : MAX_MESSAGE_BYTES;
+    const limit = ["import", "replace", "append", "patch"].includes(action) ? 32 * 1024 * 1024 : MAX_MESSAGE_BYTES;
     const tooLarge = () => error(413, "too_large", "Request exceeds " + limit + " bytes");
     if (Number(req.headers.get("content-length")) > limit) return tooLarge();
     const reader = req.body?.getReader();

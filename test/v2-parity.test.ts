@@ -295,16 +295,121 @@ test("an appended batch stages inline image bytes like the v1 batch, within the 
   });
   expect([blobs.file(board, "g"), blobs.file(board, "h")]).toEqual([null, null]);
   expect((await get(board, "status", "", files.origin)).rev).toBe(1);
-  // Five megabytes are within the limit `append` shares with import and replace, and over the ordinary one.
+  // Portable image writes accept larger bodies. Raw transactions retain the protocol limit.
   const padding = " ".repeat(5 * 1024 * 1024);
-  const send = (action: string, body: object) =>
+  const send = (action: string, body: object, extra = padding) =>
     fetch(`${files.origin}/v2/boards/${board}/${action}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: "large", ...body }) + padding,
+      body: JSON.stringify({ id: `large-${action}`, ...body }) + extra,
     });
   expect((await send("append", { elements: [rect("big")] })).status).toBe(200);
+  expect((await send("patch", { create: [rect("big-patch")] })).status).toBe(200);
+  expect((await send("tx", { ops: [] })).status).toBe(413);
   expect((await send("add", { element: rect("big") })).status).toBe(413);
+  const oversized = await send("patch", { create: [rect("too-big")] }, " ".repeat(32 * 1024 * 1024));
+  expect(oversized.status).toBe(413);
+  expect(await oversized.json()).toMatchObject({ message: "Request exceeds 33554432 bytes" });
+});
+
+test("a patch stages image attachments without leaking bytes into receipts or v2 deltas", async () => {
+  const board = "patch-pics";
+  await files.boards.lifecycle(board, "create");
+  const live = files.boards.get(board);
+  const wire: string[] = [];
+  live.v2Subscribe({ client: { id: "observer", kind: "agent" }, actor: { kind: "agent" }, send: (s) => wire.push(s) });
+
+  const pngHeader = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const file = (id: string, byte: number) => ({
+    id,
+    mimeType: "image/png",
+    created: 1,
+    dataURL: `data:image/png;base64,${Buffer.from([...pngHeader, byte]).toString("base64")}`,
+  });
+  const image = (id: string, agentFile: ReturnType<typeof file>) =>
+    rect(id, 0, { type: "image", fileId: agentFile.id, customData: { agentFile, source: "scan" } });
+  const patch = (id: string, body: object) => ask("POST", `${base(board)}/patch`, { id, ...body }, files.origin);
+  const clean = (value: unknown) => {
+    expect(JSON.stringify(value)).not.toMatch(/agentFile|data:image/);
+  };
+
+  const original = file("f", 1);
+  const create = { create: [image("pic", original)], shorthand: true };
+  const created = await patch("create", create);
+  expect(created).toMatchObject({
+    http: 200,
+    rev: 1,
+    created: [{ id: "pic", fileId: "f", customData: { agentFile: original, source: "scan" } }],
+  });
+  clean(created.elements);
+  const originalRef = blobs.file(board, "f");
+  expect(originalRef).toMatchObject({ size: 9 });
+  const moved = await patch("move", { update: [{ id: "pic", x: 15 }] });
+  expect(moved).toMatchObject({ http: 200, rev: 2, elements: [{ id: "pic", x: 15, fileId: "f" }] });
+  clean(moved);
+  expect(blobs.file(board, "f")).toEqual(originalRef);
+
+  const replacement = file("g", 2);
+  const update = { update: [{ id: "pic", set: { fileId: "g", customData: { agentFile: replacement, note: "new" } } }] };
+  const preview = await patch("replace", { ...update, dryRun: true });
+  expect(preview).toMatchObject({ http: 200, dryRun: true, rev: 2 });
+  clean(preview);
+  expect(blobs.file(board, "g")).toBeNull();
+  expect(live.canon.element(board, "pic")?.element.fileId).toBe("f");
+  expect(wire).toHaveLength(3); // Snapshot and the two committed patches.
+
+  expect(await patch("bad-delete", { ...update, delete: ["missing"] })).toMatchObject({
+    http: 404,
+    message: "Element with ID missing not found",
+  });
+  expect(
+    await patch("bad-file", {
+      ...update,
+      create: [rect("bad", 0, { type: "image", fileId: "missing" })],
+    }),
+  ).toMatchObject({ http: 400, message: "Missing image file missing. Upload the image again before retrying." });
+  expect(blobs.file(board, "g")).toBeNull();
+  expect(live.canon.element(board, "pic")?.element.fileId).toBe("f");
+
+  const discarded = await patch("discard", {
+    create: [image("temporary", file("discarded", 3))],
+    delete: ["temporary"],
+  });
+  expect(discarded).toMatchObject({ http: 200, rev: 2, touched: [] });
+  expect(blobs.file(board, "discarded")).toBeNull();
+
+  const replaced = await patch("replace", { ...update, shorthand: true });
+  expect(replaced).toMatchObject({
+    http: 200,
+    rev: 3,
+    updated: [{ id: "pic", fileId: "g", customData: { agentFile: replacement, source: "scan", note: "new" } }],
+  });
+  clean(replaced.elements);
+  const replacementRef = blobs.file(board, "g");
+  expect(replacementRef).toMatchObject({ size: 9 });
+  expect(blobs.file(board, "f")).toEqual(originalRef);
+  const replay = await patch("replace", { ...update, shorthand: true });
+  expect(replay).toMatchObject({ http: 200, duplicate: true, rev: 3 });
+  expect(replay.updated).toBeUndefined();
+  clean(replay);
+  expect(blobs.file(board, "g")).toEqual(replacementRef);
+
+  const snapshot = await get(board, "snapshot", "", files.origin);
+  expect(snapshot.elements).toMatchObject([{ id: "pic", fileId: "g", customData: { source: "scan", note: "new" } }]);
+  clean(snapshot);
+  expect(JSON.parse(wire.at(-1) ?? "{}")).toMatchObject({ type: "delta", rev: 3, files: { g: { size: 9 } } });
+
+  const sameId = file("g", 3);
+  expect(await patch("same-file", { update: [{ id: "pic", customData: { agentFile: sameId } }] })).toMatchObject({
+    http: 200,
+    rev: 4,
+  });
+  const sameIdRef = blobs.file(board, "g");
+  expect(sameIdRef?.hash).not.toBe(replacementRef?.hash);
+  expect(JSON.parse(wire.at(-1) ?? "{}")).toMatchObject({ type: "delta", rev: 4, files: { g: { size: 9 } } });
+  expect(await patch("move-again", { update: [{ id: "pic", x: 20 }] })).toMatchObject({ http: 200, rev: 5 });
+  expect(blobs.file(board, "g")).toEqual(sameIdRef);
+  clean(wire);
 });
 
 test("snapshot save reports the shorthand count; list, get and restore report the persisted one", async () => {

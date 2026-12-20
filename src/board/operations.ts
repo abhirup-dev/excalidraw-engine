@@ -14,7 +14,11 @@ function fields(v: unknown): Fields {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new BoardError("Expected an object");
   return v as Fields;
 }
-export function applyPatch(draft: Board, patch: Patch) {
+export function applyPatch(
+  draft: Board,
+  patch: Patch,
+  updateFields?: (fields: Fields, current: ReturnType<Board["get"]>) => Fields,
+) {
   for (const part of [patch.create, patch.update, patch.delete])
     if (part !== undefined && !Array.isArray(part)) throw new BoardError("Expected an array of operations");
   const created = patch.create?.length ? draft.batch(patch.create.map((e) => prepareElement(fields(e)))) : [];
@@ -23,7 +27,8 @@ export function applyPatch(draft: Board, patch: Patch) {
     if (typeof id !== "string" || !id) throw new BoardError('Every update entry needs an "id"');
     if (set !== undefined && Object.keys(rest).length) throw new BoardError("Use direct fields or set");
     const current = draft.get(id);
-    return draft.update(id, prepareUpdate(set === undefined ? rest : fields(set), current.type, current));
+    const prepared = prepareUpdate(set === undefined ? rest : fields(set), current.type, current);
+    return draft.update(id, updateFields ? updateFields(prepared, current) : prepared);
   });
   for (const id of patch.delete ?? []) {
     if (typeof id !== "string" || !id) throw new BoardError("Expected a nonempty identifier");
