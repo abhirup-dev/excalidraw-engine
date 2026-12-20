@@ -9,7 +9,7 @@ Start with `board`. It reports the engine address and lists active boards withou
 
 Choose the intended engine and board explicitly. The default target is the local engine. Use `--target http://host:3077` or BOARD_URL for a remote one. Use `--board NAME` or BOARD for the ID. Legacy EXCALIDRAW_BOARD and the Herdr terminal ID are fallbacks. Confirm the ID before editing existing work. Host and ID stay the same whether there are zero viewers or several.
 
-For a new task, choose a unique ID, set BOARD in the shell and run `board create --board "$BOARD"` once. An unknown ID does not open a new board. For an existing task, start at `board describe`. Use `board status` for the current revision and connected viewers. The web address from `board link` opens the same board. Use the engine's plain tailnet origin for a link another device can open. Anyone with network access can edit. There are no tokens, grants or expiry times.
+For a new task, choose a unique ID, set BOARD in the shell and run `board create --board "$BOARD"` once. An unknown ID does not open a new board. For an existing task, start at `board describe`. Use `board status --board "$BOARD"` for the current revision and connected viewers. The web address from `board link` opens the same board. Use the engine's plain tailnet origin for a link another device can open. Anyone with network access can edit. There are no tokens, grants or expiry times.
 
 ## Edit and verify
 
@@ -21,7 +21,7 @@ For a new task, choose a unique ID, set BOARD in the shell and run `board create
 
 Use `board open` to launch the web editor on the current machine. Share the URL from `board link --target http://host:3077 --board design` using the engine host reachable by the recipient. Loopback links only work on the engine machine.
 
-Start a thread with `board comment api "Check the label" --if-epoch E`. For review, run `board comments` and read the selected thread with `board comments --full`. Reply with `board reply THREAD "Done" --if-epoch E` using the thread ID and epoch from that read. For text starting with a dash, use `board reply --if-epoch E -- THREAD "- Done"`. Check the thread before retrying an interrupted reply. The agent name comes from `AGENT_BOARDS_ACTOR`, a detected Codex or Claude session, or `board-cli`. Use `board wait --epoch E --since 2` with the latest revision to follow further comments and edits.
+Start a thread with `board comment api "Check the label" --if-epoch E`. For review, run `board comments` and read the selected thread with `board comments --full`. Reply with `board reply THREAD "Done" --if-epoch E` using the thread ID and epoch from that read. For text starting with a dash, use `board reply --if-epoch E -- THREAD "- Done"`. Comments and replies advance the board revision. Refresh with `board status --json` before the next guarded edit. Check the thread before retrying an interrupted reply. The agent name comes from `AGENT_BOARDS_ACTOR`, a detected Codex or Claude session, or `board-cli`. Use `board wait --epoch E --since 2` with the latest revision to follow further comments and edits.
 
 For a bound arrow, use `board add '{"id":"flow","type":"arrow","x":0,"y":0,"start":{"id":"api"},"end":{"id":"db"}}' --dry-run` with two existing shape IDs. Check startBinding and endBinding in the preview before committing.
 
@@ -38,5 +38,7 @@ Choose the board first, for example `export BOARD=review`. Preserve the screensh
 ```bash
 board annotate capture.png '{"id":"shot","x":100,"y":80,"width":800,"height":600,"overlays":[{"id":"ring","type":"ellipse","x":25,"y":40,"width":90,"height":50,"strokeColor":"#e03131"}]}' --if-epoch E --if-rev 2 --dry-run
 ```
+
+Overlays accept the same shorthand as `board add`. Use `"text":"Check this"` on a rectangle or `"label":{"text":"Check this"}`. Bind an arrow with `"startElementId":"note","endElementId":"ring"` or `"start":{"id":"note"},"end":{"id":"ring"}`. Include both target shapes before the arrow in the same array.
 
 Image and overlays commit together. Use `board camera '{"action":"focus","x":100,"y":80,"width":800,"height":600}'` to frame the review for connected viewers. Check a dark crop with `board screenshot --region 100,80,800,600 --theme dark --scale 2 --out review.png`. Use `board export --json` for a portable scene including image data. When using `board upload` separately, refresh the revision before placing the image.

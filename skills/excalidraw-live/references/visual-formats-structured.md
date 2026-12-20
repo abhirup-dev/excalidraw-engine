@@ -13,7 +13,7 @@ flowchart TD
 EOF
 ```
 
-To revise a block, read its source and revision with `GET /v2/boards/<id>/blocks?target=release`. Keep the same block ID. Use the returned epoch and revision for the write. If another edit lands, read again and merge it.
+To revise a block, use `board block get release --json` for the block, epoch and revision. Use `board block source release` for raw Mermaid. Keep the same block ID. Use the returned epoch and revision for the write. If another edit lands, read again and merge it.
 
 ```bash
 board block put release 'flowchart TD

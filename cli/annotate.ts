@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { prepareElement } from "../src/board/prepare.ts";
 import { createBoardElementSchema } from "../src/board/schema.ts";
 import { MAX_BLOB_BYTES, sniffMime } from "../src/core/blobs.ts";
 import { check } from "./grammar.ts";
@@ -26,12 +27,14 @@ export async function annotation(path: string, input: unknown) {
   return {
     elements: [
       { ...box, type: "image", fileId, status: "saved", scale: [1, 1] },
-      ...overlays.map((e) => ({
-        ...e,
-        customData: { ...e.customData, annotationOf: box.id },
-        x: box.x + e.x,
-        y: box.y + e.y,
-      })),
+      ...overlays.map((e) =>
+        prepareElement({
+          ...e,
+          customData: { ...e.customData, annotationOf: box.id },
+          x: box.x + e.x,
+          y: box.y + e.y,
+        }),
+      ),
     ],
     files: { [fileId]: { id: fileId, mimeType, dataURL, created: 0 } },
   };

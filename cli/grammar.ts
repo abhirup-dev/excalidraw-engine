@@ -41,7 +41,7 @@ export const commands: Record<string, Spec> = {
   create: spec("Create a board"),
   archive: spec("Archive a board without erasing it"),
   unarchive: spec("Recover an archived board"),
-  status: spec("Show revision and connected viewers"),
+  status: spec("Show revision and connected viewers for --board ID or a board link"),
   describe: spec("Read the graph and open comments", { flags: "full" }),
   get: spec("Read an element", { args: "ID", flags: "full", example: "box" }),
   export: spec("Export the complete scene"),
@@ -67,7 +67,7 @@ export const commands: Record<string, Spec> = {
     example: `'{"id":"box","type":"rectangle","x":0,"y":0}'`,
   }),
   annotate: spec(
-    "Place a screenshot and editable overlays together. Overlay coordinates are relative to the displayed image origin in board units.",
+    "Place a screenshot and editable overlays together. Use add shorthand (text, startElementId, endElementId) or label.text, start.id and end.id. Overlay coordinates are relative to the displayed image origin in board units.",
     {
       args: "FILE JSON",
       flags: changes,

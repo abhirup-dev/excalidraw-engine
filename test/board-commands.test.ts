@@ -66,6 +66,15 @@ describe("prepare input", () => {
     expect(frames.find((e) => e.id === "f")?.name).toBe("Services");
   });
 
+  test("matching label colors follow the shape unless overridden", () => {
+    const old = { strokeColor: "green", label: { text: "API", strokeColor: "green" } };
+    const update = { strokeColor: "orange" };
+    expect(prepareUpdate(update, "rectangle", old).label).toEqual({ text: "API", strokeColor: "orange" });
+    expect(prepareUpdate(update, "rectangle", { ...old, strokeColor: "red" })).not.toHaveProperty("label");
+    expect(prepareUpdate({ ...update, label: { strokeColor: "blue" } }, "rectangle", old).label)
+      .toEqual({ text: "API", strokeColor: "blue" });
+  });
+
   test("an update keeps the label text when only fontSize changes", () => {
     const existing = { type: "rectangle", label: { text: "API" } };
     const updated = prepareUpdate({ fontSize: 30 }, "rectangle", existing);
