@@ -83,26 +83,8 @@ const native = {
   boundElements: null,
   updated: 1,
 };
-const back = {
-  ...native,
-  id: "back",
-  type: "rectangle",
-  x: 10,
-  y: 0,
-  width: 100,
-  height: 80,
-  index: "a0",
-};
-const front = {
-  ...native,
-  id: "front",
-  type: "rectangle",
-  x: 300,
-  y: 40,
-  width: 100,
-  height: 60,
-  index: "a2",
-};
+const back = { ...native, id: "back", type: "rectangle", x: 10, y: 0, width: 100, height: 80, index: "a0" };
+const front = { ...native, id: "front", type: "rectangle", x: 300, y: 40, width: 100, height: 60, index: "a2" };
 // An editor-drawn elbow route that no rule would produce: a dogleg with a locked middle segment.
 const routePoints = [
   [0, 0],
@@ -121,12 +103,7 @@ const route = {
   index: "a1",
   points: routePoints,
   elbowed: true,
-  startBinding: {
-    elementId: "back",
-    focus: 0.3,
-    gap: 10,
-    fixedPoint: [1, 0.63],
-  },
+  startBinding: { elementId: "back", focus: 0.3, gap: 10, fixedPoint: [1, 0.63] },
   endBinding: { elementId: "front", focus: 0.2, gap: 7, fixedPoint: [0, 0.5] },
   fixedSegments: [{ index: 2, start: [60, 0], end: [60, 74] }],
   startArrowhead: null,
@@ -149,27 +126,11 @@ test("an editor-routed arrow keeps its route across agent edits and restart", as
   ).toMatchObject({ type: "ack" });
 
   expect(
-    (
-      await edit(boards, "spike", "add", {
-        element: { id: "note", type: "rectangle", x: 600, y: 300 },
-      })
-    ).status,
+    (await edit(boards, "spike", "add", { element: { id: "note", type: "rectangle", x: 600, y: 300 } })).status,
   ).toBe(200);
-  expect(
-    (
-      await edit(boards, "spike", "update", {
-        target: "note",
-        fields: { x: 650 },
-      })
-    ).status,
-  ).toBe(200);
+  expect((await edit(boards, "spike", "update", { target: "note", fields: { x: 650 } })).status).toBe(200);
   const rev = boards.revision("spike")?.rev;
-  const routing = {
-    x: 120,
-    y: 53,
-    points: routePoints,
-    fixedSegments: route.fixedSegments,
-  };
+  const routing = { x: 120, y: 53, points: routePoints, fixedSegments: route.fixedSegments };
   expect(boards.get("spike").canon.element("spike", "route")?.element).toMatchObject(routing);
 
   boards = engine(dir);
@@ -177,14 +138,7 @@ test("an editor-routed arrow keeps its route across agent edits and restart", as
   await boards.v2Subscribe(reader.sub, "spike");
   expect(reader.snapshot()?.rev).toBe(rev);
   expect(reader.snapshot()?.elements.find((e) => e.id === "route")).toMatchObject(routing);
-  expect(
-    (
-      await edit(boards, "spike", "update", {
-        target: "note",
-        fields: { y: 360 },
-      })
-    ).status,
-  ).toBe(200);
+  expect((await edit(boards, "spike", "update", { target: "note", fields: { y: 360 } })).status).toBe(200);
   expect(boards.get("spike").canon.element("spike", "route")?.element).toMatchObject(routing);
 });
 
@@ -195,13 +149,7 @@ test("a fresh snapshot preserves the editor's z-order across restart", async () 
   expect(
     (
       await edit(boards, "z", "add", {
-        elements: ["a", "b", "c"].map((id, i) => ({
-          id,
-          type: "rectangle",
-          x: i * 50,
-          y: 0,
-          label: { text: id },
-        })),
+        elements: ["a", "b", "c"].map((id, i) => ({ id, type: "rectangle", x: i * 50, y: 0, label: { text: id } })),
       })
     ).status,
   ).toBe(200);
@@ -232,13 +180,7 @@ test("status and board listings count live labels separately before and after re
     (
       await edit(boards, id, "add", {
         elements: [
-          {
-            id: "kept",
-            type: "rectangle",
-            x: 0,
-            y: 0,
-            label: { text: "Kept" },
-          },
+          { id: "kept", type: "rectangle", x: 0, y: 0, label: { text: "Kept" } },
           { id: "removed", type: "rectangle", x: 100, y: 0 },
         ],
       })
@@ -250,9 +192,7 @@ test("status and board listings count live labels separately before and after re
   const listing = [{ id, elements: 2, viewers: 0 }];
   expect(boards.list()).toEqual(listing);
   expect(await get("status")).toMatchObject({ elements: 2 });
-  expect(await get("describe")).toMatchObject({
-    elements: [{ id: "kept", label: { text: "Kept" } }],
-  });
+  expect(await get("describe")).toMatchObject({ elements: [{ id: "kept", label: { text: "Kept" } }] });
 
   boards = engine(dir);
   expect(boards.list()).toEqual(listing);
@@ -273,14 +213,7 @@ test("a metadata-only snapshot advances the delta stream before the next edit", 
   expect(
     (
       await edit(boards, board, "add", {
-        element: {
-          id: "next",
-          type: "rectangle",
-          x: 0,
-          y: 0,
-          width: 40,
-          height: 20,
-        },
+        element: { id: "next", type: "rectangle", x: 0, y: 0, width: 40, height: 20 },
       })
     ).status,
   ).toBe(200);
@@ -305,15 +238,7 @@ test("file replacement updates the v2 delta and shorthand reads without editing 
   expect(
     (
       await edit(boards, id, "add", {
-        element: {
-          type: "image",
-          fileId: file,
-          id: "pic",
-          x: 0,
-          y: 0,
-          width: 10,
-          height: 10,
-        },
+        element: { type: "image", fileId: file, id: "pic", x: 0, y: 0, width: 10, height: 10 },
       })
     ).status,
   ).toBe(200);
@@ -326,9 +251,7 @@ test("file replacement updates the v2 delta and shorthand reads without editing 
     elements: [],
     files: { photo: { hash: ref.hash } },
   });
-  const attachment = {
-    customData: { agentFile: { dataURL: "data:image/png;base64,Ag==" } },
-  };
+  const attachment = { customData: { agentFile: { dataURL: "data:image/png;base64,Ag==" } } };
   expect(live.shorthandElement("pic")).toMatchObject(attachment);
   expect(live.canon.element(id, "pic")).toEqual(before);
 
