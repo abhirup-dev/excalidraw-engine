@@ -1,6 +1,4 @@
-// Domain operations the two HTTP transports share: the v1 board routes (http.ts) and the v2 agent API
-// (sidecar/agent-api.ts). Each one edits or reads a single Board, a live raw model inside a write or an isolated
-// draft, and returns plain data. The caller owns the transport, the commit boundary, error bodies and attribution.
+// Board operations for the V2 agent API. The caller owns the commit boundary and attribution.
 import { collectFiles } from "../core/media.ts";
 import { compileMermaidBlock } from "./mermaid-block.ts";
 import { render } from "./render.ts";

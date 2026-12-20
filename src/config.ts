@@ -145,8 +145,6 @@ const configFileSchema = z.strictObject({
   boards_dir: nonEmptyString.optional(),
   logs_dir: nonEmptyString.optional(),
   public_origin: originSchema.optional(),
-  gateway_port: z.unknown().optional(),
-  gateway_origin: z.unknown().optional(),
   links_db: nonEmptyString.optional(),
   viewer_dir: nonEmptyString.optional(),
   store_dir: nonEmptyString.optional(),

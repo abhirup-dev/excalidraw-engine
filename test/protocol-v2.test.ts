@@ -207,6 +207,13 @@ describe("server messages", () => {
 
   const snapshot = validServer.find((m) => m.type === "snapshot") as Record<string, unknown>;
   const delta = validServer.find((m) => m.type === "delta") as Record<string, unknown>;
+  test("additive server comment fields pass without relaxing comment writes", () => {
+    const message = { id: "m", created: 1, text: "hello", links: [], author: { extra: 1 }, extra: true };
+    const thread = { id: "c", created: 1, resolved: false, ids: [], messages: [message], extra: true };
+    expect(serverMessageProblems({ ...delta, comments: [thread, { id: "d", deleted: true, extra: true }] })).toEqual([]);
+    expect(opsProblem([{ op: "comment.put", thread }])).not.toBeNull();
+    expect(serverMessageProblems({ ...delta, comments: [{ ...thread, messages: [] }] })).not.toEqual([]);
+  });
   const invalid: [string, unknown, RegExp][] = [
     ["welcome with an unknown role", { ...validServer[0], role: "admin" }, /role/],
     ["error with an unknown code", { type: "error", code: "oops", message: "" }, /code/],

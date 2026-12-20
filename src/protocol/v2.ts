@@ -1,7 +1,7 @@
 // Sync protocol v2 (docs/PROTOCOL-v2.md, docs/PLATFORM-PROPOSAL.md section 2.3): message types, limits, error codes
 // and validators for both directions. The engine validates client messages in socket-schema.ts; clients validate
 // what the engine sends (`serverMessageProblems`).
-import { threadSchema } from "./comments.ts";
+import { authorSchema, messageSchema, threadSchema } from "./comments.ts";
 import { z } from "zod";
 import { revision, epoch, wireId } from "./fields-schema.ts";
 import { diagramBlockSchema, type DiagramBlock, isBlockId } from "./blocks.ts";
@@ -266,7 +266,10 @@ export const blockChanges = z.array(
   z.object({ id: z.string().refine(isBlockId), block: diagramBlockSchema.nullable() }),
 );
 const elements = z.array(canonicalElementSchema);
-const comments = z.array(z.union([threadSchema, z.strictObject({ id: z.string().min(1), deleted: z.literal(true) })]));
+// Readers tolerate additive server fields. Comment writes keep their strict schemas.
+const serverMessage = z.object({ ...messageSchema.shape, author: z.object(authorSchema.shape).exactOptional() });
+const serverThread = z.object({ ...threadSchema.shape, messages: z.array(serverMessage).min(1) });
+const comments = z.array(z.union([serverThread, z.object({ id: z.string().min(1), deleted: z.literal(true) })]));
 export const actorSchema = z.object({
   kind: z.string(),
   name: z.string().exactOptional(),

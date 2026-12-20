@@ -96,10 +96,9 @@ test("rejects bad values, unknown keys and all-interface binds", () => {
   expect(bad('public_origin = "http://user:pass@example.com"')).toThrow(/origin/);
   expect(bad('public_origin = "not-a-url"')).toThrow(/origin/);
   expect(bad("", { AGENT_BOARDS_PORT: "" })).toThrow(/AGENT_BOARDS_PORT/);
-  writeFileSync(
-    file,
-    'port = 0\npublic_origin = "http://box.example.ts.net:4000/"\ngateway_port = 9999\ngateway_origin = "http://old"\n',
-  );
+  expect(bad("gateway_port = 9999")).toThrow(/unknown key "gateway_port"/);
+  expect(bad('gateway_origin = "http://old"')).toThrow(/unknown key "gateway_origin"/);
+  writeFileSync(file, 'port = 0\npublic_origin = "http://box.example.ts.net:4000/"\n');
   expect(loadConfig(base)).toMatchObject({ port: 0, publicOrigin: "http://box.example.ts.net:4000" });
 });
 
