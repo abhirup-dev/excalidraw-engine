@@ -120,6 +120,9 @@ export interface PresenceState {
   readonly viewport?: Viewport | null;
 }
 
+export const historySkipSchema = z.object({ direction: z.enum(["undo", "redo"]), guard: wireId }).readonly();
+export type HistorySkip = z.infer<typeof historySkipSchema>;
+
 // Client to server.
 export type ClientMessage =
   | {
@@ -142,6 +145,7 @@ export type ClientMessage =
     }
   | ({ readonly type: "presence"; readonly board: string } & PresenceState)
   | { readonly type: "undo" | "redo"; readonly board: string }
+  | ({ readonly type: "history.skip"; readonly board: string } & HistorySkip)
   | { readonly type: "ping" | "pong"; readonly t?: number };
 
 // Server to client.
@@ -230,8 +234,10 @@ export type ServerMessage =
       readonly canRedo: boolean;
       /** Ids this undo or redo deleted although another client had changed them since. */
       readonly conflict?: readonly string[];
-      /** Why the requested undo or redo failed. The step stays available. */
+      /** Why the history request failed. The step stays available. */
       readonly error?: string;
+      /** A guard for explicitly skipping the oversized step just refused. */
+      readonly skip?: HistorySkip;
     }
   | { readonly type: "ping" | "pong"; readonly t?: number };
 
@@ -359,6 +365,7 @@ const serverMessageSchema = z.discriminatedUnion("type", [
     canRedo: z.boolean(),
     conflict: z.array(wireId).optional(),
     error: z.string().optional(),
+    skip: historySkipSchema.optional(),
   }),
   z.object({ type: z.literal("ping"), t: finite.optional() }),
   z.object({ type: z.literal("pong"), t: finite.optional() }),

@@ -50,6 +50,7 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `tx` | `board`, `id`, `ops` (1-2000), `ifRev?`, `undoGroup?` | One atomic change. `id` is a client-generated UUID, reused verbatim on resend. |
 | `presence` | `board`, `cursor? {x, y} \| null`, `selection?`, `editing?` (up to 1000 ids each), `viewport? {x, y, zoom} \| null` | Not stored, no revision. |
 | `undo`, `redo` | `board` | Reverts (or re-applies) this client id's last step on the board; answered by `history`. Ignored unless the session was granted `server-undo`. See [Server undo](#server-undo). |
+| `history.skip` | `board`, `direction` (`undo` or `redo`), `guard` | Explicitly discards one refused oversized step; answered by `history`. Requires the same board subscription and capability as `undo` and `redo`. |
 | `ping`, `pong` | `t?` (number) | Keepalive. |
 
 ### Server to client
@@ -64,7 +65,7 @@ Every message is an object with a `type`. Board-scoped messages carry `board` (a
 | `nack` | `board`, `id`, `code`, `message`, `retryable`, `rev?` | Nothing was applied. |
 | `presence` | `board`, `session`, `client`, presence fields, `left?` | Another session's presence; `left: true` drops it. |
 | `camera` | `board`, shot fields | Agent-directed viewport move. Not stored. |
-| `history` | `board`, `canUndo`, `canRedo`, `conflict?`, `error?` | For `server-undo` sessions only: after each of its `tx` (after the `ack`/`nack`) and in answer to each `undo`/`redo`. `conflict`: ids the undo or redo deleted although another client had changed them since. |
+| `history` | `board`, `canUndo`, `canRedo`, `conflict?`, `error?`, `skip? {direction, guard}` | For `server-undo` sessions only. Sent after subscription, after each of the session's `tx` replies, and in answer to `undo`, `redo`, or `history.skip`. `skip` is offered when a step exceeds the size limit. `conflict` lists ids the undo or redo deleted after another client had changed them. |
 | `ping`, `pong` | `t?` | |
 
 ### Ops (inside `tx`)
@@ -116,12 +117,20 @@ including after a resume with no changes. Expiry leaves the committed scene inta
   its inverse onto the redo stack; `redo` mirrors it. The transaction has no client tx id, so every subscriber, the
   requester included, gets it as a `delta` (in revision order like any other); then the requester gets `history`.
   With nothing to undo or redo the answer is only `history`.
-  A refused step returns `history.error` with the reason and unchanged stack flags. Show the error
-  and leave the session connected. The engine retains the entire step and publishes no delta.
-  A grouped step must fit in one transaction (2,000 operations) and one delta (4 MiB).
-  A retained step blocks earlier entries on that stack. Changes by other writers may reduce
-  the operations still eligible for undo, but some steps can never fit. Avoid automatic retries.
-  Clients should use distinct groups for independent edits and keep groups small.
+  A refused step returns `history.error` with the reason and unchanged stack flags. The engine retains the entire
+  step and publishes no delta. A step must fit in one transaction (2,000 operations) and one delta (4 MiB). For a size refusal,
+  `history.skip` in the reply supplies the direction and an opaque guard. Show the error and let the user
+  choose whether to retry or skip. A normal retry recomputes the eligible operations, which may shrink after
+  another writer's edits. Use distinct groups for independent edits and keep groups small.
+- To skip, send a `history.skip` request with the board, direction and guard from that refusal. A valid skip
+  removes just that top entry, leaving the opposite stack intact. The reply gives the current stack flags.
+  The engine writes no transaction, makes no scene or revision change, and publishes no delta. A subsequent
+  undo or redo can reach the next step in that direction.
+- The guard belongs to the latest size refusal for that board and client id. It is valid only for that
+  direction while the board revision and the client's history are unchanged. A mismatched, stale or replayed
+  guard leaves both stacks intact and returns `history.error` and the current stack flags. An intervening
+  edit may make the step applicable, so issue a normal undo or redo again before offering another skip.
+  The web editor uses its local history.
 - Undo reverts only that client's own edits. A set keeps only the fields this client was the last to set; ops on an
   element another client has since deleted are dropped; undoing a create or restore always deletes the element,
   even one another client has changed since (later arrival wins; its id is listed in `history.conflict`, decision

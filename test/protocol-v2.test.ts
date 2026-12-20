@@ -53,6 +53,7 @@ const validClient: ClientMessage[] = [
   { type: "presence", board: "b", cursor: null },
   { type: "undo", board: "b" },
   { type: "redo", board: "b" },
+  { type: "history.skip", board: "b", direction: "undo", guard: "guard" },
   { type: "ping", t: 1 },
   { type: "pong" },
 ];
@@ -108,7 +109,14 @@ const validServer: ServerMessage[] = [
   { type: "presence", board: "b", session: "s2", client, left: true },
   { type: "camera", board: "b", x: 0, y: 0, zoom: 1 },
   { type: "history", board: "b", canUndo: true, canRedo: false },
-  { type: "history", board: "b", canUndo: true, canRedo: false, error: "Undo exceeds the message limit" },
+  {
+    type: "history",
+    board: "b",
+    canUndo: true,
+    canRedo: false,
+    error: "Undo exceeds the message limit",
+    skip: { direction: "undo", guard: "guard" },
+  },
   { type: "ping" },
 ];
 
@@ -141,6 +149,17 @@ describe("client messages", () => {
     ["presence with zero zoom", { type: "presence", board: "b", viewport: { x: 0, y: 0, zoom: 0 } }, /viewport/],
     ["presence selecting too much", { type: "presence", board: "b", selection: Array(1001).fill("a") }, /selection/],
     ["undo without board", { type: "undo" }, /board/],
+    ["history.skip without guard", { type: "history.skip", board: "b", direction: "undo" }, /guard/],
+    [
+      "history.skip with a bad direction",
+      { type: "history.skip", board: "b", direction: "both", guard: "g" },
+      /direction/,
+    ],
+    [
+      "history.skip with a long guard",
+      { type: "history.skip", board: "b", direction: "redo", guard: "g".repeat(129) },
+      /guard/,
+    ],
     ["ping with a bad t", { type: "ping", t: "now" }, /t:/],
   ];
   for (const [name, value, why] of invalid)
@@ -221,6 +240,18 @@ describe("server messages", () => {
       "history with a non-text error",
       { type: "history", board: "b", canUndo: true, canRedo: false, error: 413 },
       /error/,
+    ],
+    [
+      "history with an empty skip guard",
+      {
+        type: "history",
+        board: "b",
+        canUndo: true,
+        canRedo: false,
+        error: "Too large",
+        skip: { direction: "undo", guard: "" },
+      },
+      /skip\.guard/,
     ],
     ["unknown type", { type: "scene", board: "b" }, /unknown message type/],
   ];

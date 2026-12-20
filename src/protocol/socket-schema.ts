@@ -3,7 +3,15 @@ import { z } from "zod";
 import { epoch, revision, transactionId, wireId } from "./fields-schema.ts";
 
 import type { ClientMessage } from "./v2.ts";
-import { MAX_CAPS, MAX_MESSAGE_BYTES, boardId, clientInfo, presence, messageProblems } from "./v2.ts";
+import {
+  MAX_CAPS,
+  MAX_MESSAGE_BYTES,
+  boardId,
+  clientInfo,
+  historySkipSchema,
+  presence,
+  messageProblems,
+} from "./v2.ts";
 
 const since = z.looseObject({ epoch, rev: revision });
 
@@ -29,6 +37,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("presence"), board: boardId, ...presence }),
   z.looseObject({ type: z.literal("undo"), board: boardId }),
   z.looseObject({ type: z.literal("redo"), board: boardId }),
+  z.looseObject({ type: z.literal("history.skip"), board: boardId, ...historySkipSchema.unwrap().shape }),
   z.looseObject({ type: z.literal("ping"), t: z.number().optional() }),
   z.looseObject({ type: z.literal("pong"), t: z.number().optional() }),
 ]);

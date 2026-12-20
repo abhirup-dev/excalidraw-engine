@@ -5,7 +5,13 @@ import { afterAll, expect, test } from "bun:test";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { MAX_OPS } from "../src/core/tx.ts";
 import { complete } from "../src/core/ingest.ts";
-import { type CanonicalElement, MAX_MESSAGE_BYTES, type ServerMessage, serverMessageProblems } from "../src/protocol/index.ts";
+import {
+  type CanonicalElement,
+  type HistorySkip,
+  MAX_MESSAGE_BYTES,
+  type ServerMessage,
+  serverMessageProblems,
+} from "../src/protocol/index.ts";
 import { Registry } from "../src/sidecar/boards.ts";
 import { UNDO_DEPTH } from "../src/sidecar/undo.ts";
 import { rect, startEngine, until } from "./support/v2-engine.ts";
@@ -14,6 +20,7 @@ const { boards, url, stop } = startEngine();
 afterAll(stop);
 
 type Msg = ServerMessage & Record<string, unknown>;
+type History = Extract<ServerMessage, { type: "history" }>;
 
 async function session(id: string, caps: string[] = ["server-undo"]) {
   const ws = new WebSocket(url);
@@ -31,9 +38,15 @@ async function session(id: string, caps: string[] = ["server-undo"]) {
 type Client = Awaited<ReturnType<typeof session>>;
 
 async function subscribe(c: Client, board: string) {
+  const mark = c.inbox.length;
   c.send({ type: "sub", create: true, board });
-  const first = await c.next((m) => m.type === "snapshot" && m.board === board, "snapshot");
-  await until(() => c.inbox.filter((m) => m.type === "snapshot" && m.board === board).length === first.parts, "parts");
+  const first = await c.next((m) => m.type === "snapshot" && m.board === board, "snapshot", mark);
+  await until(
+    () => c.inbox.slice(mark).filter((m) => m.type === "snapshot" && m.board === board).length === first.parts,
+    "parts",
+  );
+  if ((c.welcome.caps as string[]).includes("server-undo"))
+    await c.next((m) => m.type === "history" && m.board === board, "subscription history", mark);
   return first as Extract<ServerMessage, { type: "snapshot" }>;
 }
 
@@ -49,19 +62,39 @@ async function tx(c: Client, board: string, ops: unknown[], extra: Record<string
   return ack;
 }
 
-/** Sends undo or redo and waits for the history that answers it. */
-async function step(c: Client, board: string, type: "undo" | "redo") {
+/** Sends a history request and waits for its reply. */
+async function step(c: Client, board: string, direction: HistorySkip["direction"], guard?: string) {
   const mark = c.inbox.length;
-  c.send({ type, board });
-  const history = await c.next((m) => m.type === "history" && m.board === board, `${type} history`, mark);
+  c.send(guard === undefined ? { type: direction, board } : { type: "history.skip", board, direction, guard });
+  const history = (await c.next(
+    (m) => m.type === "history" && m.board === board,
+    `${direction} history`,
+    mark,
+  )) as History;
   return { history, after: c.inbox.slice(mark) };
+}
+
+function skipGuard(history: History): string {
+  if (!history.skip) throw new Error("Expected a history skip guard");
+  return history.skip.guard;
 }
 
 const create = (id: string, x = 0) => ({ op: "create", element: rect(id, x) });
 const set = (id: string, fields: Record<string, unknown>) => ({ op: "set", id, fields });
 const stored = (board: string, id: string) => boards.read(board).canon.element(board, id)?.element;
+const largeNote = "é".repeat(1_100_000);
+const setNote = (id: string, note: string) => set(id, { customData: { note } });
 
-test("hello grants server-undo only to clients that ask; others' undo and redo are ignored", async () => {
+async function writeOversizedGroup(a: Client, b: Client, board: string, direction: HistorySkip["direction"]) {
+  await tx(b, board, [create("one"), create("two")]);
+  if (direction === "undo") {
+    for (const id of ["one", "two"]) await tx(b, board, [setNote(id, largeNote)]);
+  }
+  for (const id of ["one", "two"])
+    await tx(a, board, [setNote(id, direction === "undo" ? "small" : largeNote)], { undoGroup: "group" });
+}
+
+test("hello grants server-undo only to clients that ask; others' undo, redo and skip are ignored", async () => {
   const a = await session("cap-a");
   expect(a.welcome.caps).toEqual(["server-undo"]);
   const n = await session("cap-none", ["paints"]);
@@ -72,6 +105,7 @@ test("hello grants server-undo only to clients that ask; others' undo and redo a
   const mark = n.inbox.length;
   n.send({ type: "undo", board: "cap" });
   n.send({ type: "redo", board: "cap" });
+  n.send({ type: "history.skip", board: "cap", direction: "undo", guard: "unused" });
   n.send({ type: "ping", t: 1 });
   await n.next((m) => m.type === "pong", "pong", mark);
   // No history, no delta, nothing undone: the tx stays.
@@ -228,80 +262,189 @@ test("undoGroup makes one step; a new tx clears redo; blocks undo too", async ()
   expect(blk()).toBeUndefined();
 });
 
-test("a grouped undo over the operation limit reports the retained step without applying a partial undo", async () => {
+test("an undo over the operation limit can be skipped with a guard for the current stacks", async () => {
   const board = "group-op-limit";
   const a = await session(board);
-  try {
-    await subscribe(a, board);
-    const group = { undoGroup: "batch" };
-    await tx(a, board, Array.from({ length: MAX_OPS }, (_, i) => create(`item-${i}`)), group);
-    await tx(a, board, [create("last")], group);
-    const before = boards.revision(board);
-    const { history, after } = await step(a, board, "undo");
-    expect(after.map((m) => m.type)).toEqual(["history"]);
-    expect(history).toMatchObject({ canUndo: true, canRedo: false, error: expect.stringContaining(`${MAX_OPS} ops`) });
-    expect(history.error).toContain("It may never fit");
-    expect(boards.revision(board)).toEqual(before);
-    expect(boards.info(board).elements).toBe(MAX_OPS + 1);
-  } finally {
-    a.ws.close();
-  }
-});
-
-test.each(["undo", "redo"] as const)("oversized grouped %s leaves the board and its history step intact", async (direction) => {
-  const board = `limit-${direction}`;
-  const a = await session(`a-${board}`);
-  const b = await session(`b-${board}`, []);
-  const note = "é".repeat(1_100_000);
-  expect(note.length * 2).toBeLessThan(MAX_MESSAGE_BYTES);
-  expect(Buffer.byteLength(note) * 2).toBeGreaterThan(MAX_MESSAGE_BYTES);
-  const data = (id: string, text: string) => set(id, { customData: { note: text } });
+  const b = await session(`${board}-peer`, []);
   try {
     await subscribe(a, board);
     await subscribe(b, board);
-    await tx(b, board, [create("one"), create("two")]);
-    if (direction === "undo") {
-      for (const id of ["one", "two"]) await tx(b, board, [data(id, note)]);
-    }
-    for (const id of ["one", "two"])
-      await tx(a, board, [data(id, direction === "undo" ? "small" : note)], { undoGroup: "group" });
-    if (direction === "redo") await step(a, board, "undo");
+    await tx(a, board, [create("old")]);
+    const group = { undoGroup: "batch" };
+    await tx(
+      a,
+      board,
+      Array.from({ length: MAX_OPS }, (_, i) => create(`item-${i}`)),
+      group,
+    );
+    await tx(a, board, [create("last")], group);
+    await tx(a, board, [set("old", { x: 1 })]);
+    await step(a, board, "undo");
+    const peer = await tx(b, board, [set("old", { x: 2 })]);
+    await a.next((m) => m.type === "delta" && m.rev === peer.rev, "peer delta");
+    const before = boards.revision(board);
+    const { history, after } = await step(a, board, "undo");
+    expect(after.map((m) => m.type)).toEqual(["history"]);
+    expect(history).toMatchObject({ canUndo: true, canRedo: true, error: expect.stringContaining(`${MAX_OPS} ops`) });
+    expect(history.skip).toMatchObject({ direction: "undo", guard: expect.any(String) });
+    expect(boards.revision(board)).toEqual(before);
+    expect(boards.info(board).elements).toBe(MAX_OPS + 2);
 
-    const row = boards.revision(board)!;
-    // Drain the writer's deltas before verifying that the rejected step publishes nothing.
-    await b.next((m) => m.type === "delta" && m.rev === row.rev, "last committed delta");
-    const store = boards.read(board).canon;
-    const receipts = store.audit(board, 0, 20).map((t) => t.txId);
-    const storedBefore = [store.element(board, "one"), store.element(board, "two")];
-    const mark = b.inbox.length;
-    const rejected = await step(a, board, direction);
-    expect(rejected.after.map((m) => m.type)).toEqual(["history"]);
-    expect(serverMessageProblems(rejected.history)).toEqual([]);
-    expect(rejected.history).toMatchObject({
-      canUndo: direction === "undo",
-      canRedo: direction === "redo",
-      error: expect.stringContaining(`${MAX_MESSAGE_BYTES} bytes`),
-    });
-    expect(rejected.history.error).toContain("make smaller edits manually");
-    expect(boards.revision(board)).toEqual(row);
-    expect(store.audit(board, 0, 20).map((t) => t.txId)).toEqual(receipts);
-    expect([store.element(board, "one"), store.element(board, "two")]).toEqual(storedBefore);
-    b.send({ type: "ping", t: 1 });
-    await b.next((m) => m.type === "pong", "peer pong", mark);
-    expect(b.inbox.slice(mark).map((m) => m.type)).toEqual(["pong"]);
-
-    // Once a later writer owns one field, the retained step may revert the other within the limit.
-    await tx(b, board, [data("one", "peer")]);
-    const retried = await step(a, board, direction);
-    expect(retried.history).not.toHaveProperty("error");
-    expect(retried.after.map((m) => m.type)).toEqual(["delta", "history"]);
-    expect(stored(board, "one")?.customData).toEqual({ note: "peer" });
-    expect(stored(board, "two")?.customData).toEqual({ note });
+    // All redo ops are owned by the peer now. Consuming the redo changes history at the same revision.
+    const redo = await step(a, board, "redo");
+    expect(redo.after.map((m) => m.type)).toEqual(["history"]);
+    expect(redo.history).toEqual({ type: "history", board, canUndo: true, canRedo: false });
+    expect(boards.revision(board)).toEqual(before);
+    const stale = await step(a, board, "undo", skipGuard(history));
+    expect(stale.history).toMatchObject({ canUndo: true, canRedo: false, error: expect.any(String) });
+    const retried = await step(a, board, "undo");
+    expect(retried.history.error).toContain(`${MAX_OPS} ops`);
+    const skipped = await step(a, board, "undo", skipGuard(retried.history));
+    expect(skipped.after.map((m) => m.type)).toEqual(["history"]);
+    expect(skipped.history).toEqual({ type: "history", board, canUndo: true, canRedo: false });
+    expect(boards.revision(board)).toEqual(before);
+    expect(boards.info(board).elements).toBe(MAX_OPS + 2);
+    await step(a, board, "undo");
+    expect(stored(board, "old")?.isDeleted).toBe(true);
+    expect(stored(board, "last")?.isDeleted).toBe(false);
   } finally {
     a.ws.close();
     b.ws.close();
   }
 });
+
+test.each(["undo", "redo"] as const)(
+  "oversized grouped %s stays retryable after a peer edit",
+  async (direction) => {
+    const board = `limit-${direction}`;
+    const a = await session(`a-${board}`);
+    const b = await session(`b-${board}`, []);
+    expect(largeNote.length * 2).toBeLessThan(MAX_MESSAGE_BYTES);
+    expect(Buffer.byteLength(largeNote) * 2).toBeGreaterThan(MAX_MESSAGE_BYTES);
+    try {
+      await subscribe(a, board);
+      await subscribe(b, board);
+      await writeOversizedGroup(a, b, board, direction);
+      if (direction === "redo") await step(a, board, "undo");
+
+      const row = boards.revision(board)!;
+      // Drain the writer's deltas before verifying that the rejected step publishes nothing.
+      await b.next((m) => m.type === "delta" && m.rev === row.rev, "last committed delta");
+      const store = boards.read(board).canon;
+      const receipts = store.audit(board, 0, 20).map((t) => t.txId);
+      const storedBefore = [store.element(board, "one"), store.element(board, "two")];
+      const mark = b.inbox.length;
+      const rejected = await step(a, board, direction);
+      expect(rejected.after.map((m) => m.type)).toEqual(["history"]);
+      expect(serverMessageProblems(rejected.history)).toEqual([]);
+      expect(rejected.history).toMatchObject({
+        canUndo: direction === "undo",
+        canRedo: direction === "redo",
+        error: expect.stringContaining(`${MAX_MESSAGE_BYTES} bytes`),
+      });
+      expect(rejected.history.skip).toMatchObject({ direction, guard: expect.any(String) });
+      expect(boards.revision(board)).toEqual(row);
+      expect(store.audit(board, 0, 20).map((t) => t.txId)).toEqual(receipts);
+      expect([store.element(board, "one"), store.element(board, "two")]).toEqual(storedBefore);
+      b.send({ type: "ping", t: 1 });
+      await b.next((m) => m.type === "pong", "peer pong", mark);
+      expect(b.inbox.slice(mark).map((m) => m.type)).toEqual(["pong"]);
+
+      // Once a later writer owns one field, the retained step may revert the other within the limit.
+      await tx(b, board, [setNote("one", "peer")]);
+      await a.next((m) => m.type === "delta" && m.rev === row.rev + 1, "peer delta");
+      const stale = await step(a, board, direction, skipGuard(rejected.history));
+      expect(stale.after.map((m) => m.type)).toEqual(["history"]);
+      expect(stale.history).toMatchObject({
+        canUndo: direction === "undo",
+        canRedo: direction === "redo",
+        error: expect.any(String),
+      });
+      expect(stale.history).not.toHaveProperty("skip");
+      const retried = await step(a, board, direction);
+      expect(retried.history).not.toHaveProperty("error");
+      expect(retried.after.map((m) => m.type)).toEqual(["delta", "history"]);
+      expect(stored(board, "one")?.customData).toEqual({ note: "peer" });
+      expect(stored(board, "two")?.customData).toEqual({ note: largeNote });
+    } finally {
+      a.ws.close();
+      b.ws.close();
+    }
+  },
+);
+
+test.each(["undo", "redo"] as const)(
+  "skipping oversized %s exposes the next small step without changing the board",
+  async (direction) => {
+    const board = `skip-${direction}`;
+    const a = await session(`${board}-a`);
+    const b = await session(`${board}-b`);
+    const other = `${board}-other`;
+    const opposite = direction === "undo" ? "redo" : "undo";
+    try {
+      await subscribe(a, board);
+      await subscribe(b, board);
+      await subscribe(a, other);
+      await tx(a, other, [create("other")]);
+      await tx(a, board, [create("old")]);
+      await writeOversizedGroup(a, b, board, direction);
+      await tx(a, board, [create("new")]);
+      if (direction === "redo") {
+        for (let i = 0; i < 3; i++) expect((await step(a, board, "undo")).history.error).toBeUndefined();
+      }
+      await step(a, board, direction);
+      const row = boards.revision(board);
+      if (!row) throw new Error("Expected a committed board");
+      await b.next((m) => m.type === "delta" && m.rev === row.rev, "last committed delta");
+      const mark = b.inbox.length;
+      const store = boards.read(board).canon;
+      const before = store.elements(board);
+      const audit = store.audit(board, 0, 20);
+      const rejected = await step(a, board, direction);
+      expect(rejected.history).toMatchObject({
+        canUndo: true,
+        canRedo: true,
+        error: expect.stringContaining(`${MAX_MESSAGE_BYTES} bytes`),
+      });
+      const guard = skipGuard(rejected.history);
+      for (const attempt of [
+        await step(a, board, opposite, guard),
+        await step(a, other, direction, guard),
+        await step(b, board, direction, guard),
+      ]) {
+        expect(attempt.after.map((m) => m.type)).toEqual(["history"]);
+        expect(attempt.history.error).toBeDefined();
+        expect(attempt.history.skip).toBeUndefined();
+      }
+
+      const skipped = await step(a, board, direction, guard);
+      expect(skipped.after.map((m) => m.type)).toEqual(["history"]);
+      expect(skipped.history).toEqual({ type: "history", board, canUndo: true, canRedo: true });
+      const replay = await step(a, board, direction, guard);
+      expect(replay.history).toMatchObject({ canUndo: true, canRedo: true, error: expect.any(String) });
+      expect(boards.revision(board)).toEqual(row);
+      expect(store.elements(board)).toEqual(before);
+      expect(store.audit(board, 0, 20)).toEqual(audit);
+      expect(stored(other, "other")?.isDeleted).toBe(false);
+      b.send({ type: "ping" });
+      await b.next((m) => m.type === "pong", "peer pong", mark);
+      expect(b.inbox.slice(mark).map((m) => m.type)).toEqual(["history", "pong"]);
+
+      const next = await step(a, board, direction);
+      expect(next.history).toEqual({
+        type: "history",
+        board,
+        canUndo: direction === "redo",
+        canRedo: direction === "undo",
+      });
+      expect(next.after.map((m) => m.type)).toEqual(["delta", "history"]);
+      expect(stored(board, direction === "undo" ? "old" : "new")?.isDeleted).toBe(direction === "undo");
+    } finally {
+      a.ws.close();
+      b.ws.close();
+    }
+  },
+);
 
 test(`the undo stack keeps the last ${UNDO_DEPTH} steps`, async () => {
   const a = await session("deep");

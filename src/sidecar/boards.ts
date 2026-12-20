@@ -32,7 +32,7 @@ import {
   tooManyOps,
 } from "../protocol/index.ts";
 import { Metrics } from "./metrics.ts";
-import { BoardUndo } from "./undo.ts";
+import { BoardUndo, type Direction } from "./undo.ts";
 
 /** A v2 session subscribed to a board: it receives protocol v2 frames (JSON text). */
 export interface V2Sub {
@@ -783,15 +783,22 @@ class Live extends BoardView {
 
   /**
    * Undoes (or redoes) the session's client's last step as a new transaction from that client, published like any
-   * commit (a delta to every v2 subscriber, the requester included: it has no client tx id to ack). Answers history.
+   * commit (a delta to every v2 subscriber, the requester included: it has no client tx id to ack).
+   * With a guard, only skips the refused history entry. Both paths answer history.
    */
-  v2Undo(sub: V2Sub, from: "undo" | "redo"): Promise<ServerMessageV2> {
-    return this.run(() => this.v2UndoNow(sub, from));
+  v2Undo(sub: V2Sub, from: Direction, guard?: string): Promise<ServerMessageV2> {
+    return this.run(() => this.v2UndoNow(sub, from, guard));
   }
 
-  private v2UndoNow(sub: V2Sub, from: "undo" | "redo"): ServerMessageV2 {
+  private v2UndoNow(sub: V2Sub, from: Direction, guard?: string): ServerMessageV2 {
     const client = sub.client.id;
     const undo = this.history?.undo;
+    if (guard !== undefined) {
+      if (!undo?.skip(client, from, guard))
+        return { ...historyFrame(this.id, client, undo), error: "History skip expired. Request undo or redo again." };
+      if (undo.empty) this.history = undefined;
+      return historyFrame(this.id, client, this.history?.undo);
+    }
     const step = undo?.peek(client, from);
     if (!undo || !step) return historyFrame(this.id, client, undo);
     const { ops, conflict } = step;
@@ -806,11 +813,8 @@ class Live extends BoardView {
       if (!out.ok) {
         this.metrics.rejected++;
         this.log(`${this.id} ${from} for ${client} failed: ${out.message}`);
-        const error =
-          out.code === "too_large"
-            ? `${out.message}. The step was kept and blocks earlier steps on this stack. It may never fit. You can make smaller edits manually.`
-            : out.message;
-        return { ...historyFrame(this.id, client, undo), error };
+        const skip = out.code === "too_large" ? undo.refuse(client, from) : undefined;
+        return { ...historyFrame(this.id, client, undo), error: out.message, ...(skip ? { skip } : {}) };
       }
       undo.done(client, from, inverse);
       this.publish(out);
@@ -1243,11 +1247,11 @@ export class Registry {
     return live.v2Transact(sub, m);
   }
 
-  /** Server undo or redo for a session with the `server-undo` cap; answers its history. */
-  v2Undo(sub: V2Sub, id: string, from: "undo" | "redo"): Promise<ServerMessageV2> {
+  /** Server undo, redo, or an explicit skip for a session with the `server-undo` cap. */
+  v2Undo(sub: V2Sub, id: string, from: Direction, guard?: string): Promise<ServerMessageV2> {
     const live = this.live.get(id);
     if (!live?.v2.has(sub)) return Promise.reject(new BoardError(`Subscribe to ${id} first`, 409));
-    return live.v2Undo(sub, from);
+    return live.v2Undo(sub, from, guard);
   }
 
   /** The session's undo and redo buttons on a board. */

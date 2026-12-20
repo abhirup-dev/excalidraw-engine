@@ -14,9 +14,9 @@
 // - a restore (the undo of a delete) only revives a tombstone this client made;
 // - a block op applies only while the block is still as the step left it.
 // What survives the filter still applies; a step with nothing left is consumed and changes nothing.
-import type { FieldClock, FieldClocks, Store } from "../core/store.ts";
+import type { BoardRow, FieldClock, FieldClocks, Store } from "../core/store.ts";
 import type { Ack, Op } from "../core/tx.ts";
-import { applySet, type CanonicalElement, type DiagramBlock, setNames } from "../protocol/index.ts";
+import { applySet, type CanonicalElement, type DiagramBlock, type HistorySkip, setNames } from "../protocol/index.ts";
 
 /** At most this many undo steps per client and board; the oldest is dropped. */
 export const UNDO_DEPTH = 100;
@@ -42,9 +42,11 @@ interface Stacks {
   redo: Step[];
   /** The undoGroup of the last transaction, while the next one can still join its step. */
   open: string | undefined;
+  /** The latest size refusal, valid only until these stacks or the board change. */
+  refused?: HistorySkip & Pick<BoardRow, "epoch" | "rev" | "gcRev">;
 }
 
-export type Direction = "undo" | "redo";
+export type Direction = HistorySkip["direction"];
 
 const blockKey = (b: DiagramBlock | null | undefined): string | null =>
   b ? JSON.stringify({ id: b.id, source: b.source, x: b.x, y: b.y, members: b.members }) : null;
@@ -190,6 +192,7 @@ export class BoardUndo {
   recorded(client: string, inv: Inverse | null, group?: string): void {
     if (!inv?.ops.length) return;
     const s = this.of(client);
+    delete s.refused;
     s.redo = [];
     const step = this.step(inv);
     const top = s.undo.at(-1);
@@ -213,10 +216,31 @@ export class BoardUndo {
     return step ? this.guarded(client, step) : null;
   }
 
-  /** Consume the step after it succeeds or its guarded ops are all skipped. */
+  /** Offer recovery only after an attempted top step was refused for size. */
+  refuse(client: string, direction: Direction): HistorySkip | undefined {
+    const s = this.stacks.get(client);
+    const row = this.store.board(this.board);
+    if (!s?.[direction].length || !row || row.archived) return;
+    const skip = { direction, guard: crypto.randomUUID() };
+    s.refused = { ...skip, epoch: row.epoch, rev: row.rev, gcRev: row.gcRev };
+    return skip;
+  }
+
+  skip(client: string, direction: Direction, guard: string): boolean {
+    const refused = this.stacks.get(client)?.refused;
+    if (refused?.guard !== guard || refused.direction !== direction) return false;
+    const row = this.store.board(this.board);
+    if (!row || row.archived || row.epoch !== refused.epoch || row.rev !== refused.rev || row.gcRev !== refused.gcRev)
+      return false;
+    this.done(client, direction, null);
+    return true;
+  }
+
+  /** Consume the step after it succeeds, has no eligible ops, or is explicitly skipped. */
   done(client: string, from: Direction, inv: Inverse | null): void {
     const s = this.stacks.get(client);
     if (!s?.[from].pop()) return;
+    delete s.refused;
     s.open = undefined;
     if (inv?.ops.length) this.push(s[from === "undo" ? "redo" : "undo"], this.step(inv));
     if (!s.undo.length && !s.redo.length) this.stacks.delete(client);
