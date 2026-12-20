@@ -15,7 +15,8 @@ async function call(path: string, body?: unknown): Promise<Record<string, unknow
 }
 test("HTTP and sockets share the revision, transaction replay and dry-run boundary", async () => {
   await call("api", {});
-  const tx = { id: "one", ifRev: 0, ops: [{ op: "create", element: rect("card") }] };
+  const { epoch, rev } = await call("api/status");
+  const tx = { id: "one", ifEpoch: epoch, ifRev: rev, ops: [{ op: "create", element: rect("card") }] };
   expect(await call("api/tx", { ...tx, dryRun: true })).toMatchObject({ rev: 0, dryRun: true, touched: ["card"] });
   expect(await call("api/status")).toMatchObject({ rev: 0, elements: 0 });
   expect(await call("api/tx", tx)).toMatchObject({ rev: 1, touched: ["card"] });
@@ -29,6 +30,42 @@ test("HTTP and sockets share the revision, transaction replay and dry-run bounda
   expect(await call("api/wait?since=1&timeout=1")).toMatchObject({ rev: 1, timedOut: true });
   expect(await call("api/changes?since=-1")).toMatchObject({ status: 400 });
 });
+test("HTTP revision guards require an epoch after archive and restore preserve the revision", async () => {
+  const board = "recovered";
+  expect(await call(board, {})).toMatchObject({ status: 201 });
+  expect(await call(board + "/add", { id: "seed", element: rect("keep") })).toMatchObject({ rev: 1 });
+  const before = await call(board + "/status");
+  expect((await fetch(root + board, { method: "DELETE" })).status).toBe(200);
+  expect(await call(board + "/restore", {})).toMatchObject({ status: 200 });
+  const current = await call(board + "/status");
+  expect(current.rev).toBe(before.rev);
+  expect(current.epoch).not.toBe(before.epoch);
+
+  const tx = { id: "delete-keep", ifRev: before.rev, ops: [{ op: "delete", ids: ["keep"] }] };
+  expect(await call(board + "/tx", tx)).toMatchObject({
+    status: 409,
+    code: "precondition_required",
+    epoch: current.epoch,
+    rev: current.rev,
+  });
+  expect(await call(board + "/tx", { ...tx, ifEpoch: before.epoch })).toMatchObject({
+    status: 409,
+    code: "precondition_failed",
+  });
+  expect(await call(board + "/delete", { id: "shorthand-delete", target: "keep", ifRev: before.rev })).toMatchObject({
+    status: 409,
+    code: "precondition_required",
+  });
+  expect(await call(board + "/get?id=keep")).toMatchObject({
+    status: 200,
+    rev: before.rev,
+    element: { id: "keep" },
+  });
+  expect(
+    await call(board + "/update", { id: "move", target: "keep", fields: { x: 20 }, ifEpoch: current.epoch }),
+  ).toMatchObject({ status: 200, rev: 2 });
+});
+
 test("shorthand previews include derived labels, notify waiters only on commit and survive replay", async () => {
   await call("draft", {});
   const frames: string[] = [];
@@ -205,8 +242,9 @@ test("public HTTP guide examples execute on a fresh board and reject stale histo
   const examples = [...guide.matchAll(/```json\n([^\n]+)\n```/g)].map((m) => JSON.parse(m[1]!));
   expect(examples).toHaveLength(2);
   expect(await call("guide", {})).toMatchObject({ status: 201 });
-  const { epoch, rev } = await call("guide/describe");
-  const add = { ...examples[0], ifEpoch: epoch, ifRev: rev };
+  const { epoch } = await call("guide/describe");
+  for (const example of examples) expect(example.ifEpoch).toBe("E");
+  const add = { ...examples[0], ifEpoch: epoch };
   expect(await call("guide/add", { ...add, dryRun: true })).toMatchObject({ rev: 0, dryRun: true, touched: ["card"] });
   expect(await call("guide/add", add)).toMatchObject({ rev: 1, touched: ["card"] });
   expect(await call("guide/add", add)).toMatchObject({ rev: 1, duplicate: true });

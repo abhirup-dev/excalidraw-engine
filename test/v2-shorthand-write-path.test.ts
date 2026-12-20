@@ -132,12 +132,13 @@ test("web edits and shorthand reads never build a Board, and only fresh shorthan
       id: "web-move",
       ops: [{ op: "set", id: "x", fields: { x: 99 } }],
     });
-    const update = (id: string, ifRev?: number) =>
+    const ifEpoch = boards.revision(board)?.epoch;
+    const update = (id: string, ifRev: number) =>
       agentApi(
         boards,
         new Request(`http://localhost/v2/boards/${board}/update`, {
           method: "POST",
-          body: JSON.stringify({ id, ifRev, target: "x", fields: { y: 7 } }),
+          body: JSON.stringify({ id, ifEpoch, ifRev, target: "x", fields: { y: 7 } }),
         }),
         board,
         "update",

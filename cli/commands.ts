@@ -204,6 +204,10 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
       }
     }
   }
+  check(
+    b.ifRev === undefined || (typeof b.ifEpoch === "string" && b.ifEpoch.length > 0),
+    "Supply --if-epoch E with --if-rev N, or ifEpoch with ifRev in a transaction",
+  );
   if (cmd === "screenshot") {
     b.format = o.format ?? "png";
     check(["png", "svg"].includes(String(b.format)), "Use --format png or svg");

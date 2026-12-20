@@ -50,7 +50,7 @@ test("operational endpoints count real commits and distinguish full and delta su
       fetch(base + "/boards/metrics/tx", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id, ifRev: 0, ops: [{ op: "create", element: rect("r") }] }),
+        body: JSON.stringify({ id, ifEpoch: row.epoch, ifRev: 0, ops: [{ op: "create", element: rect("r") }] }),
       });
     expect((await post("write")).status).toBe(200);
     expect((await post("write")).status).toBe(200);

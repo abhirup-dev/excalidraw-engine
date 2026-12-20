@@ -34,7 +34,7 @@ function setup() {
 
 test("agent-only reads, long polls, previews, edits, and replays leave no Live board", async () => {
   const { boards, viewer, call } = setup();
-  await boards.lifecycle(board, "create");
+  const { epoch } = await boards.lifecycle(board, "create");
   const waiting = call("wait?since=0&timeout=1000");
   expect(boards.status()).toEqual([]);
 
@@ -45,7 +45,9 @@ test("agent-only reads, long polls, previews, edits, and replays leave no Live b
   expect(boards.status()).toEqual([]);
   expect(await (await waiting).json()).toMatchObject({ rev: 1, timedOut: false, elements: [{ id: "card" }] });
   expect(await (await call("tx", tx)).json()).toMatchObject({ rev: 1, duplicate: true });
-  expect((await call("tx", { ...tx, id: "stale", ifRev: 0 })).status).toBe(409);
+  const stale = await call("tx", { ...tx, id: "stale", ifEpoch: epoch, ifRev: 0 });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ code: "precondition_failed" });
   expect((await call("camera", { action: "fit" })).status).toBe(409);
 
   for (const path of ["status", "snapshot", "export", "get?id=card", "describe", "search", "blocks", "snapshots"])

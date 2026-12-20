@@ -127,11 +127,9 @@ test("a mixed patch is one atomic transaction; stale guards and replays change n
   expect((await get(board, "get?id=e")).http).toBe(404);
 
   // A stale revision is refused before the edit runs.
-  expect(await ask("POST", `${base(board)}/patch`, { ...mixed, id: "stale", ifRev: 1 })).toMatchObject({
-    http: 409,
-    code: "precondition_failed",
-    rev: before,
-  });
+  expect(
+    await ask("POST", `${base(board)}/patch`, { ...mixed, id: "stale", ifEpoch: seed.epoch, ifRev: 1 }),
+  ).toMatchObject({ http: 409, code: "precondition_failed", rev: before });
   // The same request again is its receipt, not a second edit: nothing is applied and nothing is reported again.
   const replay = await ask("POST", `${base(board)}/patch`, mixed);
   expect(replay).toMatchObject({ http: 200, rev: 2, duplicate: true });
@@ -642,10 +640,12 @@ test("HTTP commands reject malformed envelopes before edits and preserve element
   }
   expect(await rev(board)).toBe(0);
   const customData = { plugin: { enabled: false, points: [1, 2] } };
-  expect(await post(board, "add", { element: rect("e", 0, { customData }), ifRev: 0 })).toMatchObject({ http: 200 });
+  expect(await post(board, "add", { element: rect("e", 0, { customData }), ...(await guards(board)) })).toMatchObject({
+    http: 200,
+  });
   expect(await get(board, "get?id=e")).toMatchObject({ element: { customData } });
   const ops = [{ op: "delete", ids: ["e"] }];
-  expect(await post(board, "tx", { ops, ifRev: 1 })).toMatchObject({ http: 200, rev: 2 });
+  expect(await post(board, "tx", { ops, ...(await guards(board)) })).toMatchObject({ http: 200, rev: 2 });
   expect((await get(board, "get?id=e")).http).toBe(404);
 });
 

@@ -111,6 +111,6 @@ ${rows ? `<ul>\n${rows}\n</ul>` : "<p>No boards yet. Create one with <code>excal
 }
 
 export function parseDiscussion(data: string): DiscussionMessage {
-  if (data.length > MAX_REVIEW) throw new Error("Invalid discussion");
+  if (Buffer.byteLength(data, "utf8") > MAX_REVIEW) throw new Error("Invalid discussion");
   return discussionMessageSchema.parse(JSON.parse(data));
 }

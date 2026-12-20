@@ -17,6 +17,7 @@ import { parseQuery } from "./query-schema.ts";
 import type { Registry } from "./boards.ts";
 
 type Body = Record<string, unknown>;
+const nackStatus: Record<string, number> = { precondition_failed: 409, not_found: 404, too_large: 413 };
 const error = (status: number, code: string, message: string, extra: Body = {}) =>
   Response.json({ code, message, ...extra }, { status });
 
@@ -239,23 +240,6 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       }
     }
     if (req.method !== "POST") return error(405, "invalid", "Expected POST");
-    if (action === "camera" || action === "screenshot") {
-      try {
-        const o = readBody(await req.text());
-        if (action === "camera") return Response.json(await boards.camera(id, o));
-        const board = boards.read(id);
-        return Response.json({
-          success: true,
-          ...(await screenshot(
-            board.shorthandElements().map((el) => board.withImage(el)),
-            o,
-          )),
-        });
-      } catch (e) {
-        const { status, message } = failure(e);
-        return Response.json({ success: false, error: message }, { status });
-      }
-    }
     // A portable scene includes base64 raster data. Leave ordinary messages at
     // the protocol limit and bound the wire bytes even for chunked requests.
     const limit = ["import", "replace", "append", "patch"].includes(action) ? 32 * 1024 * 1024 : MAX_MESSAGE_BYTES;
@@ -274,9 +258,27 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       }
       chunks.push(value);
     }
+    const text = Buffer.concat(chunks, size).toString("utf8");
+    if (action === "camera" || action === "screenshot") {
+      try {
+        const o = readBody(text);
+        if (action === "camera") return Response.json(await boards.camera(id, o));
+        const board = boards.read(id);
+        return Response.json({
+          success: true,
+          ...(await screenshot(
+            board.shorthandElements().map((el) => board.withImage(el)),
+            o,
+          )),
+        });
+      } catch (e) {
+        const { status, message } = failure(e);
+        return Response.json({ success: false, error: message }, { status });
+      }
+    }
     let raw: unknown;
     try {
-      raw = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+      raw = JSON.parse(text);
     } catch {
       return error(400, "invalid", "Expected JSON");
     }
@@ -288,6 +290,8 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     )
       return error(409, "precondition_required", "Supply both ifEpoch and ifRev, or force", meta);
     const b = parseRequest(commandSchema, raw);
+    if (b.ifRev !== undefined && b.ifEpoch === undefined)
+      return error(409, "precondition_required", "Supply ifEpoch with ifRev", meta);
     const ops = action === "tx" ? b.ops : [];
     if (action === "tx") {
       const problem = opsProblem(ops);
@@ -321,20 +325,17 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
         ...(inlineImages ? { inlineImages } : {}),
       },
     );
-    if (result.type === "nack")
-      return error(
-        result.code === "precondition_failed" ? 409 : result.code === "not_found" ? 404 : 400,
-        result.code,
-        result.message,
-        {
-          rev: result.rev,
-          epoch: boards.revision(id)?.epoch,
-          changes:
-            result.code === "precondition_failed" && b.ifRev !== undefined && (!b.ifEpoch || b.ifEpoch === row.epoch)
-              ? boards.read(id).agentState(Number(b.ifRev))
-              : undefined,
-        },
-      );
+    if (result.type === "nack") {
+      const epoch = boards.revision(id)?.epoch;
+      return error(nackStatus[result.code] ?? 400, result.code, result.message, {
+        rev: result.rev,
+        epoch,
+        changes:
+          result.code === "precondition_failed" && b.ifRev !== undefined && b.ifEpoch === epoch
+            ? boards.read(id).agentState(b.ifRev)
+            : undefined,
+      });
+    }
     if (result.type !== "ack") throw Error("Missing transaction receipt");
     const touched = result.elements.map((e) => e.id);
     const warnings: string[] = [];

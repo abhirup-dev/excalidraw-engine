@@ -57,6 +57,16 @@ test("read-only home, scoped help, output formats and validation before IO", asy
       expect(r.err).toBe("");
       expect(JSON.parse(r.text)).toMatchObject({ code: "usage" });
     }
+    const tx = JSON.stringify({ ifRev: 0, ops: [{ op: "delete", ids: ["box"] }] });
+    for (const args of [
+      ["delete", "box", "--if-rev", "0"],
+      ["apply", tx],
+    ]) {
+      const r = await run([...args, "--board", "x", "--json"], "", "board", trap.url.origin);
+      expect(r.code).toBe(2);
+      expect(JSON.parse(r.text)).toMatchObject({ code: "usage" });
+      expect(r.text).toContain("ifEpoch");
+    }
     const h = await run(["update", "--help"], "", "board", trap.url.origin);
     expect(h.text).toContain("--if-rev");
     expect(h.text).not.toContain("--force");
@@ -71,13 +81,18 @@ test("executable dry-run, conflicts, recovery and byte-clean legacy output", asy
   const list = await run(["list", "--fields", "id", "--json"]);
   expect(JSON.parse(list.text).boards).toEqual([{ id: "axi" }]);
   const element = JSON.stringify({ id: "card", type: "rectangle", x: 0, y: 0 });
-  const args = ["add", "-", ...scope, "--if-rev", "0", "--tx-id", "edit"];
+  const { epoch } = JSON.parse((await run(["describe", ...scope, "--json"])).text);
+  const args = ["add", "-", ...scope, "--if-rev", "0", "--if-epoch", epoch, "--tx-id", "edit"];
   expect(decode((await run([...args, "--dry-run"], element)).text)).toMatchObject({ rev: 0, dryRun: true });
   expect(decode((await run(args, element)).text)).toMatchObject({ rev: 1, touched: ["card"] });
-  const stale = await run(["delete", "card", ...scope, "--if-rev", "0", "--json"]);
+  const stale = await run(["delete", "card", ...scope, "--if-rev", "0", "--if-epoch", epoch, "--json"]);
   expect(stale.code).toBe(1);
   expect(JSON.parse(stale.text).code).toBe("precondition_failed");
   expect(stale.text).toContain("board describe --target " + origin + " --board axi");
+  const apply = JSON.stringify({ ifRev: 1, ops: [{ op: "delete", ids: ["card"] }] });
+  const preview = await run(["apply", apply, ...scope, "--if-epoch", epoch, "--dry-run", "--json"]);
+  expect(preview.code).toBe(0);
+  expect(JSON.parse(preview.text)).toMatchObject({ rev: 1, dryRun: true, touched: ["card"] });
   expect(decode((await run(["board", "status", ...scope], "", "excalidraw")).text)).toMatchObject({ rev: 1 });
   const longText = "alpha ".repeat(200);
   expect(

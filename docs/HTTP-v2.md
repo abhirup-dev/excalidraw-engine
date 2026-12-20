@@ -22,13 +22,13 @@ shorthand receipt the CLI expects. Stop before sending any edits in that case.
 2. Read `GET /v2/boards/guide/describe`. Keep its `epoch` and `rev` together.
    It also returns elements with agent shorthand, blocks, open comments and
    the last human edit time. Use `GET /v2/boards/guide/get?id=card` for one element.
-3. Add the epoch as `ifEpoch` to the following body and post it to
+3. Replace `E` with the epoch from describe and post the following body to
    `/v2/boards/guide/add`. Add `dryRun: true` to preview without committing.
    The preview reports touched IDs and warnings at revision 0. Send the
    original body to commit revision 1.
 
 ```json
-{"id":"insert-card","ifRev":0,"element":{"id":"card","type":"rectangle","x":20,"y":20,"width":120,"height":60}}
+{"id":"insert-card","ifEpoch":"E","ifRev":0,"element":{"id":"card","type":"rectangle","x":20,"y":20,"width":120,"height":60}}
 ```
 
 4. Post the next body with the same `ifEpoch` to `/v2/boards/guide/tx`.
@@ -36,7 +36,7 @@ shorthand receipt the CLI expects. Stop before sending any edits in that case.
    [operation reference](PROTOCOL-v2.md) for fields and outcomes.
 
 ```json
-{"id":"move-card","ifRev":1,"ops":[{"op":"set","id":"card","fields":{"x":90}}]}
+{"id":"move-card","ifEpoch":"E","ifRev":1,"ops":[{"op":"set","id":"card","fields":{"x":90}}]}
 ```
 
 The receipt includes `board`, `epoch`, `rev`, transaction `id`, `results`,
@@ -70,15 +70,19 @@ Invalid requests return 400. Agent errors include `code` and `message`.
 
 ## Other writes
 
-Send a unique request `id` and both guards with each edit. POST `update`
+Send a unique request `id` with each edit. Any HTTP edit with `ifRev`
+must include `ifEpoch` from the same read. A revision-only guard returns
+409 `precondition_required`. Ordinary edits accept an epoch-only guard
+or can omit both guards. POST `update`
 with `target` and `fields`, `delete` with `target`, `arrange` with `moves`
 containing id, x and y, or `block` with `target` and Mermaid `source`.
 POST `snapshot` with `name` to save. POST `restore-snapshot` with `name`,
 `clear`, or `replace` and `import` with `elements`, optional `blocks` and
 `files`. These four destructive operations require both `ifEpoch` and `ifRev` from
-the same read. For example, submit `{"id":"clear-1","ifEpoch":"E","ifRev":2}`
-to `clear` after replacing E with the current epoch. An incomplete pair returns
-409 `precondition_required`. Only use `force: true` for intentional unconditional writes. Upload image bytes to `POST /b/ID/files?fileId=F` before using
+the same read or explicit `force: true` for an intentional unconditional write.
+For example, submit `{"id":"clear-1","ifEpoch":"E","ifRev":2}` to `clear`
+after replacing E with the current epoch. Upload image bytes to
+`POST /b/ID/files?fileId=F` before using
 `image` with an image `element` referencing F. HTTP 413 can mean the file exceeds the
 upload limit or that adding its reference would exceed the snapshot metadata budget.
 Read the response before retrying. The board revision and file mapping stay unchanged.

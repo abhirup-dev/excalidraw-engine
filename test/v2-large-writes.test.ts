@@ -351,7 +351,7 @@ test("a transaction sent as ops keeps the per-transaction limit", async () => {
   const board = await create();
   const ops = range(MAX_OPS + 1).map((i) => ({ op: "create" as const, element: complete(rect(`t${i}`, i), 1) }));
   expect(await post(board, "tx", { id: "http", ops })).toMatchObject({
-    http: 400,
+    http: 413,
     code: "too_large",
     message: `at most ${MAX_OPS} ops per transaction`,
   });
@@ -578,9 +578,9 @@ test("an unrepresentable element rolls back earlier trial chunks, files and the 
   const tooBig = { ...rect("too-big"), customData: { note: "é".repeat(MAX_MESSAGE_BYTES / 2) } };
   const body = { id: "retry-size", elements: [rect("first"), ...pics.elements, tooBig], files: pics.files };
   const preview = await post(board, "append", { ...body, dryRun: true });
-  expect(preview).toMatchObject({ http: 400, code: "too_large", rev: 0 });
+  expect(preview).toMatchObject({ http: 413, code: "too_large", rev: 0 });
   const refused = await post(board, "append", body);
-  expect(refused).toMatchObject({ http: 400, code: "too_large", rev: 0 });
+  expect(refused).toMatchObject({ http: 413, code: "too_large", rev: 0 });
   expect(store.board(board)?.rev).toBe(0);
   expect(await described(board)).toEqual([]);
   expect(blobs.files(board)).toEqual([]);
@@ -590,7 +590,7 @@ test("an unrepresentable element rolls back earlier trial chunks, files and the 
   const watch = await session("after-refusal");
   watch.send({ type: "sub", board });
   expect(await until(() => watch.ofType("snapshot")[0], "unchanged snapshot")).toMatchObject({ rev: 0, elements: [] });
-  expect(await post(board, "append", body)).toMatchObject({ http: 400, code: "too_large", rev: 0 });
+  expect(await post(board, "append", body)).toMatchObject({ http: 413, code: "too_large", rev: 0 });
   watch.send({ type: "ping", t: 19 });
   await until(() => watch.inbox.some((m) => m.type === "pong" && m.t === 19), "pong after refusal");
   expect(watch.ofType("delta")).toEqual([]);

@@ -123,7 +123,7 @@ export class Comments {
               .run(board, t.id, m.id, m.text, JSON.stringify(m.links), author, m.created, m.edited ?? null, rev, i);
         }
       }
-      if ((this.read(board).value?.length ?? 0) > MAX_REVIEW) throw Error("Discussion too large");
+      if (Buffer.byteLength(this.read(board).value ?? "", "utf8") > MAX_REVIEW) throw Error("Discussion too large");
       this.store.setRev(board, rev, at);
       this.store.recordTx({
         board,
