@@ -72,7 +72,7 @@ for(const key of Object.keys(manifest.exports)){
   const path=realpathSync(Bun.resolveSync(specifier,import.meta.dir));
   assert.ok(path.startsWith(root),specifier);
   if(key.endsWith(".css")) assert.ok((await Bun.file(path).text()).length);
-  else if(key.endsWith("/comments.ts")) {
+  else if(key.endsWith("/comments.ts") || ["./session","./excalidraw-binding","./protocol"].includes(key)) {
     const result=await Bun.build({entrypoints:[path],target:"browser"});
     assert.ok(result.success,result.logs.join("\n"));
   }

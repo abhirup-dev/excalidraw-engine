@@ -3,7 +3,7 @@ on:
   push:
     tags: ['v[0-9]*']
     branches: [abhirup/base-platform, abhirup/integrate-simplification]
-    paths: [".github/workflows/release.yml", "scripts/release*.sh", "scripts/install-release.sh", "package.json", "bun.lock", "mobile/package.json", "mobile/bun.lock", "src/excalidrawz/**"]
+    paths: [".github/workflows/release.yml", "scripts/release*.sh", "scripts/install-release.sh", "package.json", "bun.lock", "mobile/package.json", "mobile/bun.lock", "src/excalidrawz/**", "src/protocol/**", "client/session.ts"]
   workflow_dispatch:
     inputs:
       tag:
