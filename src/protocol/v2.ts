@@ -14,7 +14,8 @@ export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const SNAPSHOT_PART_ELEMENTS = 500;
 export const AUTH_TIMEOUT_MS = 10_000;
 export const PING_INTERVAL_MS = 15_000;
-export const MAX_ID_LENGTH = 128;
+import { MAX_ID_LENGTH } from "./fields.ts";
+export { MAX_ID_LENGTH };
 export const MAX_CAPS = 32;
 export const MAX_PRESENCE_IDS = 1000;
 
