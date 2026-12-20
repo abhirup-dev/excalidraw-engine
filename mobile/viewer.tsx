@@ -209,7 +209,8 @@ function launch(raw: string) {
     return <SyncStatus status={status} recoveries={recoveries} />;
   }
   function Board() {
-    const theme = useBoardTheme();
+    const systemTheme = useBoardTheme();
+    const [theme, setTheme] = React.useState<"light" | "dark" | "system">("system");
     const [ready, setReady] = React.useState(false);
     return (
       <React.Fragment>
@@ -232,10 +233,11 @@ function launch(raw: string) {
               });
               setReady(true);
             }}
-            theme={theme}
+            theme={theme === "system" ? systemTheme : theme}
+            onThemeChange={setTheme}
             handleKeyboardGlobally={true}
           >
-            <BoardMenu />
+            <BoardMenu theme={theme} />
           </Excalidraw>
           {ready && <EditorControls api={api} />}
         </div>

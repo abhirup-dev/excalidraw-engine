@@ -1,5 +1,5 @@
 // Finds a Chromium for headless browser tests on Linux and macOS, so a fresh clone needs no setup step.
-// Order: $CHROMIUM_EXECUTABLE, a system browser, the newest Playwright cache entry, else Playwright's default.
+// Explicit overrides win. On macOS Chrome's updater can keep the test pipes open after Chrome exits.
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -33,5 +33,6 @@ function playwrightCache(): string | undefined {
 /** An executable path for `chromium.launch`, or undefined to let Playwright use its own download. */
 export function chromiumExecutable(env = process.env): string | undefined {
   if (env.CHROMIUM_EXECUTABLE) return env.CHROMIUM_EXECUTABLE;
-  return SYSTEM.find((p) => existsSync(p)) ?? playwrightCache();
+  const system = SYSTEM.find((p) => existsSync(p));
+  return process.platform === "darwin" ? playwrightCache() ?? system : system ?? playwrightCache();
 }

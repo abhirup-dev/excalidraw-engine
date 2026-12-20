@@ -3,7 +3,7 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useEffect } from "react";
 
 // Keep upstream editor actions and keyboard shortcuts.
-export function BoardMenu() {
+export function BoardMenu({ theme }: { theme: "light" | "dark" | "system" }) {
   const Item = MainMenu.DefaultItems;
   return (
     <MainMenu>
@@ -15,6 +15,7 @@ export function BoardMenu() {
       <Item.Help />
       <Item.ClearCanvas />
       <MainMenu.Separator />
+      <Item.ToggleTheme allowSystemTheme theme={theme} />
       <Item.ChangeCanvasBackground />
     </MainMenu>
   );

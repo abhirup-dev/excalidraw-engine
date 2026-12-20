@@ -27,7 +27,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   if (buildDir && !process.env.BOARDS_BUILD_DIR) await rm(buildDir, { recursive: true, force: true });
-}, 20_000);
+});
 
 async function eventually<T>(label: string, read: () => Promise<T>, accept: (v: T) => unknown) {
   let value: T | undefined;
@@ -758,6 +758,11 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     await page.keyboard.press("Escape");
     await details.waitFor({ state: "hidden" });
     await button("Canvas menu").click();
+    for (const mode of ["Dark", "Light", "System"]) {
+      const radio = page.getByRole("radio", { name: new RegExp("^" + mode + " mode") });
+      await radio.click();
+      await eventually("canvas theme " + mode, () => page.evaluate(() => (window as any).reviewEditor.getAppState().theme), value => value === (mode === "Dark" ? "dark" : "light"));
+    }
     await page.getByRole("menuitem", { name: "Help" }).click();
     const close = page.getByRole("dialog", { name: "Help" }).getByRole("button", { name: "Close" });
     await close.waitFor();
