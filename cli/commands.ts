@@ -34,9 +34,9 @@ async function read(arg: string) {
 async function payload(cmd: string, pos: string[], o: Record<string, string>) {
   const b: Data = {};
   if (o["if-epoch"]) b.ifEpoch = epoch.parse(o["if-epoch"]);
-  if (cmd === "reply") {
+  if (cmd === "reply" || cmd === "comment") {
     check(b.ifEpoch, "Supply --if-epoch E from board comments");
-    return { ...b, thread: pos[0], text: pos[1] };
+    return { ...b, [cmd === "reply" ? "thread" : "target"]: pos[0], text: pos[1] };
   }
   if (o["if-rev"]) b.ifRev = number(o["if-rev"], "if-rev");
   if (o.force) b.force = true;
@@ -300,9 +300,10 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
     if (cmd === "log") {
       if (!z.object({ board: z.literal(board), entries: z.array(z.looseObject({})) }).safeParse(data).success)
         throw invalid();
-    } else if (method === "GET" || cmd === "reply") {
+    } else if (method === "GET" || cmd === "reply" || cmd === "comment") {
       if (!boardStatusSchema.safeParse(data).success || data.board !== board) throw invalid();
     }
+    if (cmd === "comment" && (!z.uuid().safeParse(data.thread).success || !z.uuid().safeParse(data.message).success)) throw invalid();
     if (cmd === "reply" && (data.thread !== pos[0] || !z.uuid().safeParse(data.message).success)) throw invalid();
     if (cmd === "camera" && !cameraSchema.safeParse(data).success) throw invalid();
     if (cmd === "create" && (data.id !== board || !boardStatusSchema.safeParse({ ...data, board: data.id }).success))
@@ -368,7 +369,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
         })),
         help: threads.length
           ? [rerun + " --full", "board reply <thread> <text> --if-epoch " + data.epoch + scope]
-          : ["No comments on this board"],
+          : ["No comments on this board", "board comment <id> <text> --if-epoch " + data.epoch + scope],
       });
       return 0;
     }

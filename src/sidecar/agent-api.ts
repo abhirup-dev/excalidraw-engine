@@ -23,9 +23,10 @@ import { type Registry, WriteTooLarge } from "./boards.ts";
 type Body = Record<string, unknown>;
 const replySchema = z.strictObject({
   thread: z.string().min(1),
-  text: z.string().regex(/\S/, "Expected nonempty reply text"),
+  text: z.string().regex(/\S/, "Expected nonempty message text"),
   ifEpoch: epoch,
 });
+const commentSchema = replySchema.omit({ thread: true }).extend({ target: z.string().min(1) });
 const nackStatus: Record<string, number> = { precondition_failed: 409, not_found: 404, too_large: 413 };
 const error = (status: number, code: string, message: string, extra: Body = {}) =>
   Response.json({ code, message, ...extra }, { status });
@@ -296,9 +297,9 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     } catch {
       return error(400, "invalid", "Expected JSON");
     }
-    if (action === "reply") {
-      const { thread, text, ifEpoch } = parseRequest(replySchema, raw);
-      const result = await boards.reply(id, thread, text, ifEpoch, restAuthor(req, peer));
+    if (action === "reply" || action === "comment") {
+      const input = action === "reply" ? parseRequest(replySchema, raw) : parseRequest(commentSchema, raw);
+      const result = await boards.postComment(id, input, restAuthor(req, peer));
       if ("code" in result)
         return error(409, result.code, result.message, { board: id, epoch: result.epoch, rev: result.rev });
       return Response.json(result);

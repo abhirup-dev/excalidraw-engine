@@ -74,7 +74,11 @@ the old cursor and read a fresh export. Equal revision numbers can refer to
 different histories. Never retry stale destructive requests with `force`.
 Invalid requests return 400. Agent errors include `code` and `message`.
 
-## Reply to a comment
+## Start or reply to a comment
+
+Use `POST comment` with `{"target":"box","text":"Check spacing","ifEpoch":"E"}`
+to start a thread on an existing element. A missing or deleted target returns 404.
+The response has the same fields as a reply, with a new thread ID.
 
 Read `GET comments` to get the thread ID and current epoch. Send
 `POST reply` with `{"thread":"T","text":"Updated the diagram.","ifEpoch":"E"}`,

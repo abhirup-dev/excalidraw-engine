@@ -11,6 +11,10 @@ test("V2 contracts match the v0.2.0 baseline", async () => {
     ...baseline,
     cli: {
       ...baseline.cli,
+      comment: {
+        usage: "board comment [options] <ID> <TEXT>",
+        flags: ["--board <ID>", "--if-epoch <ID>", "--json", "--target <URL>", "-h, --help"],
+      },
       upload: {
         usage: "board upload [options] <FILE>",
         flags: ["--board <ID>", "--json", "--target <URL>", "-h, --help"],

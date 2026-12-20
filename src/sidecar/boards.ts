@@ -599,7 +599,8 @@ class Live extends BoardView {
     });
   }
 
-  reply(threadId: string, text: string, ifEpoch: string, who: Author) {
+  postComment(input: { text: string; ifEpoch: string } & ({ thread: string } | { target: string }), who: Author) {
+    const { text, ifEpoch } = input;
     return this.run(() => {
       const row = this.canon.board(this.id);
       if (!row || row.archived) throw new BoardError("Board not found", 404);
@@ -607,13 +608,18 @@ class Live extends BoardView {
       const comments = this.core.comments;
       if (!comments) throw Error("Comments unavailable");
       const { threads, labels, version } = comments.read(this.id);
-      const thread = threads.find((thread) => thread.id === threadId);
+      if ("target" in input && this.canon.element(this.id, input.target)?.deletedAt !== null)
+        throw new BoardError("Comment target not found", 404);
+      const created = Date.now();
+      const thread = "thread" in input
+        ? threads.find((t) => t.id === input.thread)
+        : { id: crypto.randomUUID(), ids: [input.target], messages: [], resolved: false, created };
       if (!thread) throw new BoardError("Thread not found", 404);
       const message = crypto.randomUUID();
-      thread.messages.push({ id: message, text, created: Date.now(), links: [] });
+      thread.messages.push({ id: message, text, created, links: [] });
       const { ack } = this.commitComments(comments, { version, labels, ops: [{ op: "comment.put", thread }] }, who);
-      if (!ack) throw Error("Discussion changed during queued reply");
-      return { board: this.id, epoch: ack.epoch, rev: ack.rev, thread: threadId, message };
+      if (!ack) throw Error("Discussion changed during queued comment");
+      return { board: this.id, epoch: ack.epoch, rev: ack.rev, thread: thread.id, message };
     });
   }
 
@@ -1184,8 +1190,8 @@ export class Registry {
     return this.activate(args[1].board).agentTx(...args);
   }
 
-  reply(id: string, ...args: Parameters<Live["reply"]>) {
-    return this.activate(id).reply(...args);
+  postComment(id: string, ...args: Parameters<Live["postComment"]>) {
+    return this.activate(id).postComment(...args);
   }
 
   publishFile(id: string, ...args: Parameters<Live["publishFile"]>) {

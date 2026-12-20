@@ -92,6 +92,19 @@ test("board can open a link and reply as the selected agent without overwriting 
       { text: "Check me" },
       { text: "Done", author: { kind: "agent", name: "Review agent" } },
     ]);
+    await run("add", JSON.stringify({ id: "box", type: "rectangle", x: 0, y: 0 }));
+    const posted = await run("comment", "box", "Please review", "--if-epoch", initial.epoch);
+    const after = await run("comments");
+    expect(after.comments.find((t: { id: string }) => t.id === posted.thread)).toMatchObject({
+      ids: ["box"], messages: [{ id: posted.message, text: "Please review", author: { name: "Review agent" } }],
+    });
+    for (const [target, ifEpoch, status] of [["box", "stale", 409], ["missing", initial.epoch, 404]]) {
+      const res = await fetch(engine.origin + "/v2/boards/001/comment", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target, ifEpoch, text: "stale" }),
+      });
+      expect(res.status).toBe(status);
+    }
+    expect((await run("comments")).rev).toBe(after.rev);
   } finally {
     engine.stop();
     db.close();

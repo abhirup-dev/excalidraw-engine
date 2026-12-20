@@ -27,6 +27,11 @@ export const commands: Record<string, Spec> = {
   link: spec("Print the viewer address"),
   open: spec("Open the board in a browser"),
   comments: spec("List comment threads", { flags: "full", example: "--full" }),
+  comment: spec("Start a thread on an element", {
+    args: "ID TEXT",
+    flags: "if-epoch",
+    example: "box 'Check spacing' --if-epoch E",
+  }),
   reply: spec("Reply to a comment thread", {
     args: "THREAD TEXT",
     flags: "if-epoch",
@@ -110,7 +115,7 @@ const argumentsHelp: Record<string, string> = {
   ACTION: "Service action (start, stop, restart or status)",
   FILE: "Local file path",
   THREAD: "Comment thread ID",
-  TEXT: "Reply text",
+  TEXT: "Comment or reply text",
 };
 
 const words = (s: string) => s.split(" ").filter(Boolean);
