@@ -7,6 +7,7 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Session } from "../client/session.ts";
 import { run } from "../src/board/cli.ts";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { BlobStore } from "../src/core/blobs.ts";
@@ -709,26 +710,36 @@ test("fresh and stale sockets can read an indivisible historical element in its 
 
 test("legacy snapshot metadata stays on part one and has a bounded HTTP recovery path", async () => {
   const board = await create();
-  await post(board, "append", { id: "seed", elements: [rect("after")] });
-  for (const count of [1, 2]) {
-    const source = "x".repeat(count * MAX_MESSAGE_BYTES);
-    store.putBlock(board, { id: "old", source, x: 0, y: 0, members: [] }, 1);
+  const ids = range(182).map((i) => "old" + i);
+  const source = "graph TD\n A" + " ".repeat(48_000);
+  await post(board, "append", { id: "seed", elements: ids.map((id) => rect(id + ":A")) });
+  for (const count of [91, 182]) {
+    for (const id of ids.slice(count - 91, count))
+      store.putBlock(board, { id, source, x: 0, y: 0, members: [id + ":A"] }, 1);
     const peer = await session("metadata-" + count);
     try {
       peer.send({ type: "sub", board });
       await until(() => peer.ofType("snapshot").length === 2 || peer.ofType("error").length, "metadata response");
       const parts = peer.ofType("snapshot");
-      if (count === 1) {
+      if (count === 91) {
         expect(parts.map((p) => [p.blocks.length, p.elements.length])).toEqual([
-          [1, 0],
-          [0, 1],
+          [count, 0],
+          [0, ids.length],
         ]);
-        expect(parts[0]!.blocks[0]!.source.length).toBe(source.length);
+        const reader = new Session({ url: engine.url, board, client: { id: "legacy-reader", kind: "web" } });
+        try {
+          reader.start();
+          await until(() => reader.status.state === "live", "legacy metadata synced");
+          expect((await post(board, "append", { id: "next", elements: [rect("after")] })).http).toBe(200);
+          await until(() => reader.status.rev === 2, "subsequent edit received");
+        } finally {
+          reader.stop();
+        }
       } else {
         expect(parts).toHaveLength(0);
         expect(peer.ofType("error")[0]?.message).toContain("Export via HTTP");
         const exported = await get(board, "export");
-        expect((exported.blocks as { source: string }[])[0]!.source.length).toBe(source.length);
+        expect(exported.blocks).toHaveLength(count);
       }
     } finally {
       peer.ws.close();
