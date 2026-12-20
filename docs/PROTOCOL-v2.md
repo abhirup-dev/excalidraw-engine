@@ -206,6 +206,7 @@ The close code is 4000 plus an HTTP-like status: 4400 `bad_message`/`hello_requi
 | Ops per transaction | 2000 |
 | Elements per snapshot part | Up to 500, subject to the frame limit |
 | Pending output per session | 64 MiB or 2,048 frames, whichever fills first, in addition to the socket buffer. Overflow closes the connection with 4429. |
+| Stalled snapshot | Four ping intervals without a written frame or a decrease in buffered bytes close the connection with 4429 and release the snapshot. |
 | Time to send `hello` | 10 s |
 | Ping interval | 15 s |
 | Id length | 128 characters |

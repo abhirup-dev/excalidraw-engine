@@ -1,6 +1,9 @@
 // Protocol v2 sessions on ws://<host>:<port>/v2 (docs/PROTOCOL-v2.md): hello/welcome, sub with a chunked snapshot,
 // tx answered by ack or nack, deltas for everyone else's transactions. Board state, ordering and commits live in
 // the Registry (src/sidecar/boards.ts); this file is the per-socket state machine.
+//
+// A snapshot is paced by the client's reading: one captured revision stays in memory until its parts have gone out.
+// A reader that stops is closed with 4429 after STALLED_SNAPSHOT_PINGS without progress, checked on the ping.
 import {
   AUTH_TIMEOUT_MS,
   CAPS,
@@ -44,6 +47,16 @@ const actorKind = (kind: string) => (kind === "cli" || kind === "agent" ? "agent
 // Leave room for a full agent import burst after Bun first asks the session to wait for drain.
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const MAX_PENDING_FRAMES = 2048;
+// Pings without a written frame or a smaller socket buffer before a snapshot is abandoned (4429). A reader that
+// moves at all keeps going; a drain signal on its own has moved nothing. A conforming client reconnects after two
+// silent ping intervals on its own.
+export const STALLED_SNAPSHOT_PINGS = 4;
+
+/** Engine-wide v2 settings; the defaults are the sidecar's. */
+export interface V2Options {
+  /** Ping cadence in milliseconds (default PING_INTERVAL_MS). */
+  readonly pingIntervalMs?: number;
+}
 
 class Session implements V2Sub {
   readonly id = crypto.randomUUID();
@@ -63,16 +76,23 @@ class Session implements V2Sub {
   /** One snapshot at a time. Only the ordinary frames already queued may go ahead of it. */
   private snapshot: { frames: Iterator<string>; preceding: number; resolve: () => void } | undefined;
   private backpressured = false;
+  /** Output so far, and what the previous ping saw of it while a snapshot is in flight. */
+  private written = 0;
+  private stall: { written: number; buffered: number; silent: number } | undefined;
 
   constructor(
     private readonly ws: V2Socket,
     private readonly onTimeout: () => void,
     private readonly onClose: () => void,
+    pingEveryMs = PING_INTERVAL_MS,
   ) {
     const auth = setTimeout(() => {
       if (!this.hello) this.onTimeout();
     }, AUTH_TIMEOUT_MS);
-    const ping = setInterval(() => this.message({ type: "ping", t: Date.now() }), PING_INTERVAL_MS);
+    const ping = setInterval(() => {
+      this.message({ type: "ping", t: Date.now() });
+      this.checkSnapshot();
+    }, pingEveryMs);
     for (const t of [auth, ping]) (t as { unref?: () => void }).unref?.();
     this.timers.push(auth, ping as unknown as ReturnType<typeof setTimeout>);
   }
@@ -100,6 +120,7 @@ class Session implements V2Sub {
     }
     const { promise, resolve } = Promise.withResolvers<void>();
     this.snapshot = { frames, preceding: this.pending.length, resolve };
+    this.stall = { written: this.written, buffered: this.nativeBuffered(), silent: 0 };
     this.flush();
     return promise;
   }
@@ -149,7 +170,21 @@ class Session implements V2Sub {
     }
   }
 
+  /** One ping: a snapshot that has not moved since the previous ping is stalled; a few in a row end the session.
+   * Only a frame written or a smaller socket buffer is movement: a drain that produced neither has moved nothing. */
+  private checkSnapshot(): void {
+    const stall = this.stall;
+    if (!stall || this.closed) return;
+    const buffered = this.nativeBuffered();
+    const moved = this.written !== stall.written || buffered < stall.buffered;
+    stall.written = this.written;
+    stall.buffered = buffered;
+    if (moved) stall.silent = 0;
+    else if (++stall.silent >= STALLED_SNAPSHOT_PINGS) this.close(CLOSE.backpressure, "backpressure");
+  }
+
   private write(data: string): void {
+    this.written++;
     const sent = this.ws.send(data);
     if (sent === 0) {
       this.close(CLOSE.backpressure, "backpressure");
@@ -159,8 +194,12 @@ class Session implements V2Sub {
     this.backpressured = sent === -1 || this.nativeBufferFull();
   }
 
+  private nativeBuffered(): number {
+    return this.ws.getBufferedAmount?.() ?? 0;
+  }
+
   private nativeBufferFull(): boolean {
-    return (this.ws.getBufferedAmount?.() ?? 0) >= MAX_MESSAGE_BYTES;
+    return this.nativeBuffered() >= MAX_MESSAGE_BYTES;
   }
 
   message(m: ServerMessage): void {
@@ -191,6 +230,7 @@ class Session implements V2Sub {
   }
 
   private finishSnapshot(): void {
+    this.stall = undefined;
     this.snapshot?.resolve();
     this.snapshot = undefined;
   }
@@ -211,6 +251,7 @@ export class V2Server {
     private readonly boards: Registry,
     private readonly server: { readonly version: string; readonly instance: string },
     private readonly log: (msg: string) => void = () => {},
+    private readonly options: V2Options = {},
   ) {}
 
   open(ws: V2Socket, tailscale?: string): void {
@@ -218,6 +259,7 @@ export class V2Server {
       ws,
       () => this.end(ws, s, "unauthorized", `No hello within ${AUTH_TIMEOUT_MS / 1000} s`),
       () => this.close(ws),
+      this.options.pingIntervalMs,
     );
     if (tailscale) s.actor = { ...s.actor, tailscale };
     this.sessions.set(ws, s);
