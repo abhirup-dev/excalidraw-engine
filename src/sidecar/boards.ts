@@ -727,6 +727,31 @@ class Live {
         }
       }
     }
+    let capture = this.streaming;
+    if (!capture || capture.rev !== row.rev || capture.epoch !== row.epoch) {
+      capture = this.captureSnapshot(row);
+    }
+    this.metrics.full++;
+    const stream = capture.frames();
+    if (!sub.sendSnapshot) {
+      for (const wire of stream) sub.send(wire);
+      if (!sub.closed) this.v2.add(sub);
+      return;
+    }
+    const done = sub.sendSnapshot(stream);
+    if (!sub.closed) this.v2.add(sub);
+    this.streaming = capture;
+    capture.readers++;
+    return done.finally(() => {
+      if (--capture.readers === 0 && this.streaming === capture) this.streaming = undefined;
+    });
+  }
+
+  // Share the captured SQLite rows only while readers are draining this revision.
+  // A newer revision replaces the reference without changing older iterators.
+  private streaming: ReturnType<Live["captureSnapshot"]> | undefined;
+
+  private captureSnapshot(row: BoardRow) {
     const bare = this.emptySnapshot(row);
     const first = this.snapshotMetadata(bare);
     const firstBytes = Buffer.byteLength(JSON.stringify(first));
@@ -750,7 +775,6 @@ class Live {
       bytes += elementBytes + Number(part.length > 0); // JSON array separator
       part.push(element);
     }
-    this.metrics.full++;
     // Capture the revision and part boundaries before subscribing. Drains serialize one captured part at a time.
     const metrics = this.metrics;
     function* frames() {
@@ -762,19 +786,11 @@ class Live {
           elements: part,
         };
         const wire = JSON.stringify(msg);
-        parts[i] = [];
         metrics.snapshotBytes += Buffer.byteLength(wire);
         yield wire;
       }
     }
-    const stream = frames();
-    if (sub.sendSnapshot) {
-      const done = sub.sendSnapshot(stream);
-      if (!sub.closed) this.v2.add(sub);
-      return done;
-    }
-    for (const wire of stream) sub.send(wire);
-    if (!sub.closed) this.v2.add(sub);
+    return { epoch: row.epoch, rev: row.rev, readers: 0, frames };
   }
 
   changeComments(change: DiscussionChange, who: Author, epoch?: string) {

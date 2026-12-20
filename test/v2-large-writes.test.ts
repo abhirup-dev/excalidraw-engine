@@ -830,3 +830,49 @@ test("a paused TCP reader does not block healthy sockets from receiving an 80 MB
   }
   await until(() => !slowSubscribed(), "paused reader removed");
 }, 60_000);
+
+test("overlapping readers share only the same in-flight snapshot revision", async () => {
+  const board = await create();
+  const reads = spyOn(store, "elements");
+  const hold = async () => {
+    const gate = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<IterableIterator<string>>();
+    const sub: V2Sub = {
+      client: { id: "slow", kind: "web" },
+      actor: { kind: "human" },
+      send() {},
+      sendSnapshot(frames) {
+        ready.resolve(frames);
+        return gate.promise;
+      },
+    };
+    const done = boards.v2Subscribe(sub, board);
+    const frames = await ready.promise;
+    return async () => {
+      const frame = JSON.parse(frames.next().value);
+      gate.resolve();
+      await done;
+      boards.v2Unsubscribe(sub);
+      return frame;
+    };
+  };
+  try {
+    const first = await hold();
+    const before = reads.mock.calls.length;
+    const second = await hold();
+    expect(reads.mock.calls.length).toBe(before);
+    expect((await first()).elements).toEqual([]);
+    const third = await hold();
+    expect(reads.mock.calls.length).toBe(before);
+    expect((await post(board, "append", { id: "change", elements: [rect("added")] })).http).toBe(200);
+    const current = await hold();
+    expect((await second()).elements).toEqual([]);
+    expect((await third()).elements).toEqual([]);
+    expect((await current()).elements).toMatchObject([{ id: "added" }]);
+    const after = reads.mock.calls.length;
+    await (await hold())();
+    expect(reads.mock.calls.length).toBeGreaterThan(after);
+  } finally {
+    reads.mockRestore();
+  }
+});
