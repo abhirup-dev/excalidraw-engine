@@ -1,0 +1,495 @@
+// Large shorthand writes over the v2 agent API (eng-2xt.18.13). A change derived from shorthand with more ops than
+// one transaction takes (an import of 2,001 shapes; 1,001 containers whose label generates a bound text) used to be
+// refused as `too_large`, where the v1 routes committed it. It now goes in as consecutive transactions inside one
+// SQLite transaction, as a v1 change does: every chunk commits or none, subscribers hear one revision per chunk,
+// and the request's receipt covers them all. A transaction sent as ops keeps the per-transaction limit.
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { run } from "../src/board/cli.ts";
+import { prepareElements } from "../src/board/editor-scene.ts";
+import { BlobStore } from "../src/core/blobs.ts";
+import { complete } from "../src/core/ingest.ts";
+import { openDatabase } from "../src/core/schema.ts";
+import { SqliteStore } from "../src/core/store.ts";
+import { MAX_OPS } from "../src/core/tx.ts";
+import { MAX_ID_LENGTH, MAX_MESSAGE_BYTES, type ServerMessage, serverMessageProblems } from "../src/protocol/index.ts";
+import { Registry, type V2Sub, type Viewer } from "../src/sidecar/boards.ts";
+import { startEngine, until } from "./support/v2-engine.ts";
+
+/** While set, the converter bends that arrow's last point to one no element may carry: a create op the store refuses. */
+let broken: string | undefined;
+const dir = mkdtempSync(join(tmpdir(), "v2-large-"));
+const db = openDatabase(join(dir, "boards.db"));
+const store = new SqliteStore(db);
+const blobs = new BlobStore(db, join(dir, "blobs"));
+const boards = new Registry(
+  async (raw) => {
+    const prepared = await prepareElements(raw);
+    return broken
+      ? prepared.map((e) =>
+          e.id === broken
+            ? ({
+                ...e,
+                points: [
+                  [0, 0],
+                  [Number.NaN, Number.NaN],
+                ],
+              } as typeof e)
+            : e,
+        )
+      : prepared;
+  },
+  () => {},
+  undefined,
+  undefined,
+  undefined,
+  { store, blobs },
+);
+const engine = startEngine(boards);
+afterAll(() => {
+  engine.stop();
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const CLIENT = "large-writes";
+type Answer = Record<string, unknown> & { http: number };
+async function post(
+  board: string,
+  action: string,
+  body: object,
+  headers: Record<string, string> = {},
+): Promise<Answer> {
+  const res = await fetch(`${engine.server.url.origin}/v2/boards/${board}/${action}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-client-id": CLIENT, ...headers },
+    body: JSON.stringify(body),
+  });
+  return { http: res.status, ...((await res.json()) as Record<string, unknown>) };
+}
+const get = async (board: string, action: string) =>
+  (await (await fetch(`${engine.server.url.origin}/v2/boards/${board}/${action}`)).json()) as Record<string, unknown>;
+let seq = 0;
+async function create() {
+  const board = `large-${++seq}`;
+  await boards.lifecycle(board, "create");
+  return board;
+}
+/** The guards of the board's current state, as a client that just read it sends them. */
+async function guards(board: string) {
+  const row = store.board(board)!;
+  return { ifEpoch: row.epoch, ifRev: row.rev };
+}
+
+const range = (n: number, from = 0) => Array.from({ length: n }, (_, i) => from + i);
+const rect = (id: string, x = 0) => ({ id, type: "rectangle", x, y: 0, width: 20, height: 20 });
+/** A container whose label is shorthand for a bound text: two elements, so two ops. */
+const labelled = (id: string, x = 0) => ({ ...rect(id, x), width: 80, height: 40, label: { text: `Label ${x}` } });
+const arrow = (id: string, x = 0) => ({
+  ...rect(id, x),
+  height: 0,
+  type: "arrow",
+  points: [
+    [0, 0],
+    [20, 0],
+  ],
+});
+const png = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n]);
+const image = (id: string, n: number, x = 0) => ({
+  id,
+  type: "image",
+  x,
+  y: 0,
+  width: 10,
+  height: 10,
+  fileId: `f${n}`,
+});
+/** `count` images in portable form (a `.excalidraw` scene's elements and files), each with its own bytes. */
+const images = (count: number, from = 0) => ({
+  elements: range(count, from).map((n) => image(`pic${n}`, n, n)),
+  files: Object.fromEntries(
+    range(count, from).map((n) => [
+      `f${n}`,
+      {
+        id: `f${n}`,
+        mimeType: "image/png",
+        dataURL: `data:image/png;base64,${Buffer.from(png(n)).toString("base64")}`,
+      },
+    ]),
+  ),
+});
+const ids = (list: unknown) => (list as { id: string }[]).map((e) => e.id);
+const described = async (board: string) => ids((await get(board, "describe")).elements);
+const audit = (board: string, after = 0) =>
+  store.audit(board, after, 20).map((t) => ({ rev: t.rev, txId: t.txId, client: t.client, summary: t.summary }));
+
+/** An in-process v2 session subscribed to `board`, starting with its snapshot. */
+async function watcher(id: string, board: string) {
+  const inbox: ServerMessage[] = [];
+  const sub: V2Sub = {
+    id,
+    client: { id, kind: "web" },
+    actor: { kind: "human" },
+    send: (d) => inbox.push(JSON.parse(d)),
+  };
+  await boards.v2Subscribe(sub, board, undefined, true);
+  const deltas = () => inbox.filter((m): m is Extract<ServerMessage, { type: "delta" }> => m.type === "delta");
+  return { sub, deltas };
+}
+
+/** The compatibility CLI, in this process, its output captured. */
+async function cli(args: string[], stdin: string, board: string) {
+  let out = "";
+  let err = "";
+  const stdout = process.stdout.write;
+  const stderr = process.stderr.write;
+  process.stdout.write = ((data: string | Uint8Array) => {
+    out += String(data);
+    return true;
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((data: string | Uint8Array) => {
+    err += String(data);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    const code = await run(args, {
+      url: `${engine.server.url.origin}/b/${board}`,
+      autoCreate: true,
+      stdin: async () => stdin,
+    });
+    return { code, out, err };
+  } finally {
+    process.stdout.write = stdout;
+    process.stderr.write = stderr;
+  }
+}
+
+/** A session on the real /v2 socket. */
+type Msg = ServerMessage & Record<string, unknown>;
+type Delta = Extract<ServerMessage, { type: "delta" }>;
+async function session(id: string) {
+  const ws = new WebSocket(engine.url);
+  const inbox: Msg[] = [];
+  ws.onmessage = (e) => inbox.push(JSON.parse(String(e.data)));
+  await until(() => ws.readyState === WebSocket.OPEN, "open");
+  ws.send(JSON.stringify({ type: "hello", protocol: 2, client: { id, kind: "web", name: id } }));
+  await until(() => inbox.some((m) => m.type === "welcome"), "welcome");
+  const send = (m: object) => ws.send(JSON.stringify(m));
+  const ofType = <T extends Msg["type"]>(type: T) =>
+    inbox.filter((m): m is Extract<Msg, { type: T }> => m.type === type);
+  return { ws, inbox, send, ofType };
+}
+
+test("the CLI imports more shapes than one transaction takes, plain or labelled", async () => {
+  const shapes = range(MAX_OPS + 1).map((i) => rect(`s${i}`, i));
+  const plain = await cli(["import", "-"], JSON.stringify({ elements: shapes }), "cli-plain");
+  expect(plain.code, plain.err).toBe(0);
+  expect(JSON.parse(plain.out)).toMatchObject({ success: true, imported: MAX_OPS + 1, mode: "merge" });
+  expect(store.elements("cli-plain")).toHaveLength(MAX_OPS + 1);
+
+  const containers = range(1001).map((i) => labelled(`c${i}`, i));
+  const withLabels = await cli(["import", "-"], JSON.stringify({ elements: containers }), "cli-labelled");
+  expect(withLabels.code, withLabels.err).toBe(0);
+  expect(JSON.parse(withLabels.out)).toMatchObject({ success: true, imported: 1001 });
+  // Every label is an element of the store, folded back into its container for the raw model.
+  expect(store.elements("cli-labelled")).toHaveLength(2002);
+  expect(boards.board("cli-labelled").list()).toHaveLength(1001);
+
+  const replaced = await cli(["import", "-", "--replace"], JSON.stringify({ elements: shapes }), "cli-labelled");
+  expect(replaced.code, replaced.err).toBe(0);
+  expect(JSON.parse(replaced.out)).toMatchObject({ success: true, imported: MAX_OPS + 1, mode: "replace" });
+  expect(ids(boards.board("cli-labelled").list())).toEqual(shapes.map((e) => e.id));
+});
+
+test("a shorthand write over MAX_OPS goes in as consecutive transactions and answers with one receipt", async () => {
+  const board = await create();
+  const elements = range(MAX_OPS + 1).map((i) => rect(`e${i}`, i));
+  const expected = elements.map((e) => e.id);
+  const first = await post(board, "append", { id: "big", elements });
+  expect(first).toMatchObject({ http: 200, type: "ack", id: "big", rev: 2 });
+  expect(ids(first.elements)).toEqual(expected);
+  expect(ids(first.results)).toEqual(expected);
+  expect(first.warnings).toEqual([]);
+  expect(await described(board)).toEqual(expected);
+  expect(boards.board(board).list()).toHaveLength(MAX_OPS + 1);
+
+  // One revision per chunk, each recorded as this client's transaction; the request's receipt covers both.
+  expect(audit(board)).toEqual([
+    { rev: 1, txId: expect.any(String), client: CLIENT, summary: { ops: { create: MAX_OPS }, changed: MAX_OPS } },
+    { rev: 2, txId: expect.any(String), client: CLIENT, summary: { ops: { create: 1 }, changed: 1 } },
+  ]);
+  const receipt = store.findTx(board, CLIENT, "big")!;
+  expect(receipt).toMatchObject({
+    rev: 2,
+    epoch: store.board(board)?.epoch,
+    txId: "big",
+    summary: { ops: { create: MAX_OPS + 1 }, changed: MAX_OPS + 1, chunks: 2 },
+  });
+  expect(ids((receipt.ack as { elements: unknown[] }).elements)).toEqual(expected);
+
+  // A write that fits one transaction is still one transaction, under the request's own id.
+  await post(board, "append", { id: "small", elements: [rect("small")] });
+  expect(audit(board, 2)).toMatchObject([{ rev: 3, txId: "small", summary: { ops: { create: 1 } } }]);
+});
+
+test("a resend answers with the same receipt and applies nothing", async () => {
+  const board = await create();
+  const elements = range(MAX_OPS + 5).map((i) => rect(`e${i}`, i));
+  const body = { id: "once", elements };
+  const first = await post(board, "append", body);
+  const later = await post(board, "append", { id: "later", elements: [rect("later", 9)] });
+  const again = await post(board, "append", body);
+  expect(again).toMatchObject({ http: 200, type: "ack", id: "once", rev: first.rev, duplicate: true });
+  // Everything the first answer reported, although another write happened in between.
+  for (const key of ["results", "elements", "blocks", "touched"]) expect(again[key]).toEqual(first[key]);
+  expect(store.board(board)?.rev).toBe(Number(later.rev));
+  expect(store.elements(board)).toHaveLength(MAX_OPS + 6);
+  expect(audit(board)).toHaveLength(3);
+
+  // A transaction sent as ops under the same id is that resend, not a second change.
+  const raw = await post(board, "tx", { id: "once", ops: [{ op: "delete", ids: ["e0"] }] });
+  expect(raw).toMatchObject({ http: 200, type: "ack", id: "once", rev: first.rev, duplicate: true });
+  expect(ids(raw.elements)).toEqual(ids(first.elements));
+  expect(store.element(board, "e0")?.element.isDeleted).toBe(false);
+});
+
+test("replace and restore of a large scene are each one change", async () => {
+  const board = await create();
+  await post(board, "append", { id: "old", elements: range(MAX_OPS + 1).map((i) => rect(`old${i}`, i)) });
+  const before = await guards(board);
+  const after = range(MAX_OPS + 1).map((i) => rect(`new${i}`, i));
+  const expected = after.map((e) => e.id);
+  const swapped = await post(board, "replace", { id: "swap", elements: after, ...before });
+  // The tombstones and the first MAX_OPS - 1 creates, then the last two creates.
+  expect(swapped).toMatchObject({ http: 200, rev: before.ifRev + 2 });
+  const changed = swapped.elements as { id: string; isDeleted?: boolean }[];
+  expect(changed.filter((e) => e.isDeleted)).toHaveLength(MAX_OPS + 1);
+  expect(changed.filter((e) => !e.isDeleted).map((e) => e.id)).toEqual(expected);
+  expect(audit(board, before.ifRev).map((t) => t.summary)).toEqual([
+    { ops: { create: MAX_OPS - 1, delete: 1 }, changed: 2 * MAX_OPS },
+    { ops: { create: 2 }, changed: 2 },
+  ]);
+  expect(await described(board)).toEqual(expected);
+  expect(ids(boards.board(board).list())).toEqual(expected);
+
+  // A snapshot of the large scene restores in chunks as well.
+  const saved = await post(board, "snapshot", { id: "save", name: "all" });
+  expect(saved).toMatchObject({ http: 200, snapshot: { name: "all", elementCount: MAX_OPS + 1 } });
+  const cleared = await post(board, "clear", { id: "clear", ...(await guards(board)) });
+  expect(cleared).toMatchObject({ http: 200, cleared: MAX_OPS + 1 });
+  expect(await described(board)).toEqual([]);
+  const at = await guards(board);
+  const restored = await post(board, "restore-snapshot", { id: "back", name: "all", ...at });
+  expect(restored).toMatchObject({
+    http: 200,
+    rev: at.ifRev + 2,
+    snapshot: { name: "all", elementCount: MAX_OPS + 1 },
+  });
+  expect(await described(board)).toEqual(expected);
+  expect(ids(boards.board(board).list())).toEqual(expected);
+  expect(new Set(audit(board, at.ifRev).map((t) => t.txId)).size).toBe(2);
+});
+
+test("a dry run of a large write commits nothing: no revision, element, file or receipt", async () => {
+  const board = await create();
+  const pics = images(5);
+  const body = {
+    id: "dry",
+    elements: [...range(MAX_OPS).map((i) => rect(`r${i}`, i)), ...pics.elements],
+    files: pics.files,
+  };
+  const preview = await post(board, "append", { ...body, dryRun: true });
+  expect(preview).toMatchObject({ http: 200, type: "ack", id: "dry", rev: 0, dryRun: true });
+  expect(ids(preview.elements)).toEqual(body.elements.map((e) => e.id));
+  expect(store.board(board)?.rev).toBe(0);
+  expect(store.elements(board)).toEqual([]);
+  expect(blobs.files(board)).toEqual([]);
+  expect(store.findTx(board, CLIENT, "dry")).toBeNull();
+  expect(audit(board)).toEqual([]);
+
+  // The same request, for real, is a write.
+  const real = await post(board, "append", body);
+  expect(real).toMatchObject({ http: 200, type: "ack", rev: 2 });
+  expect(store.elements(board)).toHaveLength(MAX_OPS + 5);
+  expect(blobs.files(board)).toHaveLength(5);
+});
+
+test("a large write keeps its guards: a stale revision or another history refuses it untouched", async () => {
+  const board = await create();
+  await post(board, "append", { id: "seed", elements: [rect("seed")] });
+  const { ifEpoch } = await guards(board);
+  const elements = range(MAX_OPS + 1).map((i) => rect(`e${i}`, i));
+  const stale = await post(board, "replace", { id: "stale", elements, ifEpoch, ifRev: 0 });
+  expect(stale).toMatchObject({ http: 409, code: "precondition_failed", message: "Revision changed", rev: 1 });
+  const elsewhere = await post(board, "replace", { id: "elsewhere", elements, ifEpoch: "another-history", ifRev: 1 });
+  expect(elsewhere).toMatchObject({
+    http: 409,
+    code: "precondition_failed",
+    message: "Board history changed. Read a fresh export.",
+  });
+  expect(await described(board)).toEqual(["seed"]);
+  expect(store.findTx(board, CLIENT, "stale")).toBeNull();
+  expect(store.findTx(board, CLIENT, "elsewhere")).toBeNull();
+
+  // A refused id was never recorded: the guarded write goes through under it.
+  const fresh = await post(board, "replace", { id: "stale", elements, ...(await guards(board)) });
+  expect(fresh).toMatchObject({ http: 200, rev: 3 });
+  expect(await described(board)).toEqual(elements.map((e) => e.id));
+});
+
+test("a transaction sent as ops keeps the per-transaction limit", async () => {
+  const board = await create();
+  const ops = range(MAX_OPS + 1).map((i) => ({ op: "create" as const, element: complete(rect(`t${i}`, i), 1) }));
+  expect(await post(board, "tx", { id: "http", ops })).toMatchObject({
+    http: 400,
+    code: "too_large",
+    message: `at most ${MAX_OPS} ops per transaction`,
+  });
+  const socket = await watcher("socket-client", board);
+  expect(await boards.v2Transact(socket.sub, { type: "tx", board, id: "socket", ops })).toMatchObject({
+    type: "nack",
+    id: "socket",
+    code: "too_large",
+  });
+  expect(await described(board)).toEqual([]);
+  expect(store.board(board)?.rev).toBe(0);
+});
+
+test("a refused chunk refuses the whole write: the earlier chunks leave nothing, and the id is free to retry", async () => {
+  const board = await create();
+  await post(board, "append", { id: "seed", elements: [rect("keep")] });
+  const pics = images(5);
+  // The first chunk is sound: MAX_OPS ops with the five images among them. The arrow after them cannot be stored.
+  const body = {
+    elements: [
+      ...range(MAX_OPS - 5).map((i) => rect(`r${i}`, i)),
+      ...pics.elements,
+      ...range(5).map((i) => rect(`t${i}`, i)),
+      arrow("broken"),
+    ],
+    files: pics.files,
+  };
+  broken = "broken";
+  let refused: Answer;
+  try {
+    refused = await post(board, "append", { id: "retry-me", ...body });
+  } finally {
+    broken = undefined;
+  }
+  expect(refused).toMatchObject({ http: 400, code: "invalid" });
+  expect(String(refused.message)).toContain("points: invalid");
+  expect(store.board(board)?.rev).toBe(1);
+  expect(await described(board)).toEqual(["keep"]);
+  expect(boards.board(board).list()).toHaveLength(1);
+  expect(blobs.files(board)).toEqual([]);
+  expect(audit(board, 1)).toEqual([]);
+  expect(store.findTx(board, CLIENT, "retry-me")).toBeNull();
+
+  // Nothing of the refusal lingers under the id: not the elements, the file mappings, nor a receipt.
+  const retried = await post(board, "append", { id: "retry-me", ...body });
+  expect(retried).toMatchObject({ http: 200, rev: 3 });
+  expect(store.elements(board)).toHaveLength(MAX_OPS + 7);
+  expect(blobs.files(board)).toHaveLength(5);
+});
+
+test("the images of a large write commit with it, and each delta names the files its elements need", async () => {
+  const board = await create();
+  const watch = await watcher("file-watcher", board);
+  const pics = images(300);
+  // MAX_OPS ops in the first chunk: 1,900 rectangles and the first 100 images. The other 200 images follow.
+  const elements = [...range(MAX_OPS - 100).map((i) => rect(`r${i}`, i)), ...pics.elements];
+  const done = await post(board, "append", { id: "pics", elements, files: pics.files });
+  expect(done).toMatchObject({ http: 200, rev: 2 });
+  const deltas = watch.deltas();
+  expect(deltas).toHaveLength(2);
+  const [first, second] = deltas as [Delta, Delta];
+  // The delta of the revision the files were staged at names every file; the next names its own images' files.
+  expect([first.from, first.rev, first.elements.length]).toEqual([0, 1, MAX_OPS]);
+  expect(Object.keys(first.files)).toHaveLength(300);
+  expect([second.from, second.rev, second.elements.length]).toEqual([1, 2, 200]);
+  expect(Object.keys(second.files)).toEqual(range(200, 100).map((n) => `f${n}`));
+  expect(new Set(blobs.files(board).map((f) => f.rev))).toEqual(new Set([1]));
+  // The raw model, which v1 REST and the next derivation read, shows every image inline again.
+  expect(boards.board(board).get("pic7").customData).toMatchObject({ agentFile: { id: "f7", mimeType: "image/png" } });
+  expect(boards.board(board).get("pic299").customData).toMatchObject({ agentFile: { id: "f299" } });
+  expect((await get(board, "export?portable=1")).files).toHaveProperty("f299");
+});
+
+test("subscribers hear every chunk in revision order; a client that reconnects gets the whole change", async () => {
+  const board = await create();
+  const client = await session("watcher");
+  const frames: string[] = [];
+  const viewer: Viewer = { send: (data) => frames.push(data) };
+  client.send({ type: "sub", create: true, board });
+  await until(() => client.ofType("snapshot").length === 1, "snapshot");
+  await boards.subscribe(viewer, board);
+  const scene = frames.length;
+
+  const elements = range(MAX_OPS + 1).map((i) => rect(`e${i}`, i));
+  const expected = elements.map((e) => e.id);
+  const done = await post(board, "append", { id: "w".repeat(MAX_ID_LENGTH), elements });
+  expect(done).toMatchObject({ http: 200, rev: 2 });
+  await until(() => client.ofType("delta").length === 2, "both deltas");
+  const deltas = client.ofType("delta");
+  const [first, second] = audit(board);
+  expect(deltas.map((d) => [d.from, d.rev, d.elements.length, d.tx?.id])).toEqual([
+    [0, 1, MAX_OPS, first?.txId],
+    [1, 2, 1, second?.txId],
+  ]);
+  expect(deltas.flatMap((d) => ids(d.elements))).toEqual(expected);
+  // Each frame is one a client accepts: valid under the protocol and within its message limit.
+  for (const delta of deltas) {
+    expect(serverMessageProblems(delta)).toEqual([]);
+    expect(Buffer.byteLength(JSON.stringify(delta))).toBeLessThan(MAX_MESSAGE_BYTES);
+  }
+  expect(client.ofType("error")).toEqual([]);
+  // A v1 viewer gets one patch per revision.
+  const patches = frames.slice(scene).map((f) => JSON.parse(f).msg as { type: string; rev: number; upsert: unknown[] });
+  expect(patches.map((p) => [p.type, p.rev, p.upsert.length])).toEqual([
+    ["patch", 1, MAX_OPS],
+    ["patch", 2, 1],
+  ]);
+  client.ws.close();
+
+  // From before the write, more has changed than one resume delta carries: the scene comes in parts.
+  const { epoch } = store.board(board)!;
+  const reconnected = await session("reconnected");
+  reconnected.send({ type: "sub", board, since: { epoch, rev: 0 } });
+  await until(
+    () => reconnected.ofType("snapshot").length === (reconnected.ofType("snapshot")[0]?.parts ?? -1),
+    "every part",
+  );
+  const parts = reconnected.ofType("snapshot");
+  expect(parts.map((p) => [p.part, p.parts, p.rev, p.elements.length])).toEqual([
+    [1, 5, 2, 500],
+    [2, 5, 2, 500],
+    [3, 5, 2, 500],
+    [4, 5, 2, 500],
+    [5, 5, 2, 1],
+  ]);
+  expect(parts.flatMap((p) => ids(p.elements))).toEqual(expected);
+  for (const part of parts) expect(serverMessageProblems(part)).toEqual([]);
+  reconnected.ws.close();
+
+  // A client that saw the first chunk only resumes with the rest.
+  const midway = await session("midway");
+  midway.send({ type: "sub", board, since: { epoch, rev: 1 } });
+  await until(() => midway.ofType("delta").length === 1, "resume delta");
+  const resume = midway.ofType("delta")[0]!;
+  expect(resume).toMatchObject({ type: "delta", tx: null, from: 1, rev: 2 });
+  expect(ids(resume.elements)).toEqual(expected.slice(MAX_OPS));
+  midway.ws.close();
+});
+
+test("a large write leaves adjacent request IDs available to the same client", async () => {
+  const board = await create();
+  await post(board, "append", { id: "clash-2", elements: [rect("first")] });
+  const elements = range(MAX_OPS + 1).map((i) => rect(`e${i}`, i));
+  const done = await post(board, "append", { id: "clash", elements });
+  expect(done).toMatchObject({ http: 200, rev: 3 });
+  const next = await post(board, "append", { id: "clash-1", elements: [rect("last")] });
+  expect(next).toMatchObject({ http: 200, rev: 4 });
+  expect(await described(board)).toContain("last");
+});

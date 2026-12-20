@@ -40,7 +40,7 @@ import { ingest, type PrepareFn } from "../core/ingest.ts";
 import { attachMedia, detachMedia, filesOf, inlineImageIds } from "../core/media.ts";
 import { openDatabase } from "../core/schema.ts";
 import { type SnapshotRow, SqliteStore, type Store } from "../core/store.ts";
-import { type Ack, applyChunked, applyTx, type Op } from "../core/tx.ts";
+import { type Ack, applyChunked, applyTx, type Op, type TxOptions, type TxOutcome } from "../core/tx.ts";
 import { importSavedBoard } from "../legacy/convert.ts";
 import { logger } from "../log/log.mjs";
 import {
@@ -48,6 +48,7 @@ import {
   type CanonicalElement,
   type ClientInfo,
   type ClientMessage as ClientMessageV2,
+  type DiagramBlock,
   type FileInfo,
   MAX_OPS,
   type NackCode as NackCodeV2,
@@ -124,6 +125,30 @@ const rawSnapshot = (s: SnapshotRow, inline: (e: CanonicalElement) => BoardEleme
   elements: s.elements.map(inline),
   ...(s.blocks.length ? { blocks: s.blocks } : {}),
 });
+
+/** One ack for transactions applied one after the other: the last one's revision and history, all they changed. */
+const covering = (tx: string, acks: readonly Ack[]): Ack => {
+  const last = acks.at(-1)!;
+  const elements = new Map<string, CanonicalElement>();
+  const blocks = new Map<string, { id: string; block: DiagramBlock | null }>();
+  for (const ack of acks) {
+    for (const e of ack.elements) elements.set(e.id, e);
+    for (const b of ack.blocks ?? []) blocks.set(b.id, b);
+  }
+  return {
+    ok: true,
+    board: last.board,
+    epoch: last.epoch,
+    rev: last.rev,
+    tx,
+    client: last.client,
+    actor: last.actor,
+    results: acks.flatMap((ack) => ack.results),
+    elements: [...elements.values()],
+    ...(blocks.size ? { blocks: [...blocks.values()] } : {}),
+    ...(acks.every((ack) => ack.noop) ? { noop: true } : {}),
+  };
+};
 
 class Live {
   lastUsed = Date.now();
@@ -717,6 +742,8 @@ class Live {
     m: Extract<ClientMessageV2, { type: "tx" }>,
     preview = false,
     images: object[] = [],
+    /** The ops were derived from shorthand (agentTx): over MAX_OPS they go in as chunks (commitChunks). */
+    chunked = false,
   ): ServerMessageV2 {
     const nack = (code: NackCodeV2, message: string, rev?: number): ServerMessageV2 => ({
       type: "nack",
@@ -727,7 +754,8 @@ class Live {
       retryable: RETRYABLE_NACKS.has(code),
       ...(rev === undefined ? {} : { rev }),
     });
-    if (tooManyOps(m.ops)) return nack("too_large", `at most ${MAX_OPS} ops per transaction`);
+    // A transaction sent as ops keeps the limit; a change derived from shorthand is split inside one commit.
+    if (tooManyOps(m.ops) && !chunked) return nack("too_large", `at most ${MAX_OPS} ops per transaction`);
     // Image bytes never travel in v2 messages: a client uploads the file (POST /b/<board>/files) and sends fileId.
     const inline = m.ops.flatMap((op) => inlineImageIds(op));
     if (inline.length)
@@ -736,8 +764,21 @@ class Live {
         `inline image data (customData.agentFile) on ${inline.join(", ")}: upload the file to /b/${this.id}/files and send only fileId`,
       );
     const inverse = serverUndo(sub) ? this.undo.prepare(m.ops) : null;
-    const commit = (stagedFiles?: number) =>
-      applyTx(
+    const options = (stagedFiles?: number): TxOptions => ({
+      create: true,
+      hasFile: (id) => {
+        if (!this.blobs) return true;
+        const ref = this.blobs.file(this.id, id);
+        return !!ref && Bun.file(this.blobs.path(ref.hash)).size === ref.size;
+      },
+      ...(stagedFiles === undefined ? {} : { stagedFiles }),
+    });
+    /** One applied change: `out` answers the request, `chunks` are the transactions to publish. */
+    const commit = (stagedFiles?: number): { out: TxOutcome; chunks: Ack[] } => {
+      if (chunked && tooManyOps(m.ops)) {
+        return this.commitChunks(m, sub, options(stagedFiles));
+      }
+      const out = applyTx(
         this.canon,
         this.id,
         {
@@ -747,21 +788,15 @@ class Live {
           ops: m.ops,
           ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
         },
-        {
-          create: true,
-          hasFile: (id) => {
-            if (!this.blobs) return true;
-            const ref = this.blobs.file(this.id, id);
-            return !!ref && Bun.file(this.blobs.path(ref.hash)).size === ref.size;
-          },
-          ...(stagedFiles === undefined ? {} : { stagedFiles }),
-        },
+        options(stagedFiles),
       );
+      return { out, chunks: out.ok ? [out] : [] };
+    };
     // Publish only after the scene and its file mappings commit together.
     const importScene = () => {
       const blobs = this.blobs;
       if (!blobs) throw new BoardError("File storage unavailable");
-      let outcome: ReturnType<typeof applyTx> | undefined;
+      let outcome: TxOutcome | undefined;
       const rejected = {};
       try {
         return this.canon.atomic(() => {
@@ -771,22 +806,23 @@ class Live {
             throw new BoardError(e instanceof Error ? e.message : String(e));
           }
           const row = this.canon.board(this.id)!;
-          outcome = commit(blobs.files(this.id, row.rev).length);
+          const applied = commit(blobs.files(this.id, row.rev).length);
+          outcome = applied.out;
           if (!outcome.ok || outcome.duplicate) throw rejected;
-          return outcome;
+          return applied;
         });
       } catch (e) {
-        if (e === rejected && outcome) return outcome;
+        if (e === rejected && outcome) return { out: outcome, chunks: [] };
         throw e;
       }
     };
-    const out = images.length ? importScene() : commit();
+    const { out, chunks } = images.length ? importScene() : commit();
     if (!preview && !out.ok) this.metrics.rejected++;
     if (!preview && out.ok && out.duplicate) this.metrics.duplicate++;
     if (!out.ok) return nack(out.code, out.message, out.rev);
     if (!preview && !out.duplicate && !out.noop) {
       // Published first: committed() updates the canonical map the raw model is projected from.
-      this.afterCommit(() => this.committed(out, sub, images.length > 0));
+      for (const ack of chunks) this.afterCommit(() => this.committed(ack, sub, images.length > 0));
       this.afterCommit(() => this.adopt(out, m.ops));
       if (inverse) this.undo.recorded(sub.client.id, inverse, m.undoGroup);
     }
@@ -800,6 +836,58 @@ class Live {
       blocks: out.blocks ?? [],
       ...(out.duplicate ? { duplicate: true } : {}),
     };
+  }
+
+  // Internal IDs must not reserve predictable follow-up request IDs such as "import-1".
+  // Publish per-revision deltas but retain one replayable receipt under the caller's ID.
+  private commitChunks(
+    m: Extract<ClientMessageV2, { type: "tx" }>,
+    who: V2Sub,
+    options: TxOptions,
+  ): { out: TxOutcome; chunks: Ack[] } {
+    let refused: TxOutcome | undefined;
+    try {
+      return this.canon.atomic(() => {
+        const { acks, nack } = applyChunked(
+          this.canon,
+          this.id,
+          {
+            id: crypto.randomUUID(),
+            client: who.client.id,
+            actor: who.actor,
+            ...(m.ifRev === undefined ? {} : { ifRev: m.ifRev }),
+          },
+          m.ops,
+          options,
+        );
+        if (nack) {
+          refused = nack;
+          throw nack;
+        }
+        if (acks.some((ack) => ack.duplicate)) throw new BoardError("Internal transaction ID collision", 409);
+        const out = covering(m.id, acks);
+        const ops: Record<string, number> = {};
+        for (const op of m.ops) ops[op.op] = (ops[op.op] ?? 0) + 1;
+        this.canon.recordTx(
+          {
+            board: this.id,
+            epoch: out.epoch,
+            rev: out.rev,
+            client: who.client.id,
+            txId: m.id,
+            actor: who.actor,
+            at: Date.now(),
+            summary: { ops, changed: out.elements.length, chunks: acks.length },
+            ack: { rev: out.rev, results: out.results, elements: out.elements, blocks: out.blocks },
+          },
+          true,
+        );
+        return { chunks: acks, out };
+      });
+    } catch (e) {
+      if (refused && e === refused) return { out: refused, chunks: [] };
+      throw e;
+    }
   }
 
   /** Per-client undo and redo stacks for v2 sessions with the `server-undo` cap. */
@@ -971,13 +1059,13 @@ class Live {
         }
         m = { ...m, ops };
       }
-      if (!preview) return this.v2Commit(sub, m, false, images);
+      if (!preview) return this.v2Commit(sub, m, false, images, edit !== undefined);
       // Roll back even the transaction receipt. Suppress all post-commit publication.
       const rollback = {};
       let result: ServerMessageV2 | undefined;
       try {
         this.canon.atomic(() => {
-          result = this.v2Commit(sub, m, true, images);
+          result = this.v2Commit(sub, m, true, images, edit !== undefined);
           throw rollback;
         });
       } catch (e) {

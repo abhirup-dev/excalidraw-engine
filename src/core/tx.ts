@@ -323,17 +323,20 @@ export function applyTx(store: Store, board: string, tx: TxInput, options: TxOpt
 export function applyChunked(
   store: Store,
   board: string,
-  tx: Omit<TxInput, "ops" | "ifRev">,
+  tx: Omit<TxInput, "ops">,
   ops: readonly Op[],
   options: TxOptions = {},
 ): { readonly acks: Ack[]; readonly nack?: Nack } {
+  // The guard and staged files belong to the initial revision only.
+  const { ifRev, ...later } = tx;
+  const { stagedFiles, ...laterOptions } = options;
   const acks: Ack[] = [];
   for (let i = 0, n = 0; i < ops.length; i += MAX_OPS, n++) {
     const out = applyTx(
       store,
       board,
-      { ...tx, id: n ? `${tx.id}-${n}` : tx.id, ops: ops.slice(i, i + MAX_OPS) },
-      options,
+      { ...(n ? later : tx), id: n ? `${tx.id}-${n}` : tx.id, ops: ops.slice(i, i + MAX_OPS) },
+      n ? laterOptions : options,
     );
     if (!out.ok) return { acks, nack: out };
     acks.push(out);
