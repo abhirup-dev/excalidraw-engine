@@ -3,7 +3,7 @@
 // refused as `too_large`, where the v1 routes committed it. It now goes in as consecutive transactions inside one
 // SQLite transaction, as a v1 change does: every chunk commits or none, subscribers hear one revision per chunk,
 // and the request's receipt covers them all. A transaction sent as ops keeps the per-transaction limit.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -492,4 +492,20 @@ test("a large write leaves adjacent request IDs available to the same client", a
   const next = await post(board, "append", { id: "clash-1", elements: [rect("last")] });
   expect(next).toMatchObject({ http: 200, rev: 4 });
   expect(await described(board)).toContain("last");
+});
+
+test.serial("a generated chunk ID cannot shadow the caller's receipt", async () => {
+  const board = await create();
+  const id = crypto.randomUUID();
+  const elements = range(MAX_OPS + 1).map((i) => rect(`e${i}`, i));
+  const generator = spyOn(crypto, "randomUUID").mockReturnValue(id);
+  try {
+    const result = await post(board, "append", { id, elements });
+    expect(result.http).toBe(409);
+  } finally {
+    generator.mockRestore();
+  }
+  expect(audit(board)).toEqual([]);
+  expect(store.findTx(board, CLIENT, id)).toBeNull();
+  expect((await post(board, "append", { id, elements })).rev).toBe(2);
 });

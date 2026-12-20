@@ -864,7 +864,8 @@ class Live {
           refused = nack;
           throw nack;
         }
-        if (acks.some((ack) => ack.duplicate)) throw new BoardError("Internal transaction ID collision", 409);
+        if (acks.some((ack) => ack.duplicate || ack.tx === m.id))
+          throw new BoardError("Internal transaction ID collision", 409);
         const out = covering(m.id, acks);
         const ops: Record<string, number> = {};
         for (const op of m.ops) ops[op.op] = (ops[op.op] ?? 0) + 1;
