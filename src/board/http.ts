@@ -5,12 +5,9 @@ import { applyPatch } from "./operations.ts";
 import { BUILD } from "../version.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
 import type { Author } from "../protocol/index.ts";
-import { collectFiles } from "../core/media.ts";
-import { compileMermaidBlock } from "./mermaid-block.ts";
-import { render } from "./render.ts";
+import { blockId, editBlock, failure, readBody, screenshot, snapshotList, type BlockAction } from "./domain.ts";
 import { readView } from "./shorthand.ts";
-import { type Board, type BoardChange, type BoardElement, BoardError, type DiagramBlock, isBlockId } from "./store.ts";
-import { RenderError } from "./upstream/core/render/index.js";
+import { type Board, type BoardChange, type BoardElement, BoardError } from "./store.ts";
 
 export interface BoardInfo {
   readonly id: string;
@@ -58,10 +55,7 @@ const json = (body: unknown, status = 200) =>
 const fail = (error: string, status = 400) => json({ success: false, error }, status);
 
 async function body(req: Request): Promise<Record<string, unknown>> {
-  const text = await req.text();
-  if (!text) return {};
-  const v = JSON.parse(text) as unknown;
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  return readBody(await req.text());
 }
 
 export async function handle(boards: Boards, req: Request, tailscale?: string): Promise<Response> {
@@ -82,9 +76,8 @@ export async function handle(boards: Boards, req: Request, tailscale?: string): 
   try {
     return await route(boards, id, req, m[2], url.searchParams, tailscale);
   } catch (e) {
-    if (e instanceof BoardError || e instanceof RenderError) return fail(e.message, e.status);
-    if (e instanceof SyntaxError) return fail(`Invalid JSON: ${e.message}`);
-    return fail(String(e instanceof Error ? e.message : e), 500);
+    const { status, message } = failure(e);
+    return fail(message, status);
   }
 }
 
@@ -127,12 +120,15 @@ async function route(
   if (key === "GET /api/scene") return json({ elements: b.list().map(readView), blocks: [...b.blocks.values()] });
   if (key === "GET /api/blocks") return json({ blocks: [...b.blocks.values()] });
   const blockPath = /^\/api\/blocks\/([^/]+)(\/detach)?$/.exec(path);
-  if (blockPath?.[1]) {
-    const blockId = decodeURIComponent(blockPath[1]);
-    if (!isBlockId(blockId)) throw new BoardError("Use a block ID of up to 64 letters, digits, hyphens or underscores");
-    return block(b, req, { id: blockId, detach: !!blockPath[2] }, (job) => boards.change?.(id, job, who) ?? job());
-  }
-  if (key === "POST /api/export/image") return screenshot(b, await body(req));
+  if (blockPath?.[1])
+    return block(
+      b,
+      req,
+      { id: blockId(decodeURIComponent(blockPath[1])), detach: !!blockPath[2] },
+      (job) => boards.change?.(id, job as () => Promise<BoardChange | undefined>, who) ?? job(),
+    );
+  if (key === "POST /api/export/image")
+    return json({ success: true, ...(await screenshot(b.list(), await body(req))) });
   return fail(`Not found: ${req.method} ${path}`, 404);
 }
 
@@ -185,78 +181,28 @@ async function elements(
   return fail(`Not found: ${req.method} /api/elements${rest}`, 404);
 }
 
-function blockPosition(o: Record<string, unknown>): { x: number; y: number } | undefined {
-  if (o.x === undefined && o.y === undefined) return;
-  if (typeof o.x !== "number" || typeof o.y !== "number" || !Number.isFinite(o.x) || !Number.isFinite(o.y))
-    throw new BoardError("Block position needs finite x and y coordinates");
-  return { x: o.x, y: o.y };
-}
+const BLOCK_METHODS: Record<string, BlockAction | undefined> = {
+  PUT: "put",
+  PATCH: "move",
+  DELETE: "remove",
+};
 
-function defaultPosition(elements: readonly BoardElement[]): { x: number; y: number } {
-  let right = 0;
-  for (const el of elements) {
-    const x = Number(el.x);
-    right = Math.max(right, x, x + Number(el.width ?? 0));
-    if (Array.isArray(el.points))
-      for (const point of el.points)
-        if (Array.isArray(point) && typeof point[0] === "number") right = Math.max(right, x + point[0]);
-  }
-  return { x: elements.length ? right + 80 : 0, y: 0 };
-}
-
-function translate(el: BoardElement, x: number, y: number): BoardElement {
-  return { ...el, x: Number(el.x) + x, y: Number(el.y) + y };
-}
-
+/** A diagram block: read it, or run the edit the method names, as one undoable change. */
 async function block(
   b: Board,
   req: Request,
   { id, detach }: { id: string; detach: boolean },
-  apply: (job: () => Promise<BoardChange | undefined>) => Promise<unknown>,
+  apply: (job: () => Promise<unknown>) => Promise<unknown>,
 ): Promise<Response> {
   if (!detach && req.method === "GET") return json({ block: b.block(id) });
-  if (!detach && !["PUT", "PATCH", "DELETE"].includes(req.method)) return fail("Unknown block operation", 404);
-  if (detach && req.method !== "POST") return fail("Unknown block operation", 404);
-  const o = await body(req);
-  const position = blockPosition(o);
-  const put = req.method === "PUT";
-  if (o.expectedSource !== undefined && (!put || typeof o.expectedSource !== "string"))
-    throw new BoardError("Expected source text is only supported for block put");
-  let next: DiagramBlock | undefined;
-  let status: "created" | "updated" | "moved" | "unchanged" | undefined;
-  await apply(async () => {
-    const before = put ? b.blocks.get(id) : b.block(id);
-    if (o.expectedSource !== undefined && before?.source !== o.expectedSource)
-      throw new BoardError(`Diagram block "${id}" source changed. Read it before retrying.`, 409);
-    if (detach || req.method === "DELETE") return b.changeBlock(id, before, undefined, detach ? undefined : []);
-    const sameSource = put && before?.source === o.source;
-    if (before && (req.method === "PATCH" || sameSource)) {
-      if (sameSource && (!position || (position.x === before.x && position.y === before.y))) {
-        status = "unchanged";
-        next = before;
-        return;
-      }
-      if (!position) throw new BoardError("Move needs a block position");
-      const moved = b.blockElements(before).map((el) => translate(el, position.x - before.x, position.y - before.y));
-      if (put) status = "moved";
-      next = { ...before, ...position };
-      return b.changeBlock(id, before, next, moved);
-    }
-    if (typeof o.source !== "string") throw new BoardError("Expected Mermaid source text");
-    status = before ? "updated" : "created";
-    const elements = await compileMermaidBlock(o.source, id);
-    const { x, y } = position ?? before ?? defaultPosition(b.list());
-    next = { id, source: o.source, x, y, members: elements.map((el) => el.id) };
-    return b.changeBlock(
-      id,
-      before,
-      next,
-      elements.map((el) => translate(el, x, y)),
-    );
-  });
-  return json(
-    next ? { success: true, block: next, ...(status ? { status } : {}) } : { success: true, id, detached: detach },
-  );
+  const action: BlockAction | undefined = detach
+    ? req.method === "POST"
+      ? "detach"
+      : undefined
+    : BLOCK_METHODS[req.method];
+  if (!action) return fail("Unknown block operation", 404);
+  const { block: next, status, detached } = await editBlock(b, { action, id }, await body(req), apply);
+  return json(next ? { success: true, block: next, ...(status ? { status } : {}) } : { success: true, id, detached });
 }
 
 async function snapshots(b: Board, req: Request, rest: string, write: Write): Promise<Response> {
@@ -266,47 +212,10 @@ async function snapshots(b: Board, req: Request, rest: string, write: Write): Pr
     return json({ success: true, name: s.name, elementCount: s.elements.length, createdAt: s.createdAt });
   }
   if (req.method === "GET" && !rest) {
-    const list = [...b.snapshots.values()].map((s) => ({
-      name: s.name,
-      elementCount: s.elementCount ?? s.elements.length,
-      createdAt: s.createdAt,
-    }));
+    const list = snapshotList(b);
     return json({ success: true, snapshots: list, count: list.length });
   }
   const name = rest.match(/^\/(.+)$/)?.[1];
   if (req.method === "GET" && name) return json({ success: true, snapshot: b.snapshot(decodeURIComponent(name)) });
   return fail(`Not found: ${req.method} /api/snapshots${rest}`, 404);
-}
-
-/** Headless only: there is no browser tab, so renderer "browser" is refused. */
-async function screenshot(b: Board, o: Record<string, unknown>): Promise<Response> {
-  if (o.format !== "png" && o.format !== "svg") return fail('format must be "png" or "svg"');
-  if (o.renderer === "browser") return fail("renderer browser is not available: boards render headless");
-  const pick = <T>(k: string, ok: (v: unknown) => boolean): Record<string, T> =>
-    o[k] !== undefined && ok(o[k]) ? { [k]: o[k] as T } : {};
-  const isNum = (v: unknown) => typeof v === "number";
-  const isBool = (v: unknown) => typeof v === "boolean";
-  const r = await render(
-    b.list(),
-    {
-      format: o.format,
-      ...pick<boolean>("background", isBool),
-      ...pick<boolean>("dark", isBool),
-      ...pick<boolean>("embedFonts", isBool),
-      ...pick<number>("scale", isNum),
-      ...pick<number>("padding", isNum),
-      ...pick<string[]>("elementIds", Array.isArray),
-      ...pick<string>("frameId", (v) => typeof v === "string"),
-    },
-    collectFiles(b.list()),
-  );
-  return json({
-    success: true,
-    format: r.format,
-    data: r.data,
-    renderer: "node",
-    width: r.width,
-    height: r.height,
-    ...(r.warnings.length ? { warnings: r.warnings } : {}),
-  });
 }

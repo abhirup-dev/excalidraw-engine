@@ -98,6 +98,7 @@ export function sidecarFetch(
           status: "healthy",
           ...BUILD,
           engine: BUILD,
+          agentApi: 1, // Shorthand write receipts are independent of the socket protocol.
           protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
           schema: SCHEMA_VERSION,
           instance: boards.instance,

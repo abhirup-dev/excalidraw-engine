@@ -83,6 +83,8 @@ test("coarse writes, Mermaid, images, rendering and camera", async () => {
   });
   expect(await call("media/block", { id: "flow", target: "flow", source: "flowchart LR\n A --> B" })).toMatchObject({
     rev: 3,
+    block: { id: "flow", source: "flowchart LR\n A --> B" },
+    status: "created",
   });
   expect(await call("media/screenshot", { format: "svg" })).toMatchObject({ success: true, format: "svg" });
   expect(await call("media/camera", { action: "fit" })).toMatchObject({ status: 409 });

@@ -1,7 +1,8 @@
 import { acceptsGzip } from "./encoding.ts";
 // HTTP transport for the same board queue and transaction receipts as socket clients.
-import { handle, restAuthor } from "../board/http.ts";
-import { applyPatch, portableElements } from "../board/operations.ts";
+import { restAuthor } from "../board/http.ts";
+import { blockId, type BlockAction, editBlock, failure, readBody, screenshot, snapshotList } from "../board/domain.ts";
+import { applyPatch, type Patch, portableElements } from "../board/operations.ts";
 import { readView } from "../board/shorthand.ts";
 import { type Board, BoardError } from "../board/store.ts";
 import { isLocalBoardId } from "../canvas/protocol.ts";
@@ -29,7 +30,20 @@ function integer(s: string | null) {
 const error = (status: number, code: string, message: string, extra: Body = {}) =>
   Response.json({ code, message, ...extra }, { status });
 
-async function edit(draft: Board, action: string, b: Body, images: object[]) {
+const BLOCK_ACTIONS: readonly BlockAction[] = ["put", "move", "detach", "remove"];
+function blockAction(v: unknown): BlockAction {
+  if (v === undefined) return "put";
+  if (typeof v === "string" && BLOCK_ACTIONS.includes(v as BlockAction)) return v as BlockAction;
+  throw new BoardError("Unknown block operation", 404);
+}
+
+/**
+ * Applies one shorthand action to the draft. `view` collects what only this edit knows, such as a snapshot's
+ * shorthand element count: it is answered when the edit ran (a first execution or a preview), never otherwise.
+ * With `shorthand: true`, `patch` and `append` also return the elements they created or updated as the v1 routes
+ * showed them.
+ */
+async function edit(draft: Board, action: string, b: Body, images: object[], view: Body): Promise<void> {
   switch (action) {
     case "add": {
       const list = b.elements === undefined ? [b.element] : b.elements;
@@ -47,6 +61,18 @@ async function edit(draft: Board, action: string, b: Body, images: object[]) {
     case "delete":
       applyPatch(draft, { delete: [name(b.target)] });
       break;
+    case "patch": {
+      const { created, updated } = applyPatch(draft, {
+        create: b.create,
+        update: b.update,
+        delete: b.delete,
+      } as Patch);
+      if (b.shorthand === true) {
+        view.created = created.map(readView);
+        view.updated = updated.map(readView);
+      }
+      break;
+    }
     case "arrange": {
       if (!Array.isArray(b.moves) || !b.moves.length) throw new BoardError("Expected moves");
       const update = b.moves.map((move) => {
@@ -58,39 +84,36 @@ async function edit(draft: Board, action: string, b: Body, images: object[]) {
       break;
     }
     case "clear":
-      draft.clear();
+      view.cleared = draft.clear();
       break;
+    case "append":
     case "replace":
     case "import": {
       const attached = portableElements(b.elements, b.files);
       images.push(...attached.filter((el) => el.type === "image"));
-      draft.batch(
+      const created = draft.batch(
         attached.map(withoutAgentFile),
-        true,
+        action !== "append",
         b.blocks ?? (b.herdrDraw === undefined ? undefined : object(b.herdrDraw).blocks),
       );
+      if (action === "append" && b.shorthand === true) view.created = created.map(readView);
       break;
     }
-    case "snapshot":
-      draft.saveSnapshot(b.name);
+    case "snapshot": {
+      const snap = draft.saveSnapshot(b.name);
+      view.snapshot = { name: snap.name, elementCount: snap.elements.length, createdAt: snap.createdAt };
       break;
+    }
     case "restore-snapshot": {
       const snap = draft.snapshot(name(b.name));
       images.push(...snap.elements.filter((el) => el.type === "image"));
       draft.batch(snap.elements.map(withoutAgentFile), true, snap.blocks);
+      view.snapshot = { name: snap.name, elementCount: snap.elements.length, createdAt: snap.createdAt };
       break;
     }
     case "block": {
-      const target = name(b.target);
-      const res = await handle(
-        { board: () => draft, list: () => [], info: () => ({ id: "draft", elements: 0, viewers: 0 }) },
-        new Request("http://localhost/b/draft/api/blocks/" + encodeURIComponent(target), {
-          method: "PUT",
-          body: JSON.stringify(b),
-        }),
-      );
-      if (!res.ok)
-        throw new BoardError(((await res.json()) as { error: string }).error, res.status === 409 ? 409 : 400);
+      const target = blockId(name(b.target));
+      Object.assign(view, await editBlock(draft, { action: blockAction(b.action), id: target }, b));
       break;
     }
     default:
@@ -178,26 +201,38 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
             timedOut: action === "wait" && since === current.rev,
           });
         }
+        case "search": {
+          const elements = live.store.search(q).map(readView);
+          return Response.json({ ...meta, elements, count: elements.length });
+        }
+        case "blocks":
+          return q.has("target")
+            ? Response.json({ ...meta, block: live.store.block(blockId(q.get("target") ?? "")) })
+            : Response.json({ ...meta, blocks: [...live.store.blocks.values()] });
+        case "snapshots":
+          return q.has("name")
+            ? Response.json({ ...meta, snapshot: live.store.snapshot(q.get("name") ?? "") })
+            : Response.json({ ...meta, snapshots: snapshotList(live.store), count: live.store.snapshots.size });
         default:
           return error(404, "not_found", "Unknown board route");
       }
     }
     if (req.method !== "POST") return error(405, "invalid", "Expected POST");
     if (action === "camera" || action === "screenshot") {
-      const path = action === "camera" ? "camera" : "export/image";
-      return handle(
-        boards,
-        new Request(new URL("/b/" + id + "/api/" + path, req.url).href, {
-          method: "POST",
-          headers: req.headers,
-          body: await req.text(),
-        }),
-        peer,
-      );
+      // Both answer exactly as the v1 routes they replace, errors included.
+      try {
+        const o = readBody(await req.text());
+        if (action === "camera") return Response.json(await boards.camera(id, o));
+        return Response.json({ success: true, ...(await screenshot(live.store.list(), o)) });
+      } catch (e) {
+        const { status, message } = failure(e);
+        return Response.json({ success: false, error: message }, { status });
+      }
     }
     // A portable scene includes base64 raster data. Leave ordinary messages at
     // the protocol limit and bound the wire bytes even for chunked requests.
-    const limit = action === "import" || action === "replace" ? 32 * 1024 * 1024 : MAX_MESSAGE_BYTES;
+    const limit =
+      action === "import" || action === "replace" || action === "append" ? 32 * 1024 * 1024 : MAX_MESSAGE_BYTES;
     const tooLarge = () => error(413, "too_large", "Request exceeds " + limit + " bytes");
     if (Number(req.headers.get("content-length")) > limit) return tooLarge();
     const reader = req.body?.getReader();
@@ -214,7 +249,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       chunks.push(value);
     }
     const b = object(JSON.parse(Buffer.concat(chunks, size).toString("utf8")));
-    for (const key of ["force", "dryRun"])
+    for (const key of ["force", "dryRun", "shorthand"])
       if (b[key] !== undefined && typeof b[key] !== "boolean") throw new BoardError(key + " must be boolean");
     if (
       ["clear", "replace", "import", "restore-snapshot"].includes(action) &&
@@ -232,11 +267,12 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
     if (problem) throw new BoardError(problem);
     if (b.ifEpoch !== undefined && (typeof b.ifEpoch !== "string" || !b.ifEpoch))
       throw new BoardError("Expected a nonempty ifEpoch");
+    const view: Body = {};
     const result = await live.agentTx(
       restAuthor(req, peer),
       tx as Extract<ClientMessage, { type: "tx" }>,
       b.dryRun === true,
-      action === "tx" ? undefined : (d, images) => edit(d, action, b, images),
+      action === "tx" ? undefined : (d, images) => edit(d, action, b, images, view),
       b.ifEpoch ?? row.epoch,
     );
     if (result.type === "nack")
@@ -273,6 +309,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
         )
           warnings.push(e.id + " overlaps an existing element");
     }
+    // `view` is empty unless this request ran the edit: a replayed receipt never reports later state as its result.
     return Response.json({
       ...meta,
       ...result,
@@ -280,6 +317,7 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       touched,
       warnings,
       ...(b.dryRun ? { dryRun: true, rev: boards.revision(id)!.rev } : {}),
+      ...view,
     });
   } catch (e) {
     if (e instanceof SyntaxError) return error(400, "invalid", "Expected JSON");
