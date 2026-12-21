@@ -2,7 +2,7 @@
 # Run with the same SDK/JDK as bun run apk. Builds and inspects APKs without installing them.
 set -euo pipefail
 cd "$(dirname "$0")"
-unset BOARDS_ANDROID_TAILNET_SUFFIX BOARDS_ANDROID_EMULATOR_ALIAS
+unset BOARDS_ANDROID_PUBLIC BOARDS_ANDROID_TAILNET_SUFFIX BOARDS_ANDROID_EMULATOR_ALIAS
 sdk="${ANDROID_HOME:-}"
 if [[ -f android/local.properties ]]; then
   sdk="$(sed -n 's/^sdk.dir=//p' android/local.properties)"
@@ -17,7 +17,9 @@ network=res/xml/tailnet_network_security.xml
 verify_apk() {
   local variant="$1" id="$2" scheme="$3" suffix="${4:-}" alias="${5:-}"
   local apk="android/app/build/outputs/apk/$variant/app-$variant.apk"
-  if [[ $variant == release ]]; then
+  if [[ $suffix == ts.net ]]; then
+    apk="android/app/build/outputs/apk/tailnet/app-tailnet-unsigned.apk"
+  elif [[ $variant == release ]]; then
     apk="android/app/build/outputs/apk/release/app-release-unsigned.apk"
   fi
   "$aapt" dump badging "$apk" > "$tmp/badging"
@@ -59,7 +61,14 @@ verify_apk() {
   fi
   rg -Fq "*.$suffix" "$tmp/manifest"
   rg -Fq '"/b/"' "$tmp/manifest"
-  rg -qx 'application-debuggable' "$tmp/badging"
+  if [[ $suffix == ts.net ]]; then
+    if rg -qx 'application-debuggable' "$tmp/badging"; then
+      echo "Public APK must not be debuggable" >&2
+      return 1
+    fi
+  else
+    rg -qx 'application-debuggable' "$tmp/badging"
+  fi
   rg -q 'android:networkSecurityConfig' "$tmp/manifest"
   if rg -q 'usesCleartextTraffic' "$tmp/manifest"; then
     echo "Unexpected global cleartext setting in $variant APK" >&2
@@ -84,9 +93,18 @@ C: "10.0.2.2"
 TREE
     fi
   } > "$tmp/network"
-  "$aapt" dump xmltree "$apk" "$network" | sed -E 's/^ +//; s/ \(line=[0-9]+\)$//' | diff -u "$tmp/network" -
+  local path="$network"
+  if [[ $suffix == ts.net ]]; then
+    # Android resource optimization shortens the XML path in release builds.
+    path=$("$aapt" dump --values resources "$apk" | awk -F'"' '/^ +resource .*:xml\/tailnet_network_security:/ {getline; print $2}')
+    test -n "$path"
+  fi
+  "$aapt" dump xmltree "$apk" "$path" | sed -E 's/^ +//; s/ \(line=[0-9]+\)$//' | diff -u "$tmp/network" -
 }
 
+BOARDS_ANDROID_PUBLIC=1 bun run apk
+verify_apk tailnet "$app_id.tailnet" http ts.net
+rm -rf "$tmp/tailnet"
 BOARDS_ANDROID_TAILNET_SUFFIX=first-example.ts.net BOARDS_ANDROID_EMULATOR_ALIAS=1 bun run apk
 verify_apk tailnet "$app_id.tailnet" http first-example.ts.net 1
 rm -rf "$tmp/tailnet"
@@ -112,4 +130,5 @@ for suffix in '' ts.net '*.ts.net' 'host.example.ts.net' 'https://example.ts.net
 done
 reject 'BOARDS_ANDROID_EMULATOR_ALIAS requires' BOARDS_ANDROID_EMULATOR_ALIAS=1
 reject 'BOARDS_ANDROID_EMULATOR_ALIAS requires' BOARDS_ANDROID_TAILNET_SUFFIX=example.ts.net BOARDS_ANDROID_EMULATOR_ALIAS=0
+reject 'Public APK must not include' BOARDS_ANDROID_PUBLIC=1 BOARDS_ANDROID_TAILNET_SUFFIX=example.ts.net
 echo "Android packaging checks passed"

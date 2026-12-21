@@ -22,5 +22,7 @@ export function updateRecent(url: string, remove = false) {
 export function requiresBrowser(url: string, hosts: readonly string[] | null) {
   const { hostname, protocol } = new URL(url);
   return protocol === "http:" && hosts !== null &&
-    !hosts.some(host => hostname === host || (host.endsWith(".ts.net") && hostname.endsWith("." + host)));
+    !hosts.some(host => host === "ts.net"
+      ? /^[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net$/.test(hostname)
+      : hostname === host || (host.endsWith(".ts.net") && hostname.endsWith("." + host)));
 }

@@ -5,12 +5,20 @@ apply plugin: 'com.android.application'
 
 def engineVersion = new JsonSlurper().parse(rootProject.file('../../package.json')).version
 def tailnetSuffix = providers.environmentVariable('BOARDS_ANDROID_TAILNET_SUFFIX').orNull
+def publicApk = providers.environmentVariable('BOARDS_ANDROID_PUBLIC').orNull == '1'
 def emulatorAlias = providers.environmentVariable('BOARDS_ANDROID_EMULATOR_ALIAS').orNull
 if (tailnetSuffix != null && !(tailnetSuffix ==~ /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net/)) {
     throw new GradleException('BOARDS_ANDROID_TAILNET_SUFFIX must be a lowercase MagicDNS tailnet name, such as example.ts.net')
 }
 if (emulatorAlias != null && (emulatorAlias != '1' || tailnetSuffix == null)) {
     throw new GradleException('BOARDS_ANDROID_EMULATOR_ALIAS requires BOARDS_ANDROID_TAILNET_SUFFIX and must be 1 when set')
+}
+
+if (publicApk) {
+    if (tailnetSuffix != null || emulatorAlias != null) {
+        throw new GradleException('Public APK must not include a personal domain or emulator alias')
+    }
+    tailnetSuffix = 'ts.net'
 }
 
 android {
@@ -20,7 +28,7 @@ android {
         applicationId "dev.abhirup.agentboards"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 10
+        versionCode 11
         versionName engineVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -32,11 +40,11 @@ android {
     buildTypes {
         if (tailnetSuffix != null) {
             tailnet {
-                initWith debug
+                initWith(publicApk ? release : debug)
                 manifestPlaceholders = [boardSuffix: tailnetSuffix]
                 resValue 'string', 'board_suffix', tailnetSuffix
                 applicationIdSuffix '.tailnet'
-                matchingFallbacks = ['debug']
+                matchingFallbacks = [publicApk ? 'release' : 'debug']
             }
         }
         release {
