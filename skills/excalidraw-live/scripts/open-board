@@ -1,0 +1,14 @@
+#!/bin/sh
+# Use the exact browser URL returned by the installed CLI, including remote ports.
+set -eu
+export PATH="$HOME/.local/bin:$PATH"
+board status "$@" --json >/dev/null
+result=$(board open "$@" --json) || { printf '%s\n' "$result" >&2; exit 1; }
+printf '%s\n' "$result"
+if [ "$(uname -s)" = Darwin ] && [ -d "$HOME/Applications/Agent Boards.app" ]; then
+  url=$(printf '%s' "$result" | /usr/bin/plutil -extract url raw -o - -)
+  case "$url" in
+    http://*) /usr/bin/open -g -a "$HOME/Applications/Agent Boards.app" "agentboards://${url#http://}" ;;
+    *) echo "Browser only. Paste this secure link into Agent Boards Home to preserve HTTPS." >&2 ;;
+  esac
+fi
