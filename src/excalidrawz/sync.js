@@ -101,9 +101,6 @@ function attach(config) {
         return block("Board missing from allowedBoards");
       const endpoint = new URL(config.url);
       if (!["ws:", "wss:"].includes(endpoint.protocol)) return block("Invalid board URL");
-      const journal = localStorage.getItem("herdr-draw:recovery:v1:" + JSON.stringify([endpoint.href, board]));
-      if (journal !== null && journal !== "[]")
-        return block("Unsent edits preserved. Sync this board in the previous app before upgrading.");
       helper = window.excalidrawZHelper;
       const api = helper?._api;
       if (!api) {

@@ -70,23 +70,15 @@ test("Mac adapter uses v2 across ports, preserves unsent work, and detaches on f
           window.scene=elements;changes.forEach(f=>f());
         }
       };
-      window.key="herdr-draw:recovery:v1:"+JSON.stringify([agentBoardConfig.url,agentBoardConfig.board]);
-      const original={id:"card",type:"rectangle",x:10};
-      window.pendingDraft=JSON.stringify([["card",[{before:original,after:{...original,x:99},sent:false}]]]);
-      localStorage.setItem(key,pendingDraft);
     `,
     });
     const attach = () => p.addScriptTag({ content });
-    await attach();
-    expect(await p.evaluate("agentBoardSync.status.state")).toBe("blocked");
-    expect(await p.evaluate("localStorage.getItem(key) === pendingDraft")).toBe(true);
-    expect(await p.evaluate("document.querySelector('#root').inert")).toBe(true);
-    expect(sockets).toEqual([]);
-    await p.evaluate("localStorage.removeItem(key);window.scene=[{id:'private'}]");
+    await p.evaluate("window.scene=[{id:'private'}]");
     await attach();
     await p.waitForFunction("agentBoardSync.status.state==='blocked'");
     expect(await p.evaluate("scene[0].id")).toBe("private");
-    await p.evaluate("window.scene=[]; localStorage.setItem(key, '[]')");
+    expect(await p.evaluate("document.querySelector('#root').inert")).toBe(true);
+    await p.evaluate("window.scene=[]");
     await attach();
     await p.waitForFunction("agentBoardSync.status.state==='live' && scene[0]?.x===10");
     await p.evaluate("edit(42)");

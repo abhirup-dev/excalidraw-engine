@@ -3,14 +3,28 @@ import { MAX_REVIEW } from "../src/protocol/ops";
 import { commentDiff } from "../src/protocol/comments";
 import { readReview } from "./annotations/model";
 import { randomId } from "./id";
+import { ensureComments, type Editor } from "./annotations/overlay";
+
+function reviewStatus(connecting: boolean) {
+  if (window.reviewConnecting === connecting) return;
+  window.reviewConnecting = connecting;
+  window.dispatchEvent(new Event("review-connection"));
+}
 
 export function discussionSession(
+  editor: Editor,
   socketUrl: string,
   reviewScope: string,
   notice: (message: string) => void,
-  reviewStatus: (connecting: boolean) => void,
-  changed: (value: string | null) => void,
 ) {
+  reviewStatus(true);
+  function comments() {
+    return ensureComments(reviewScope, editor, {
+      current, submit,
+      listen: (refresh, signal) => window.addEventListener("review-changed", refresh, { signal }),
+    });
+  }
+  function current() { return currentReview; }
   let socket: WebSocket | undefined;
   let retry: number | undefined;
   const reviewKey = "agentboards:drafts:" + reviewScope;
@@ -80,7 +94,8 @@ export function discussionSession(
     // Acknowledging our own write must not replace the focused composer.
     if (review.value === currentReview) return;
     currentReview = review.value;
-    changed(currentReview);
+    if (!window.agentComments && currentReview) comments();
+    else window.dispatchEvent(new Event("review-changed"));
   }
   function start() {
     if (socket) return;
@@ -106,10 +121,20 @@ export function discussionSession(
     };
   }
   function stop() {
+    if (window.currentReview === current) {
+      delete window.currentReview;
+      delete window.submitReview;
+    }
     window.clearTimeout(retry);
     const ws = socket;
     socket = undefined;
     ws?.close();
   }
-  return { start, stop, submit, current: () => currentReview };
+  window.currentReview = current;
+  window.submitReview = submit;
+  function toggle(targetId?: string) {
+    if (targetId) comments().open(targetId);
+    else comments().toggle();
+  }
+  return { start, stop, toggle };
 }

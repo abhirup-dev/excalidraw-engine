@@ -479,7 +479,7 @@ export class Session {
     if (this.resyncs > MAX_RESYNCS) {
       this.setState(
         "incompatible",
-        `The engine keeps sending what this app cannot apply (${why}). Update this app or the engine.`,
+        `The engine keeps sending what this app cannot apply (${why}).`,
       );
       this.ws?.close(4000, "incompatible");
       return;
@@ -530,10 +530,9 @@ export class Session {
           return;
         }
         if (msg.code === "protocol_unsupported") {
-          const older = PROTOCOL_VERSION < (msg.min ?? PROTOCOL_VERSION) ? "this app" : "the engine";
           this.setState(
             "incompatible",
-            `Protocol mismatch: this app speaks ${PROTOCOL_VERSION}, the engine ${msg.min}-${msg.max}. Update ${older}.`,
+            `Protocol mismatch: this app speaks ${PROTOCOL_VERSION}, the engine ${msg.min}-${msg.max}.`,
           );
           this.ws?.close();
           return;

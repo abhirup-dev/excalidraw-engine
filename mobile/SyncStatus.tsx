@@ -68,9 +68,6 @@ export function SyncStatus({ status: s, recoveries }: Props) {
           <button type="submit">Close</button>
         </form>
         <p>{text}</p>
-        {state === "incompatible" && s?.detail?.includes("Update this app") && (
-          <p>Check for a <a href="https://github.com/abhirup-dev/excalidraw-engine/releases" target="_blank" rel="noopener noreferrer">viewer update</a> before editing again.</p>
-        )}
         {s?.storageError && <p role="alert">{s.storageError}</p>}
         {s?.detail && <p>{s.detail}</p>}
         <dl>

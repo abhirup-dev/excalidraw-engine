@@ -346,7 +346,7 @@ test("protocol_unsupported makes the session incompatible and stops reconnecting
   t.ws().open();
   t.ws().hear({ type: "error", code: "protocol_unsupported", message: "no", min: 3, max: 4 });
   expect(t.s.status.state).toBe("incompatible");
-  expect(t.s.status.detail).toContain("Update this app");
+  expect(t.s.status.detail).toContain("Protocol mismatch");
   expect(t.timers.delays()).toEqual([]);
   expect(() => t.s.transact([])).toThrow();
 });
@@ -504,7 +504,7 @@ test("repeated resyncs back off, then the session goes incompatible instead of l
   // One more in the run: incompatible, the socket closed, no retry.
   t.ws().hear(invalid);
   expect(t.s.status.state).toBe("incompatible");
-  expect(t.s.status.detail).toContain("Update this app or the engine");
+  expect(t.s.status.detail).toContain("cannot apply");
   expect(t.ws().readyState).toBe(3);
   expect(t.timers.delays().filter((ms) => ms < PING_INTERVAL_MS)).toEqual([]);
 });

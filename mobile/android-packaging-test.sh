@@ -38,6 +38,11 @@ verify_apk() {
   unzip -oq "$apk" 'assets/public/*' -d "$tmp/$variant"
   diff -qr -x cordova.js -x cordova_plugins.js dist "$tmp/$variant/assets/public"
 
+  if rg -q -F 'agentboards:review:v1:' "$tmp/$variant/assets/public" -g '*.js'; then
+    echo "Mac local-file comment storage leaked into the Android viewer" >&2
+    exit 1
+  fi
+
   "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$tmp/manifest"
   rg -q 'android.intent.action.SEND' "$tmp/manifest"
   if rg -q '/boards/' "$tmp/manifest"; then

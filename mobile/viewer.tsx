@@ -26,7 +26,6 @@ import "./tokens.css";
 import "./app.css";
 import "./native-toolbar.css";
 import { PhoneDock } from "./PhoneDock";
-import { ensureComments } from "../client/annotations/comments";
 import { boardConnection, parseBoardPath } from "../client/board-address";
 const themeQuery = matchMedia("(prefers-color-scheme: dark)");
 function useBoardTheme() {
@@ -78,19 +77,12 @@ function release() {
   controller.stop();
   controller = undefined;
 }
-function reviewStatus(connecting: boolean) {
-  if (window.reviewConnecting === connecting) return;
-  window.reviewConnecting = connecting;
-  window.dispatchEvent(new Event("review-connection"));
-}
 function leave() {
   release();
   globals.agentBoardSync?.stop();
   delete globals.agentBoardSync;
   globals.agentComments?.stop();
   delete globals.reviewEditor;
-  delete globals.submitReview;
-  delete window.currentReview;
   current = "";
 }
 function home() {
@@ -127,11 +119,11 @@ function launch(raw: string) {
   if (current === link.url) return;
   if (current) leave();
   current = link.url;
-  reviewStatus(true);
   const { board, url } = link;
   document.title = board + " · Agent Boards";
   let api: ExcalidrawImperativeAPI;
   const { socket: socketUrl, reviewScope } = boardConnection(link);
+  let discussion: ReturnType<typeof discussionSession> | undefined;
   let remembered = false;
   const loading = loadSnapshot(board, socketUrl);
   function notice(message: string) {
@@ -165,14 +157,7 @@ function launch(raw: string) {
     // The native inspector resizes the canvas. The web comments panel moves the camera itself.
     controller = fitController(api, offsets, () => !nativeComments && !!globals.agentComments?.visible);
     window.addEventListener("agent-comments-visibility", controller.released);
-    const discussion = viewOnly ? undefined : discussionSession(socketUrl, reviewScope, notice, reviewStatus, (value) => {
-      if (!window.agentComments && value) ensureComments(reviewScope);
-      else window.dispatchEvent(new Event("review-changed"));
-    });
-    if (discussion) {
-      window.currentReview = discussion.current;
-      window.submitReview = discussion.submit;
-    }
+    if (!viewOnly) discussion = discussionSession(globals.reviewEditor!, socketUrl, reviewScope, notice);
     globals.agentBoardSync = connectBoard({
       api,
       board,
@@ -198,8 +183,7 @@ function launch(raw: string) {
     });
   }
   function comment(id?: string) {
-    if (!api) return;
-    window.toggleAgentComments(reviewScope, id);
+    discussion?.toggle(id);
   }
   const recoveries = () => globals.agentBoardSync?.recoveries() ?? Promise.resolve([]);
   // Keep high-frequency revision and acknowledgement updates inside the badge.
