@@ -1,38 +1,30 @@
-import { nativeComments } from "../client/annotations/native-panel";
-import { App } from "@capacitor/app";
-import { Capacitor } from "@capacitor/core";
-import { flushSync } from "react-dom";
-
+import { nativeComments } from "./native-bridge";
 type BackHandler = () => boolean;
 type Routes = {
   current: () => string;
   open: (url: string) => void;
   home: () => void;
+  comments?: () => { readonly visible: boolean; back(): void } | undefined;
 };
 
 // The sheet and editor own their transient state. History owns only URLs,
 // never drawing snapshots, unsent drafts, or extra copies of access codes.
-export function navigation(routes: Routes) {
-  const native = Capacitor.isNativePlatform();
+export function navigation(routes: Routes, native?: { minimize(): void; start(back: () => void): Promise<void> }) {
   let section: BackHandler | undefined;
   let editor: BackHandler | undefined;
 
   function unwind() {
-    if (window.agentComments?.visible) {
-      window.agentComments.back();
+    const comments = routes.comments?.();
+    if (comments?.visible) {
+      comments.back();
       return true;
     }
-    let consumed = false;
-    // A second hardware press can arrive before React's normal batched commit.
-    flushSync(() => {
-      consumed = editor?.() ?? false;
-    });
-    return consumed || section?.() || false;
+    return editor?.() || section?.() || false;
   }
 
   function back() {
     if (!routes.current()) {
-      if (native) void App.minimizeApp();
+      if (native) native.minimize();
       return;
     }
     if (unwind()) return;
@@ -47,10 +39,7 @@ export function navigation(routes: Routes) {
 
   async function start() {
     if (native) {
-      await App.addListener("backButton", back);
-      await App.addListener("appUrlOpen", ({ url }) => routes.open(url));
-      const first = await App.getLaunchUrl();
-      if (!routes.current()) routes.open(first?.url ?? "");
+      await native.start(back);
       return;
     }
 

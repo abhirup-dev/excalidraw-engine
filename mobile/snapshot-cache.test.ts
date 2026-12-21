@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { snapshot } from "./snapshot-cache";
+import { snapshot } from "../client/snapshot-cache";
 
 test("a slow HTTP snapshot yields to socket sync without aborting a healthy transfer", async () => {
   const release = Promise.withResolvers<void>();

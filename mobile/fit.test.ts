@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fitController, FIT_PADDING, fitOffsets, hugging } from "./fit";
+import { fitController, FIT_PADDING, fitOffsets, hugging } from "../client/fit";
 
 // A 1240×780 window: the app bar takes 64px, the canvas has the rest.
 const canvas = { width: 1240, height: 716 };

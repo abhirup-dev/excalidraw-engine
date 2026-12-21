@@ -1,6 +1,6 @@
 import { flowPoint } from "../canvas/motion.ts";
-import { browserCamera } from "../../client/browser-camera.js";
-import { browserSession } from "../../client/browser-session.ts";
+import { browserCamera } from "../../client/browser-camera.ts";
+import { browserSession, editingBlocked } from "../../client/browser-session.ts";
 import { ExcalidrawBinding, httpFiles } from "../../client/excalidraw-binding.ts";
 import { version } from "../../package.json";
 
@@ -160,7 +160,7 @@ function attach(config) {
         },
         onStatus(s) {
           if (stopped || blocked) return;
-          if (root) root.inert = wasInert || s.rev === null || ["read-only", "incompatible"].includes(s.state);
+          if (root) root.inert = wasInert || editingBlocked(s);
           badge.textContent = s.storageError || warning || s.detail || (s.pending ? s.pending + " pending" : s.state);
         },
       });

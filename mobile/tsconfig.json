@@ -1,1 +1,16 @@
-{"extends":"../tsconfig.base.json","compilerOptions":{"jsx":"react-jsx","lib":["ES2023","DOM","DOM.Iterable"],"types":["bun","react","react-dom"],"allowJs":true,"noUncheckedIndexedAccess":false,"exactOptionalPropertyTypes":false},"include":["*.tsx","*.ts","../client/annotations/*.ts"]}
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@excalidraw/excalidraw": ["./node_modules/@excalidraw/excalidraw/dist/types/excalidraw/index.d.ts"],
+      "@excalidraw/excalidraw/*": ["./node_modules/@excalidraw/excalidraw/dist/types/excalidraw/*"]
+    },
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["bun", "react", "react-dom"],
+    "allowJs": true,
+    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["*.tsx", "*.ts", "../client/annotations/*.ts", "../src/excalidrawz/entry.ts"]
+}

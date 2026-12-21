@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { type EditorApi, type EditorElement, ExcalidrawBinding } from "../client/excalidraw-binding";
 import type { CanonicalElement, Op } from "../src/protocol";
-import { createUnknownElementAdapter } from "./unknown-elements";
+import { createUnknownElementAdapter } from "../client/unknown-elements";
 
 function fakeEditor() {
   let elements: readonly EditorElement[] = [];

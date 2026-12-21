@@ -3,8 +3,12 @@ import { randomId } from "./id.ts";
 import { MAX_SLOTS, outboxKey, type Outbox } from "./outbox.ts";
 import { IndexedDbStorage } from "./outbox-idb.ts";
 import { watchAbandoned } from "./recover-outbox.ts";
-import { Session, type SessionOptions, type BoardState, type Recovery } from "./session.ts";
+import { Session, type SessionStatus, type SessionOptions, type BoardState, type Recovery } from "./session.ts";
 import type { ExcalidrawBinding } from "./excalidraw-binding.ts";
+
+export function editingBlocked({ rev, state }: SessionStatus) {
+  return rev === null || state === "read-only" || state === "incompatible";
+}
 
 export function browserSession(
   opts: Pick<SessionOptions, "url" | "board" | "caps" | "onMessage" | "onStatus" | "onRecovery" | "onAck" | "onDelta"> & {

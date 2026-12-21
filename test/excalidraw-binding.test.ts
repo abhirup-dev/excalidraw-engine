@@ -561,7 +561,7 @@ test("an in-place Excalidraw drag keeps its pre-gesture baseline", () => {
 test("direct web boards use the v2 session and binding exclusively", async () => {
   const read = (file: string) => Bun.file(new URL("../mobile/" + file, import.meta.url)).text();
   const viewer = await read("viewer.tsx");
-  const direct = await read("web-board.ts");
+  const direct = await read("../client/web-board.ts");
   expect(viewer).toContain("connectBoard(");
   const shared = await read("../client/browser-session.ts");
   const mac = await read("../src/excalidrawz/sync.js");

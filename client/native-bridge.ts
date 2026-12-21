@@ -1,9 +1,10 @@
-import type { Actions, State } from "./comment-panel";
+import type { Actions, State } from "./annotations/panel-types";
 
 // The native inspector replaces just the panel. The web editor owns selection,
 // pins, comment operations, drafts pending delivery and the discussion socket.
+type PanelMessage = { ready: true; toolbar: boolean } | { link: string } | (State & { labels: Record<string, string> });
 type Host = {
-  webkit?: { messageHandlers?: { boardComments?: { postMessage(value: unknown): void } } };
+  webkit?: { messageHandlers?: { boardComments?: { postMessage(value: PanelMessage): void } } };
   boardPanel?: Actions;
   toggleBoardPanel?: () => void;
   toggleBoardLibrary?: () => boolean;
@@ -18,7 +19,9 @@ export const nativeComments = host.webkit?.messageHandlers?.boardComments;
 export function registerShare(toggle: () => boolean) {
   if (!nativeComments) return;
   host.toggleBoardShare = toggle;
-  return () => { delete host.toggleBoardShare; };
+  return () => {
+    delete host.toggleBoardShare;
+  };
 }
 
 export function registerComments(toggle: () => void, library: () => void, fit: () => void) {
@@ -30,7 +33,10 @@ export function registerComments(toggle: () => void, library: () => void, fit: (
   };
   const toolbar = host.boardNativeToolbar === true;
   if (toolbar) {
-    host.fitBoard = () => { fit(); return true; };
+    host.fitBoard = () => {
+      fit();
+      return true;
+    };
     host.showBoardSync = () => {
       const trigger = document.querySelector<HTMLButtonElement>("header .sync-trigger");
       trigger?.click();
@@ -48,12 +54,14 @@ export function nativePanel(actions: Actions) {
     phone: () => false,
     sheetHeight: () => 0,
     back: actions.previous,
-    addLink(id: string) { nativeComments?.postMessage({ link: id }); },
+    addLink(id: string) {
+      nativeComments?.postMessage({ link: id });
+    },
     render(state: State) {
-      const ids = state.threads.flatMap(t => [...t.ids, ...t.messages.flatMap(m => m.links)]);
+      const ids = state.threads.flatMap((t) => [...t.ids, ...t.messages.flatMap((m) => m.links)]);
       nativeComments?.postMessage({
         ...state,
-        labels: Object.fromEntries([...new Set(ids)].map(id => [id, actions.label(id)])),
+        labels: Object.fromEntries([...new Set(ids)].map((id) => [id, actions.label(id)])),
       });
     },
     destroy() {

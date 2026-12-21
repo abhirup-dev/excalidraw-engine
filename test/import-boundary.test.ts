@@ -44,3 +44,18 @@ test("src/core and src/protocol reach nothing from the board model, sidecar or H
   // The walk did follow imports out of core (log, config), so an empty list means something.
   expect([...seen.keys()].some((f) => relative(ROOT, f) === "src/config.ts")).toBe(true);
 });
+
+test("the shared browser SDK bundles without the viewer or a second editor", async () => {
+  const { name } = await Bun.file(join(ROOT, "package.json")).json();
+  const entries = ["web-board", "navigation", "fit", "discussion", "native-bridge", "snapshot-cache", "unknown-elements"];
+  const build = await Bun.build({
+    entrypoints: entries.map((key) => Bun.resolveSync(name + "/" + key, ROOT)),
+    target: "browser",
+    metafile: true,
+    splitting: true,
+  });
+  if (!build.metafile) throw new Error("Missing SDK bundle metadata");
+  const inputs = Object.keys(build.metafile.inputs).map((path) => path.replaceAll("\\", "/"));
+  expect(inputs.some((path) => path.endsWith("session.ts"))).toBe(true);
+  expect(inputs.filter((path) => /(^|\/)(mobile|react|react-dom|@capacitor|@excalidraw)\//.test(path))).toEqual([]);
+});

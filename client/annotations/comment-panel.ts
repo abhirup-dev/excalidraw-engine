@@ -1,39 +1,11 @@
 /// <reference lib="dom" />
 
-import { nativeComments, nativePanel } from "./native-panel";
+import { nativeComments, nativePanel } from "../native-bridge";
 import css from "./comment-panel.css" with { type: "text" };
 import type { Message, Thread } from "./model";
 export type { Thread } from "./model";
-export type State = {
-  threads: Thread[];
-  active: string | null;
-  composing: boolean;
-  targets: { id: string; label: string }[];
-  visible: boolean;
-  picking: boolean;
-  changing: boolean;
-  layer: boolean;
-  status: "" | "connecting" | "offline";
-};
-export type Actions = {
-  previous(): void;
-  undoJump(): boolean;
-  close(): void;
-  newThread(): void;
-  toggleLayer(): void;
-  reattach(id: string): void;
-  copy(): void;
-  select(id: string | null): void;
-  focus(ids: string[]): void;
-  pick(): void;
-  cancelPick(): void;
-  submit(text: string, links: string[]): boolean;
-  edit(messageId: string, text: string, links: string[]): boolean;
-  remove(messageId: string): void;
-  resolve(id: string): void;
-  label(id: string): string;
-  resized(): void;
-};
+import type { Actions, State } from "./panel-types";
+export type { Actions, State } from "./panel-types";
 type Snap = "peek" | "half" | "full";
 const paths = {
   copy: "M9 9h12v12H9zM5 15H3V3h12v2",

@@ -1,14 +1,13 @@
 import { createUnknownElementAdapter } from "./unknown-elements";
 import { snapshot } from "./snapshot-cache";
-import { browserSession } from "../client/browser-session";
-import { viewerVersion } from "./SyncStatus";
-import type { SessionStatus } from "../client/session";
-import { restoreElements } from "@excalidraw/excalidraw";
+import { browserSession } from "./browser-session";
+import type { SessionStatus } from "./session";
+import type { restoreElements as restore } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
-import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from "../client/excalidraw-binding";
+import { ExcalidrawBinding, httpFiles, type EditorApi, type EditorElement } from "./excalidraw-binding";
 import { MAX_PRESENCE_IDS } from "../src/protocol/v2";
-import type { CameraInsets } from "../src/canvas/camera";
-import { browserCamera } from "../client/browser-camera.js";
+import type { CameraInsets, Shot } from "../src/canvas/camera";
+import { browserCamera } from "./browser-camera.ts";
 
 // Start validation while React mounts the editor. The session still
 // subscribes from the validated revision and catches up before going live.
@@ -18,32 +17,45 @@ export function loadSnapshot(board: string, socketUrl: string) {
   return snapshot(endpoint).catch(() => undefined);
 }
 
-export function connectBoard(
-  api: ExcalidrawImperativeAPI,
-  board: string,
-  socketUrl: string,
-  fit: () => void,
-  notice: (s: string) => void,
-  onDiscussionSocket: (ws: WebSocket) => void,
-  onControl: (data: unknown) => void,
-  reviewStatus: (connecting: boolean) => void,
-  loading: ReturnType<typeof loadSnapshot>,
-  report: (status: SessionStatus) => void,
-  offsets?: () => CameraInsets,
-) {
+export function connectBoard({
+  api,
+  board,
+  socketUrl,
+  fit,
+  notice,
+  discussion,
+  loading,
+  report,
+  offsets,
+  restoreElements,
+  version,
+}: {
+  api: ExcalidrawImperativeAPI;
+  board: string;
+  socketUrl: string;
+  fit: () => void;
+  notice: (message: string) => void;
+  discussion: { start(): void; stop(): void };
+  loading: ReturnType<typeof loadSnapshot>;
+  report: (status: SessionStatus) => void;
+  offsets?: () => CameraInsets;
+  restoreElements: typeof restore;
+  version: string;
+}) {
   const url = new URL("/v2", socketUrl).href;
   let stopped = false;
-  let reviews: WebSocket | undefined,
-    retry: number | undefined;
   const transport = httpFiles(url, board);
   let painted: Promise<void> | undefined;
   const binding = new ExcalidrawBinding({
     displayUnknown: true,
     diagramBatchMs: 16,
-    ...createUnknownElementAdapter(api as unknown as EditorApi, (elements) =>
-      restoreElements(elements as unknown as Parameters<typeof restoreElements>[0], null, {
-        repairBindings: true,
-      }) as unknown as EditorElement[]),
+    ...createUnknownElementAdapter(
+      api as unknown as EditorApi,
+      (elements) =>
+        restoreElements(elements as unknown as Parameters<typeof restoreElements>[0], null, {
+          repairBindings: true,
+        }) as unknown as EditorElement[],
+    ),
     files: {
       ...transport,
       async download(id, info) {
@@ -56,20 +68,6 @@ export function connectBoard(
     onError: (error) => notice(String(error)),
   });
   const camera = browserCamera(api, "web", offsets);
-  function discussion() {
-    const ws = new WebSocket(socketUrl);
-    reviews = ws;
-    onDiscussionSocket(ws);
-    ws.onmessage = (e) => {
-      if (!stopped) onControl(JSON.parse(e.data));
-    };
-    ws.onclose = () => {
-      if (!stopped) {
-        reviewStatus(true);
-        retry = window.setTimeout(discussion, 1500);
-      }
-    };
-  }
   let cursor: { x: number; y: number } | null = null;
   let last = "",
     timer: number | undefined;
@@ -98,21 +96,25 @@ export function connectBoard(
     url,
     board,
     kind: "web",
-    version: viewerVersion,
+    version,
     onRecovery(record) {
-      if (!stopped) notice((record.reason === "too_large" ? "An edit was too large to sync." : "Board history changed.") + " Download saved edits from Sync details.");
+      if (!stopped)
+        notice(
+          (record.reason === "too_large" ? "An edit was too large to sync." : "Board history changed.") +
+            " Download saved edits from Sync details.",
+        );
     },
     // CLI requests have no persistent presence socket. Show just the latest
     // committed agent edit, bounded like a live selection, then clear it.
     onDelta({ tx, elements }) {
       if (stopped || tx?.actor.kind !== "agent" || !elements.length) return;
-      const ids = elements.filter(e => !e.isDeleted).slice(0, MAX_PRESENCE_IDS);
+      const ids = elements.filter((e) => !e.isDeleted).slice(0, MAX_PRESENCE_IDS);
       window.clearTimeout(highlight);
       const key = "agent:latest";
       if (ids.length) {
         peers.set(key, {
           username: tx.actor.name ?? tx.client,
-          selectedElementIds: Object.fromEntries(ids.map(e => [e.id, true])),
+          selectedElementIds: Object.fromEntries(ids.map((e) => [e.id, true])),
         });
         highlight = window.setTimeout(() => {
           if (peers.delete(key)) renderPeers();
@@ -122,16 +124,24 @@ export function connectBoard(
     },
     onAck(ack) {
       if (stopped || ack.duplicate) return;
-      const conflicts = ack.results.flatMap(r => r.status === "gone" ? [r.id + " was already deleted"] :
-        r.overwrote?.length ? ["Your edit overwrote " + r.overwrote.join(", ") + " on " + r.id] : []);
-      if (conflicts.length) notice(conflicts.slice(0,3).join(". ") + (conflicts.length > 3 ? " and " + (conflicts.length-3) + " more." : "."));
+      const conflicts = ack.results.flatMap((r) =>
+        r.status === "gone"
+          ? [r.id + " was already deleted"]
+          : r.overwrote?.length
+            ? ["Your edit overwrote " + r.overwrote.join(", ") + " on " + r.id]
+            : [],
+      );
+      if (conflicts.length)
+        notice(
+          conflicts.slice(0, 3).join(". ") + (conflicts.length > 3 ? " and " + (conflicts.length - 3) + " more." : "."),
+        );
     },
     caps: ["presence"],
     binding,
     notice,
     fit,
     loading,
-    ready: discussion,
+    ready: discussion.start,
     onMessage(msg) {
       if (msg.type === "presence") {
         if (msg.left) peers.delete(msg.session);
@@ -145,7 +155,7 @@ export function connectBoard(
           });
         renderPeers();
       }
-      if (msg.type === "camera") camera.move(msg);
+      if (msg.type === "camera") camera.move(msg as unknown as Shot);
     },
     onStatus(s) {
       if (stopped) return;
@@ -158,8 +168,6 @@ export function connectBoard(
       }
       if (s.state === "live") publish();
       report(s);
-      document.getElementById("editor")!.inert =
-        s.rev === null || s.state === "read-only" || s.state === "incompatible";
       if (s.state === "read-only" && s.detail) notice("Editing unavailable. " + s.detail);
       if (s.state === "conflict" || s.state === "incompatible") notice(s.detail ?? s.state);
     },
@@ -179,8 +187,7 @@ export function connectBoard(
       window.clearTimeout(timer);
       window.clearTimeout(highlight);
       session.stop();
-      reviews?.close();
-      window.clearTimeout(retry);
+      discussion.stop();
       camera.stop();
     },
   };

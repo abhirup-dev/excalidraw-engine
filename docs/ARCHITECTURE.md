@@ -82,10 +82,13 @@ with the original epoch guard. Only [server undo history](PROTOCOL-v2.md#server-
 
 ### Direct web boards
 
-The engine page at `/b/<board>` uses `mobile/web-board.ts` to attach the Excalidraw binding to a v2 session on
+The engine page at `/b/<board>` uses `client/web-board.ts` to attach the Excalidraw binding to a v2 session on
 `/v2`. Each tab claims an IndexedDB outbox slot. Image bytes travel over the file routes. The discussion socket
 uses `/v2/boards/<board>/discussion` and rejects scene subscriptions and drawing operations.
-The Mac bridge and same-origin embeds share the browser session in `client/browser-session.ts`.
+The browser and ExcalidrawZ live tabs load this same page. Both use `client/fit.ts`, `client/navigation.ts`
+and `client/discussion.ts` for viewport, back actions and pending comment delivery. The Mac sidebar owns
+tab selection and uses `client/native-bridge.ts` for native controls. Capacitor hooks stay in the viewer.
+The separate Mac document adapter shares `client/browser-session.ts` but guards unsent local file edits before binding.
 Sandboxed embeds link to the editor on the engine origin so it can store drafts.
 
 ### Package entry points
@@ -94,6 +97,7 @@ Use the installed `board` executable for automation, or import `runBoard` from
 `@abhirup-dev/excalidraw-engine/cli` for an in-process Bun command. The package root and
 `/protocol` expose wire types and validators. Browser clients can import `/session`,
 `/board-address`, `/outbox`, `/outbox-idb`, `/contents` and `/excalidraw-binding`.
+The live editor imports `/web-board`, `/fit`, `/navigation`, `/discussion` and `/native-bridge`. The host supplies its Excalidraw editor and restore function.
 File-backed outboxes use `/outbox-file` in Bun. The engine owns storage and mutation handlers.
 
 Schema 6 records each named snapshot's image file IDs and hashes in

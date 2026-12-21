@@ -1,4 +1,4 @@
-import { nativeComments, registerShare } from "../client/annotations/native-panel";
+import { nativeComments, registerShare } from "../client/native-bridge";
 import React from "react";
 
 export function Header({

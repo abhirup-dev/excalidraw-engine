@@ -4,8 +4,8 @@ import {
   type EditorElement,
   orderedForRestore,
   sameValue,
-} from "../client/excalidraw-binding";
-import { randomId } from "../client/id";
+} from "./excalidraw-binding";
+import { randomId } from "./id";
 import { isKnownType } from "../src/protocol/elements";
 
 const isUnknown = (element: EditorElement) => !isKnownType(element.type) && element.type !== "stickynote";

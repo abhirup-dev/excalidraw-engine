@@ -489,24 +489,29 @@ test("phone and tablet sync drawing, edits, comments and reload through the dire
   }
 }, 60000);
 
-test("discussion quota rejection saves the draft and ignores a stale reply to it", async () => {
+for (const host of ["browser", "Mac embed"]) test(host + " replays a disconnected comment and preserves drafts across stale rejections", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "mobile-discussion-limit-"));
   const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
   const page = await browser.newPage();
   try {
+    if (host === "Mac embed") {
+      await page.addInitScript(() => {
+        Object.assign(window, { boardNativeToolbar: true, webkit: { messageHandlers: { boardComments: { postMessage() {} } } } });
+      });
+    }
     const url = `${engine.base}/b/discussion-limit`;
     expect((await fetch(`${engine.base}/v2/boards/discussion-limit`, { method: "POST" })).status).toBe(201);
     const key = `agentboards:drafts:${url}`;
     const review = { version: 4, value: null, epoch: "epoch" };
-    const connection = Promise.withResolvers<WebSocketRoute>();
+    const connections: WebSocketRoute[] = [];
     const attempts: string[] = [];
     await page.routeWebSocket("**/v2/boards/discussion-limit/discussion", (route) => {
       route.onMessage((frame) => attempts.push(String(frame)));
       route.send(JSON.stringify({ review }));
-      connection.resolve(route);
+      connections.push(route);
     });
     await page.goto(url);
-    const route = await connection.promise;
+
     await page.waitForFunction(() => window.reviewConnecting === false);
 
     const submit = (text: string) =>
@@ -524,6 +529,11 @@ test("discussion quota rejection saves the draft and ignores a stale reply to it
     }), key);
     await submit("first draft");
     const first = await eventually("first draft sent", async () => attempts[0], Boolean);
+    await connections[0].close();
+    await eventually("reconnected discussion", async () => connections.length, count => count === 2);
+    const route = connections[1];
+    expect(await eventually("unchanged request replayed", async () => attempts[1], Boolean)).toBe(first);
+    expect((await storage()).pending).toBe(first);
     const rejected = JSON.parse(first).requestId;
     const refusal = { review, rejected, error: "Change exceeds the v2 message limit" };
     route.send(JSON.stringify(refusal));
@@ -534,18 +544,18 @@ test("discussion quota rejection saves the draft and ignores a stale reply to it
     expect(await storage()).toEqual({ review: null, pending: null, recovered: [first] });
 
     const value = await submit("next draft");
-    const next = await eventually("next draft sent", async () => attempts[1], Boolean);
+    const next = await eventually("next draft sent", async () => attempts[2], Boolean);
     const accepted = JSON.parse(next).requestId;
     expect(accepted).not.toBe(rejected);
     route.send(JSON.stringify({ ...refusal, review: { ...review, version: 1 } }));
     // An unchanged authoritative review triggers replay of only the request that is still pending.
     route.send(JSON.stringify({ review }));
-    expect(await eventually("newer draft still pending", async () => attempts[2], Boolean)).toBe(next);
+    expect(await eventually("newer draft still pending", async () => attempts[3], Boolean)).toBe(next);
     expect(await storage()).toEqual({ review: value, pending: next, recovered: [first] });
     route.send(JSON.stringify({ review: { ...review, version: 5, value }, accepted }));
     await eventually("new draft acknowledged", storage, (state) => state.pending === null);
     expect(await storage()).toEqual({ review: value, pending: null, recovered: [first] });
-    expect(attempts).toEqual([first, next, next]);
+    expect(attempts).toEqual([first, first, next, next]);
     expect(await page.evaluate(() => Object.values(localStorage).includes(window.currentReview?.()))).toBe(false);
   } finally {
     await page.close();

@@ -1,4 +1,4 @@
-import type { BoardState } from "../client/session";
+import type { BoardState } from "./session";
 
 async function cache(key: string, value?: BoardState): Promise<BoardState | undefined> {
   return new Promise((resolve, reject) => {
