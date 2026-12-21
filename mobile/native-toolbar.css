@@ -1,19 +1,17 @@
-/* Only a host that provides the matching controls opts into this layout.
-   Keep the dialogs mounted and let navigation and sync warnings use real space. */
-.native-toolbar #app > header.embedded > button {
-  display: none;
-}
-.native-toolbar #app > header.embedded:not(:has(.contents)):has(#status:is([data-live="true"], [data-saving="true"])) {
-  min-height: 0;
+/* The Mac window owns the toolbar. Keep dialogs and sync warnings available
+   without reserving a second row or moving the canvas during a save. */
+.native-toolbar #app > header.embedded {
+  position: absolute;
   height: 0;
+  min-height: 0;
   padding: 0;
   border: 0;
 }
-.native-toolbar #app > header.embedded:not(:has(.contents)):has(#status[data-live="true"]) .sync-trigger {
+.native-toolbar #app > header.embedded > button,
+.native-toolbar #app > header.embedded .sync-trigger:has([data-live="true"]) {
   display: none;
 }
-/* Saving must not resize the canvas under the pointer on every stroke. */
-.native-toolbar #app > header.embedded:not(:has(.contents)) .sync-trigger:has([data-saving="true"]) {
+.native-toolbar #app > header.embedded .sync-trigger {
   position: fixed;
   bottom: 12px;
   left: 50%;

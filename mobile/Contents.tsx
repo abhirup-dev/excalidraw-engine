@@ -3,6 +3,7 @@ import type { ExcalidrawImperativeAPI, Offsets, Zoom } from "@excalidraw/excalid
 import React from "react";
 import { contents, destination, type Section, sectionAtViewport } from "../client/contents";
 import "./contents.css";
+import { nativeToolbar, registerSections } from "../client/native-bridge";
 
 type Props = {
   board: string;
@@ -137,6 +138,8 @@ export function Contents({ board, api, register, fit, offsets }: Props) {
     [register, go, commitActive],
   );
 
+  React.useEffect(() => registerSections(sections, go), [sections, go]);
+  if (nativeToolbar) return null;
   if (!sections.length) return <strong>{board}</strong>;
   const selected = sections.find((s) => s.id === active);
   return (

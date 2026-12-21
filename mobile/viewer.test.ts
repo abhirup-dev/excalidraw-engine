@@ -847,19 +847,28 @@ test("embedded Mac board keeps its URL and routes native menu toggles to the liv
   page.setDefaultTimeout(4000);
   try {
     await page.addInitScript(() => {
-      Object.assign(window, { boardNativeToolbar: true, webkit: { messageHandlers: { boardComments: { postMessage() {} } } } });
+      Object.assign(window, { boardNativeToolbar: true, webkit: { messageHandlers: { boardComments: { postMessage(data: any) {
+        if (data.sections) (window as any).sections = data.sections;
+      } } } } });
     });
     await fetch(engine.base + "/v2/boards/embedded", { method: "POST" });
     const url = engine.base + "/b/embedded";
+    const heading = { type: "text", id: "intro", x: 100, y: 100, fontSize: 36, text: "1. Intro" };
+    const seed = Bun.spawn([process.execPath, "cli/board.ts", "add", JSON.stringify(heading), "--target", url], { cwd: root });
+    expect(await seed.exited).toBe(0);
     await page.goto(url);
     await page.locator(".native-toolbar #status[data-live=true]").waitFor({ state: "attached" });
     expect(await page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+    await page.waitForFunction(() => (window as any).sections?.some((s: any) => s.id === "intro"));
+    expect(await page.evaluate(() => (window as any).goToBoardSection("intro"))).toBe(true);
+    expect(await page.locator("header .contents").count()).toBe(0);
+    expect(await page.locator("#editor").evaluate(el => el.getBoundingClientRect().top)).toBe(0);
     const status = page.locator("#status");
     await status.evaluate(el => Object.assign(el.dataset, { live: "false", saving: "true" }));
     await status.waitFor({ state: "visible" });
     expect(await page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height)).toBe(0);
     await status.evaluate(el => el.dataset.saving = "false");
-    expect(await page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(0);
+    expect(await page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height)).toBe(0);
     await status.evaluate(el => el.dataset.live = "true");
     expect(await page.evaluate(() => (window as any).fitBoard())).toBe(true);
     expect(await page.evaluate(() => (window as any).showBoardSync())).toBe(true);
@@ -1056,9 +1065,11 @@ test("Hand double-click targets a comment in the browser and native Mac inspecto
         });
         await page.goto(url);
         await page.locator("#status[data-live=true]").waitFor({ state: "attached" });
+        await page.getByTestId("toolbar-lock").click();
+        await page.getByRole("button", { name: "Unlock to edit" }).waitFor();
         const { x, y } = await page.evaluate(() => {
           const api = (window as any).reviewEditor;
-          api.setActiveTool({ type: "hand" });
+          if (!api.getAppState().viewModeEnabled || api.getAppState().activeTool.type !== "hand") throw Error("Lock did not enter pan mode");
           const s = api.getAppState();
           return { x: s.offsetLeft + (120 + s.scrollX) * s.zoom.value, y: s.offsetTop + (80 + s.scrollY) * s.zoom.value };
         });
@@ -1116,6 +1127,7 @@ test("iframe follows editor changes without sharing drafts or exposing editing b
       await host.setContent('<iframe width="840" height="560" src="' + base + '/embed/sample?mode=edit"></iframe>');
       const edit = host.frames()[1]!;
       await edit.getByRole("status").filter({ hasText: "Live" }).waitFor({ timeout: 8000 });
+      await edit.getByRole("button", { name: "Unlock to edit" }).click();
       await edit.locator('[data-testid="toolbar-rectangle"]').click({ timeout: 2500 });
       const box = (await edit.locator("#editor").boundingBox())!;
       await host.mouse.move(box.x + 410, box.y + 245);

@@ -2,19 +2,30 @@ import type { Actions, State } from "./annotations/panel-types";
 
 // The native inspector replaces just the panel. The web editor owns selection,
 // pins, comment operations, drafts pending delivery and the discussion socket.
-type PanelMessage = { ready: true; toolbar: boolean } | { link: string } | (State & { labels: Record<string, string> });
+type PanelMessage = { sections: { id: string; title: string }[] } | { ready: true; toolbar: boolean } | { link: string } | (State & { labels: Record<string, string> });
 type Host = {
   webkit?: { messageHandlers?: { boardComments?: { postMessage(value: PanelMessage): void } } };
   boardPanel?: Actions;
   toggleBoardPanel?: () => void;
   toggleBoardLibrary?: () => boolean;
   boardNativeToolbar?: boolean;
+  goToBoardSection?: (id: string) => void;
   fitBoard?: () => boolean;
   showBoardSync?: () => boolean;
   toggleBoardShare?: () => boolean;
 };
 const host = globalThis as typeof globalThis & Host;
 export const nativeComments = host.webkit?.messageHandlers?.boardComments;
+
+export const nativeToolbar = !!nativeComments && host.boardNativeToolbar === true;
+if (nativeToolbar) document.documentElement.classList.add("native-toolbar");
+
+export function registerSections(sections: readonly { id: string; title: string }[], go: (id: string) => void) {
+  if (!nativeToolbar) return;
+  host.goToBoardSection = go;
+  nativeComments?.postMessage({ sections: sections.map(({ id, title }) => ({ id, title })) });
+  return () => { delete host.goToBoardSection; };
+}
 
 export function registerShare(toggle: () => boolean) {
   if (!nativeComments) return;
@@ -31,7 +42,7 @@ export function registerComments(toggle: () => void, library: () => void, fit: (
     library();
     return true;
   };
-  const toolbar = host.boardNativeToolbar === true;
+  const toolbar = nativeToolbar;
   if (toolbar) {
     host.fitBoard = () => {
       fit();
@@ -42,7 +53,6 @@ export function registerComments(toggle: () => void, library: () => void, fit: (
       trigger?.click();
       return !!trigger;
     };
-    document.documentElement.classList.add("native-toolbar");
   }
   nativeComments.postMessage({ ready: true, toolbar });
 }
