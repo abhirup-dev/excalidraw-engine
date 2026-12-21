@@ -94,24 +94,40 @@ export function boardList(
   version: string,
 ): Response {
   const rows = [...boards]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map(
-      (b) =>
-        `<li><a href="/b/${encodeURIComponent(b.id)}">${esc(b.id)}</a> <span>${b.elements} elements${b.viewers ? `, ${b.viewers} viewing` : ""}</span></li>`,
-    )
+    .sort((a, b) => Number(b.viewers > 0) - Number(a.viewers > 0) || a.id.localeCompare(b.id))
+    .map((b) => {
+      const activity = b.viewers ? `<span class="active">${b.viewers} viewing</span>` : '<span aria-label="No viewers">—</span>';
+      return `<li><a href="/b/${encodeURIComponent(b.id)}"><strong>${esc(b.id)}</strong><span>${b.elements}</span>${activity}</a></li>`;
+    })
     .join("\n");
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent Boards</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%236965db%22/%3E%3C/svg%3E">
 <style>
-:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{max-width:40rem;margin:2rem auto;padding:0 1rem}
-h1{font-size:1.4rem}ul{list-style:none;padding:0}li{padding:.6rem 0;border-bottom:1px solid #8884}
-a{font-weight:600;text-decoration:none;color:#6965db}span{color:#888;font-size:.9rem;margin-left:.5rem}footer{color:#888;font-size:.8rem;margin-top:2rem}
+:root{color-scheme:light dark;--ink:#24252b;--muted:#646671;--line:#e5e5eb;--hover:#f1f1fa;--live:#137457;--accent:#5650c7}
+@media(prefers-color-scheme:dark){:root{--ink:#f1f1f4;--muted:#b1b2be;--line:#393a41;--hover:#292933;--live:#78daba;--accent:#b8b5ff}body{background:#1c1c20}}
+body{max-width:58rem;margin:0 auto;padding:clamp(16px,4vw,48px) 16px;color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+header,footer{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:0 12px}
+h1{margin:0;font-size:21px;letter-spacing:-.025em}
+header span,footer,.columns{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+ul{list-style:none;padding:0;margin:0}li,.columns{border-bottom:1px solid var(--line)}
+a,.columns{display:grid;grid-template-columns:minmax(0,1fr) 5rem 7rem;align-items:center;text-align:right;gap:8px;padding:0 12px;font-variant-numeric:tabular-nums}
+.columns{margin-top:20px;padding-block:8px;font-weight:500}
+a{min-height:44px;color:var(--muted);text-decoration:none;padding-block:2px}
+a:hover,a:focus-visible{background:var(--hover);outline-color:var(--accent)}
+strong,.columns span:first-child{text-align:left}strong{font-weight:500;color:var(--ink);overflow-wrap:anywhere}
+a:hover strong,a:focus-visible strong{color:var(--accent)}
+.active{color:var(--live);font-size:13px}.active:before{content:"";display:inline-block;width:6px;height:6px;background:currentColor;border-radius:50%;margin:0 6px 2px 0}
+footer{justify-content:space-between;margin-top:16px}
+@media(max-width:540px){a,.columns{grid-template-columns:minmax(0,1fr) 4rem 5.5rem;padding-inline:4px}header,footer{padding-inline:4px}}
 </style></head><body>
-<h1>Agent Boards on ${esc(host.replace(/:\d+$/, ""))}</h1>
-${rows ? `<ul>\n${rows}\n</ul>` : "<p>No boards yet. Create one with <code>excalidraw board create --board NAME</code>.</p>"}
-<footer>engine ${esc(version)}</footer>
+<header><h1>Agent Boards</h1><span>${esc(host)}</span></header>
+<main>${rows ? `<div class="columns"><span>Board</span><span>Elements</span><span>Viewers</span></div>
+<ul>
+${rows}
+</ul>` : "<p>No boards yet. Create one with <code>board create --board NAME</code>.</p>"}</main>
+<footer><span>${boards.length} ${boards.length === 1 ? "board" : "boards"}</span><span>Engine ${esc(version)}</span></footer>
 </body></html>
 `;
   return new Response(html, { headers: headers(host, "text/html; charset=utf-8") });

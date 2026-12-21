@@ -23,6 +23,7 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
 import "./tokens.css";
 import "./app.css";
+import "./native-toolbar.css";
 import { PhoneDock } from "./PhoneDock";
 import { ensureComments } from "../client/annotations/comments";
 import { boardConnection, parseBoardPath } from "../client/board-address";
@@ -230,7 +231,7 @@ function launch(raw: string) {
               registerComments(() => comment(), () => {
                 const open = editor.getAppState().openSidebar;
                 editor.toggleSidebar({ name: "default", tab: "library", force: open?.tab !== "library" });
-              });
+              }, fitAll);
               setReady(true);
             }}
             theme={theme === "system" ? systemTheme : theme}

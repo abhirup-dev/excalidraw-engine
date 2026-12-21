@@ -7,6 +7,9 @@ type Host = {
   boardPanel?: Actions;
   toggleBoardPanel?: () => void;
   toggleBoardLibrary?: () => boolean;
+  boardNativeToolbar?: boolean;
+  fitBoard?: () => boolean;
+  showBoardSync?: () => boolean;
   toggleBoardShare?: () => boolean;
 };
 const host = globalThis as typeof globalThis & Host;
@@ -18,14 +21,24 @@ export function registerShare(toggle: () => boolean) {
   return () => { delete host.toggleBoardShare; };
 }
 
-export function registerComments(toggle: () => void, library: () => void) {
+export function registerComments(toggle: () => void, library: () => void, fit: () => void) {
   if (!nativeComments) return;
   host.toggleBoardPanel = toggle;
   host.toggleBoardLibrary = () => {
     library();
     return true;
   };
-  nativeComments.postMessage({ ready: true });
+  const toolbar = host.boardNativeToolbar === true;
+  if (toolbar) {
+    host.fitBoard = () => { fit(); return true; };
+    host.showBoardSync = () => {
+      const trigger = document.querySelector<HTMLButtonElement>("header .sync-trigger");
+      trigger?.click();
+      return !!trigger;
+    };
+    document.documentElement.classList.add("native-toolbar");
+  }
+  nativeComments.postMessage({ ready: true, toolbar });
 }
 
 export function nativePanel(actions: Actions) {

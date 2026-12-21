@@ -898,3 +898,418 @@
     line-height: 24px;
   }
 }
+
+/* Desktop browser drawer: restrained Mac-like chrome, clear typography hierarchy and tighter density */
+@media (min-width: 700px) and (pointer: fine) {
+  .comments:not(.phone) {
+    --panel-bg: #ffffff;
+    --panel-well: #f7f7f9;
+    --panel-card: #ffffff;
+    --panel-border: #e4e4ea;
+    --panel-divider: #ededf2;
+    --panel-field: #f1f1f5;
+    --panel-field-hover: #eaeaf0;
+    --panel-ink: #1d1d24;
+    --panel-muted: #646470;
+    --panel-wash: #0000000d;
+    --panel-press: #00000016;
+    --panel-shadow: 0 1px 2px #0000000f, 0 8px 24px #00000014, 0 0 0 0.5px #0000000a;
+    --bg: var(--panel-well);
+    --paper: var(--panel-bg);
+    --ink: var(--panel-ink);
+    --muted: var(--panel-muted);
+    --border: var(--panel-border);
+    --accent: #584ac6;
+    --on-accent: #ffffff;
+    --tint: #eeebff;
+    --on-tint: #392d91;
+    --danger: #b3261e;
+    --wash: var(--panel-wash);
+    --press: var(--panel-press);
+    right: 12px;
+    width: min(348px, calc(100% - 28px));
+    border-radius: 12px;
+    background: var(--panel-bg);
+    border: 1px solid var(--panel-border);
+    box-shadow: var(--panel-shadow);
+    font: 400 13px / 19px var(--font);
+  }
+  :host(.dark) .comments:not(.phone) {
+    --panel-bg: #202026;
+    --panel-well: #1a1a20;
+    --panel-card: #24242b;
+    --panel-border: #34343f;
+    --panel-divider: #2e2e38;
+    --panel-field: #2b2b34;
+    --panel-field-hover: #32323d;
+    --panel-ink: #ededf2;
+    --panel-muted: #9b9ba8;
+    --panel-wash: #ffffff12;
+    --panel-press: #ffffff1d;
+    --panel-shadow: 0 1px 3px #00000055, 0 12px 28px #00000066;
+    --accent: #a89eff;
+    --on-accent: #181344;
+    --tint: #343054;
+    --on-tint: #dcd6ff;
+    --danger: #f28b82;
+  }
+
+  .comments:not(.phone) svg {
+    width: 15px;
+    height: 15px;
+    stroke-width: 1.75;
+  }
+  .comments:not(.phone) button,
+  .comments:not(.phone) select {
+    font: 500 12px / 16px var(--font);
+    border-radius: 6px;
+    min-height: 26px;
+    padding: 0 9px;
+    gap: 5px;
+  }
+  .comments:not(.phone) button.icon {
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+  }
+  .comments:not(.phone) .primary,
+  .comments:not(.phone) .primary:hover,
+  .comments:not(.phone) .primary:active {
+    padding: 0 10px;
+    font-weight: 550;
+  }
+  .comments:not(.phone) .danger,
+  .comments:not(.phone) .danger:hover {
+    padding: 0 10px;
+    font-weight: 550;
+  }
+  .comments:not(.phone) .text {
+    padding: 0 7px;
+  }
+  .comments:not(.phone) .text svg,
+  .comments:not(.phone) .tonal svg,
+  .comments:not(.phone) .primary svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* Header */
+  .comments:not(.phone) .head {
+    padding: 10px 10px 8px 14px;
+    gap: 3px;
+    background: var(--panel-bg);
+  }
+  .comments:not(.phone) h2 {
+    font: 600 13.5px / 18px var(--font);
+    letter-spacing: -0.01em;
+    color: var(--panel-ink);
+  }
+  .comments:not(.phone) .head .primary {
+    height: 26px;
+    padding: 0 9px 0 7px;
+    gap: 4px;
+    margin: 0 3px;
+  }
+  .comments:not(.phone) .head button.icon[aria-pressed="false"] {
+    background: var(--tint);
+    color: var(--on-tint);
+  }
+  .comments:not(.phone) .status {
+    margin: 0 12px 8px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    font: 500 11.5px / 16px var(--font);
+  }
+
+  /* Search + filter */
+  .comments:not(.phone) .filters {
+    padding: 0 12px 10px;
+    gap: 6px;
+    background: var(--panel-bg);
+    border-bottom: 1px solid var(--panel-border);
+  }
+  .comments:not(.phone) .search,
+  .comments:not(.phone) select {
+    height: 30px;
+    min-height: 30px;
+    border-radius: 7px;
+    background-color: var(--panel-field);
+    border: 1px solid transparent;
+    transition:
+      background-color 0.12s,
+      border-color 0.12s,
+      box-shadow 0.12s;
+  }
+  .comments:not(.phone) .search:hover,
+  .comments:not(.phone) select:hover {
+    background-color: var(--panel-field-hover);
+  }
+  .comments:not(.phone) .search:focus-within {
+    background-color: var(--panel-bg);
+    border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .comments:not(.phone) .search {
+    padding: 0 8px 0 9px;
+    gap: 6px;
+  }
+  .comments:not(.phone) .search svg {
+    width: 14px;
+    height: 14px;
+  }
+  .comments:not(.phone) select {
+    padding: 0 24px 0 9px;
+    background-position: right 6px center;
+    background-size: 13px;
+  }
+  .comments:not(.phone) input,
+  .comments:not(.phone) textarea {
+    font: 400 12.5px / 18px var(--font);
+  }
+
+  /* List + cards */
+  .comments:not(.phone) .list {
+    padding: 10px;
+    background: var(--panel-well);
+    scroll-padding: 10px;
+  }
+  .comments:not(.phone) article {
+    padding: 8px 10px 9px;
+    border-radius: 9px;
+    margin-bottom: 8px;
+    background: var(--panel-card);
+    border: 1px solid var(--panel-border);
+    transition:
+      border-color 0.12s,
+      box-shadow 0.12s;
+  }
+  .comments:not(.phone) article:last-child {
+    margin-bottom: 0;
+  }
+  .comments:not(.phone) article:has(.preview:hover) {
+    background: var(--panel-card);
+    border-color: color-mix(in srgb, var(--panel-ink) 20%, var(--panel-border));
+  }
+  .comments:not(.phone) article.expanded {
+    padding: 8px 10px 10px;
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--panel-border));
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--panel-ink) 6%, transparent);
+  }
+  .comments:not(.phone) article > strong {
+    font: 600 12.5px / 18px var(--font);
+    letter-spacing: -0.01em;
+    margin: 2px 0 4px;
+    color: var(--panel-ink);
+  }
+  .comments:not(.phone) .subject {
+    gap: 2px;
+    margin: 0 -4px;
+  }
+  .comments:not(.phone) .title {
+    min-height: 26px;
+    padding: 3px 6px 3px 4px;
+    gap: 5px;
+    font: 600 13px / 18px var(--font);
+    letter-spacing: -0.01em;
+    color: var(--panel-ink);
+  }
+  .comments:not(.phone) .title svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 2;
+  }
+  .comments:not(.phone) .resolve {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 8px 0 6px;
+    gap: 4px;
+    font: 500 11.5px / 16px var(--font);
+  }
+  .comments:not(.phone) .resolve svg {
+    width: 13px;
+    height: 13px;
+  }
+  .comments:not(.phone) .preview {
+    gap: 3px;
+    padding: 4px 6px 4px 23px;
+    margin: 2px -4px 0;
+    width: calc(100% + 8px);
+    border-radius: 6px;
+    font: 400 12.5px / 18px var(--font);
+  }
+  .comments:not(.phone) .preview .body {
+    color: color-mix(in srgb, var(--panel-ink) 80%, var(--panel-muted));
+  }
+  .comments:not(.phone) .time,
+  .comments:not(.phone) .hint {
+    font: 450 11.5px / 15px var(--font);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Targets + chips */
+  .comments:not(.phone) .links {
+    gap: 5px;
+    margin: 6px 0;
+  }
+  .comments:not(.phone) .targets {
+    padding-bottom: 8px;
+    margin: 4px 0 0;
+  }
+  .comments:not(.phone) .targets .text {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 7px;
+    gap: 4px;
+    font: 500 11.5px / 16px var(--font);
+  }
+  .comments:not(.phone) .targets .text svg {
+    width: 13px;
+    height: 13px;
+  }
+  .comments:not(.phone) .chip {
+    height: 24px;
+    min-height: 24px;
+    padding: 4px 8px 4px 7px;
+    border-radius: 6px;
+    font: 500 11.5px / 16px var(--font);
+  }
+  .comments:not(.phone) .chip svg {
+    width: 13px;
+    height: 13px;
+    vertical-align: -2.5px;
+    margin-right: 5px;
+  }
+  .comments:not(.phone) .pair .chip {
+    border-radius: 6px 0 0 6px;
+    padding-right: 6px;
+  }
+  .comments:not(.phone) .pair .icon {
+    width: 22px;
+    height: 24px;
+    min-width: 22px;
+    min-height: 24px;
+    border-radius: 0 6px 6px 0;
+    padding-right: 2px;
+  }
+  .comments:not(.phone) .pair .icon svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* Messages */
+  .comments:not(.phone) .message {
+    padding: 9px 0 0;
+    border-top: 1px solid var(--panel-divider);
+  }
+  .comments:not(.phone) .message + .message {
+    margin-top: 9px;
+  }
+  .comments:not(.phone) .meta {
+    gap: 6px;
+    margin-bottom: 3px;
+    min-height: 24px;
+  }
+  .comments:not(.phone) .meta strong {
+    font: 600 12.5px / 17px var(--font);
+    color: var(--panel-ink);
+  }
+  .comments:not(.phone) .meta .icon {
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 5px;
+  }
+  .comments:not(.phone) .meta .icon:last-child {
+    margin-right: -4px;
+  }
+  .comments:not(.phone) .meta .icon svg {
+    width: 14px;
+    height: 14px;
+  }
+  .comments:not(.phone) .message .body {
+    font: 400 13px / 19px var(--font);
+    color: var(--panel-ink);
+  }
+  .comments:not(.phone) .message .links {
+    margin: 6px 0 0;
+  }
+
+  /* Delete confirmation */
+  .comments:not(.phone) .confirm {
+    margin-top: 8px;
+    padding: 4px 4px 4px 10px;
+    border-radius: 8px;
+    font: 500 12px / 16px var(--font);
+    gap: 4px;
+  }
+  .comments:not(.phone) .confirm button {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 9px;
+    font: 550 11.5px / 16px var(--font);
+  }
+
+  /* Composer */
+  .comments:not(.phone) .composer {
+    border-radius: 9px;
+    padding: 8px 8px 6px 10px;
+    margin-top: 9px;
+    background: var(--panel-well);
+    border: 1px solid var(--panel-border);
+  }
+  .comments:not(.phone) .composer:focus-within {
+    background: var(--panel-card);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .comments:not(.phone) .composer textarea {
+    font: 400 13px / 19px var(--font);
+    padding: 0 4px 2px 0;
+  }
+  .comments:not(.phone) .controls {
+    margin-top: 6px;
+    gap: 4px;
+  }
+  .comments:not(.phone) .controls .attach {
+    margin-left: -4px;
+    padding: 0 8px;
+  }
+  .comments:not(.phone) .controls .primary {
+    padding: 0 11px;
+  }
+  .comments:not(.phone) .composer .links,
+  .comments:not(.phone) .composer .hint {
+    margin-top: 6px;
+  }
+
+  /* Empty */
+  .comments:not(.phone) .empty {
+    padding: 36px 20px;
+    gap: 6px;
+  }
+  .comments:not(.phone) .empty svg {
+    width: 38px;
+    height: 38px;
+    padding: 9px;
+    border-radius: 10px;
+  }
+  .comments:not(.phone) .empty strong {
+    font: 600 13.5px / 18px var(--font);
+    color: var(--panel-ink);
+    margin-top: 4px;
+  }
+  .comments:not(.phone) .empty span {
+    font: 400 12.5px / 18px var(--font);
+    max-width: 240px;
+  }
+  .comments:not(.phone) .empty .tonal {
+    min-height: 28px;
+    height: 28px;
+    padding: 0 11px;
+    margin-top: 6px;
+  }
+}

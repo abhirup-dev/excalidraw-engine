@@ -1,0 +1,25 @@
+/* Only a host that provides the matching controls opts into this layout.
+   Keep the dialogs mounted and let navigation and sync warnings use real space. */
+.native-toolbar #app > header.embedded > button {
+  display: none;
+}
+.native-toolbar #app > header.embedded:not(:has(.contents)):has(#status:is([data-live="true"], [data-saving="true"])) {
+  min-height: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+}
+.native-toolbar #app > header.embedded:not(:has(.contents)):has(#status[data-live="true"]) .sync-trigger {
+  display: none;
+}
+/* Saving must not resize the canvas under the pointer on every stroke. */
+.native-toolbar #app > header.embedded:not(:has(.contents)) .sync-trigger:has([data-saving="true"]) {
+  position: fixed;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  background: var(--ab-bg);
+  box-shadow: var(--ab-shadow);
+  padding: 0 8px;
+}

@@ -23,6 +23,12 @@
   --ab-live: #116d50;
   --ab-warn-bg: #fff1cd;
   --ab-warn: #593a14;
+  --ab-chrome: #f7f7f9;
+  --ab-chrome-line: #e4e4ea;
+  --ab-chrome-hover: #0000000d;
+  --ab-chrome-press: #00000016;
+  --ab-chrome-ink: #1f1f24;
+  --ab-chrome-muted: #63636e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -40,5 +46,11 @@
     --ab-live: #80e2be;
     --ab-warn-bg: #4a3a14;
     --ab-warn: #ffe2a0;
+    --ab-chrome: #202026;
+    --ab-chrome-line: #33333d;
+    --ab-chrome-hover: #ffffff12;
+    --ab-chrome-press: #ffffff1d;
+    --ab-chrome-ink: #ececf1;
+    --ab-chrome-muted: #9d9da9;
   }
 }

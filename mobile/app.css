@@ -56,8 +56,9 @@ header small[data-live="true"] {
   color: var(--ab-live);
 }
 
-/* Buttons: app bar + launch */
-#app > header button,
+/* Buttons: app bar + launch + dialogs */
+#app > header > button,
+.sync-panel button,
 form.launch button {
   display: flex;
   align-items: center;
@@ -72,35 +73,42 @@ form.launch button {
   cursor: pointer;
   transition:
     transform 0.1s,
-    filter 0.15s;
+    filter 0.15s,
+    background-color 0.12s,
+    border-color 0.12s,
+    color 0.12s;
 }
-#app > header button:active,
+#app > header > button:active,
+.sync-panel button:active,
 form.launch button:active {
   transform: scale(0.97);
 }
 @media (hover: hover) {
-  #app > header button:hover,
+  #app > header > button:hover,
+  .sync-panel button:hover,
   form.launch button:hover {
     filter: brightness(1.06);
   }
 }
-#app > header button:focus-visible,
+#app > header > button:focus-visible,
+#app > header button.sync-trigger:focus-visible,
+.sync-panel button:focus-visible,
 form.launch button:focus-visible,
 form.launch input:focus-visible {
   outline: 2px solid var(--ab-primary);
   outline-offset: 2px;
 }
-#app > header .tonal {
+#app > header > .tonal {
   background: var(--ab-tonal);
   color: var(--ab-on-tonal);
   padding: 0;
 }
-#app > header .filled,
+#app > header > .filled,
 form.launch button {
   background: var(--ab-primary);
   color: var(--ab-on-primary);
 }
-#app > header svg {
+#app > header > button svg {
   width: 20px;
   height: 20px;
   stroke: currentColor;
@@ -181,10 +189,10 @@ form.launch input:focus-visible {
   padding: 8px 16px;
 }
 @media (max-width: 460px) {
-  #app > header button span {
+  #app > header > button span {
     display: none;
   }
-  #app > header .filled {
+  #app > header > .filled {
     padding: 0;
   }
 }
@@ -195,7 +203,9 @@ form.launch input:focus-visible {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #app > header button,
+  #app > header > button,
+  #app > header button.sync-trigger,
+  .sync-panel button,
   form.launch button {
     transition: none;
   }
@@ -220,9 +230,13 @@ form.launch input[aria-invalid="true"] {
   min-height: 22px;
   max-width: 100%;
   padding: 0;
+  border: none;
   background: transparent;
   border-radius: 4px;
+  color: inherit;
+  font: inherit;
   text-align: left;
+  cursor: pointer;
 }
 .sync-panel {
   width: min(380px, 92vw);
@@ -257,6 +271,195 @@ form.launch input[aria-invalid="true"] {
   border: 1px solid var(--ab-line);
   border-radius: 8px;
   color: inherit;
+}
+
+/* Desktop browser & embedded Mac chrome: restrained, compact Mac-like toolbar */
+@media (min-width: 700px) and (pointer: fine) {
+  #app > header {
+    min-height: 40px;
+    height: 40px;
+    padding: 0 12px;
+    gap: 6px;
+    background: var(--ab-chrome);
+    border-bottom: 1px solid var(--ab-chrome-line);
+    color: var(--ab-chrome-ink);
+  }
+  #app > header .title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  #app > header .title > strong {
+    min-width: 0;
+    font: 600 13px / 18px var(--ab-font);
+    letter-spacing: -0.01em;
+    color: var(--ab-chrome-ink);
+  }
+  #app > header button.sync-trigger {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    min-height: 22px;
+    height: 22px;
+    min-width: 0;
+    max-width: 42%;
+    padding: 0 7px;
+    border-radius: 999px;
+    transition: background-color 0.12s;
+  }
+  #app > header button.sync-trigger:hover {
+    background: var(--ab-chrome-hover);
+  }
+  #app > header button.sync-trigger:active {
+    background: var(--ab-chrome-press);
+  }
+  #app > header button.sync-trigger small {
+    font: 500 11.5px / 16px var(--ab-font);
+    color: var(--ab-chrome-muted);
+  }
+  #app > header button.sync-trigger small::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.65;
+    vertical-align: 1px;
+  }
+  #app > header button.sync-trigger small[data-live="true"] {
+    color: var(--ab-live);
+  }
+  #app > header button.sync-trigger small[data-live="true"]::before {
+    opacity: 1;
+  }
+
+  #app > header > button {
+    min-height: 28px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0;
+    border-radius: 6px;
+    gap: 5px;
+    font: 500 12.5px / 16px var(--ab-font);
+  }
+  #app > header > button:hover {
+    filter: none;
+  }
+  #app > header > button:active {
+    transform: none;
+  }
+  #app > header > button svg {
+    width: 15px;
+    height: 15px;
+    stroke-width: 1.75;
+  }
+  #app > header > .tonal {
+    width: 28px;
+    background: transparent;
+    color: var(--ab-chrome-muted);
+  }
+  #app > header > .tonal[aria-label="Back"] {
+    margin-left: -4px;
+  }
+  #app > header > .tonal:hover {
+    background: var(--ab-chrome-hover);
+    color: var(--ab-chrome-ink);
+  }
+  #app > header > .tonal:active {
+    background: var(--ab-chrome-press);
+    color: var(--ab-chrome-ink);
+  }
+  #app > header > .filled {
+    padding: 0 10px 0 9px;
+    background: color-mix(in srgb, var(--ab-primary) 10%, var(--ab-bg));
+    color: var(--ab-on-tonal);
+    border: 1px solid color-mix(in srgb, var(--ab-primary) 22%, var(--ab-chrome-line));
+  }
+  #app > header > .filled svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.8;
+  }
+  #app > header > .filled:hover {
+    background: color-mix(in srgb, var(--ab-primary) 16%, var(--ab-bg));
+    border-color: color-mix(in srgb, var(--ab-primary) 34%, var(--ab-chrome-line));
+  }
+  #app > header > .filled:active {
+    background: color-mix(in srgb, var(--ab-primary) 22%, var(--ab-bg));
+  }
+
+  /* Embedded Mac mode: slim secondary strip (32px) with compact fit/share controls and status */
+  #app > header.embedded {
+    min-height: 32px;
+    height: 32px;
+    max-height: 34px;
+    padding: 0 10px;
+    gap: 4px;
+  }
+  #app > header.embedded button.sync-trigger {
+    height: 22px;
+    min-height: 22px;
+    padding: 0 6px;
+    margin-left: -6px;
+  }
+  #app > header.embedded .title:has(.contents) button.sync-trigger {
+    margin-left: 0;
+  }
+  #app > header.embedded > button {
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 5px;
+  }
+  #app > header.embedded > button svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.75;
+  }
+
+  .sync-panel {
+    border-radius: 14px;
+    padding: 18px;
+  }
+  .sync-panel h2 {
+    font: 600 15px / 20px var(--ab-font);
+  }
+  .sync-panel h3 {
+    font: 600 13px / 18px var(--ab-font);
+  }
+  .sync-panel button {
+    min-height: 30px;
+    min-width: 30px;
+    padding: 0 12px;
+    border-radius: 7px;
+    font: 500 12.5px / 16px var(--ab-font);
+  }
+  .sync-panel button:active {
+    transform: none;
+  }
+  .sync-panel input {
+    padding: 8px 10px;
+    font-size: 13px;
+    border-radius: 7px;
+  }
+}
+
+@media (min-width: 700px) and (pointer: fine) and (prefers-color-scheme: dark) {
+  #app > header > .filled {
+    background: color-mix(in srgb, var(--ab-primary) 14%, var(--ab-chrome));
+    border-color: color-mix(in srgb, var(--ab-primary) 28%, var(--ab-chrome-line));
+  }
+  #app > header > .filled:hover {
+    background: color-mix(in srgb, var(--ab-primary) 22%, var(--ab-chrome));
+    border-color: color-mix(in srgb, var(--ab-primary) 40%, var(--ab-chrome-line));
+  }
+  #app > header > .filled:active {
+    background: color-mix(in srgb, var(--ab-primary) 28%, var(--ab-chrome));
+  }
 }
 
 /* Upstream project links do not describe the hosted board service. */

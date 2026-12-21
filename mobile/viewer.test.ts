@@ -743,6 +743,9 @@ test("desktop menu, Help, Library and untargeted comments expose usable controls
     expect(await seed.exited).toBe(0);
     await page.goto(url);
     await page.locator("#status[data-live=true]").waitFor();
+    const headerBox = (await page.locator("#app > header").boundingBox())!;
+    expect(headerBox.height).toBeGreaterThanOrEqual(36);
+    expect(headerBox.height).toBeLessThanOrEqual(44);
     const camera = () => page.evaluate(() => {
       const s = (window as any).reviewEditor.getAppState();
       return { x: s.offsetLeft + (s.scrollX + 600) * s.zoom.value,
@@ -834,12 +837,24 @@ test("embedded Mac board keeps its URL and routes native menu toggles to the liv
   page.setDefaultTimeout(4000);
   try {
     await page.addInitScript(() => {
-      Object.assign(window, { webkit: { messageHandlers: { boardComments: { postMessage() {} } } } });
+      Object.assign(window, { boardNativeToolbar: true, webkit: { messageHandlers: { boardComments: { postMessage() {} } } } });
     });
     await fetch(engine.base + "/v2/boards/embedded", { method: "POST" });
     const url = engine.base + "/b/embedded";
     await page.goto(url);
-    await page.locator("#status[data-live=true]").waitFor();
+    await page.locator(".native-toolbar #status[data-live=true]").waitFor({ state: "attached" });
+    expect(await page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+    const status = page.locator("#status");
+    await status.evaluate(el => Object.assign(el.dataset, { live: "false", saving: "true" }));
+    await status.waitFor({ state: "visible" });
+    expect(await page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height)).toBe(0);
+    await status.evaluate(el => el.dataset.saving = "false");
+    expect(await page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(0);
+    await status.evaluate(el => el.dataset.live = "true");
+    expect(await page.evaluate(() => (window as any).fitBoard())).toBe(true);
+    expect(await page.evaluate(() => (window as any).showBoardSync())).toBe(true);
+    await page.getByRole("dialog", { name: "Board sync" }).waitFor();
+    await page.keyboard.press("Escape");
     expect(await page.getByRole("button", { name: "Back", exact: true }).count()).toBe(0);
     expect(await page.locator("header strong:visible").count()).toBe(0);
     expect(await page.evaluate(() => history.state?.board)).toBeUndefined();

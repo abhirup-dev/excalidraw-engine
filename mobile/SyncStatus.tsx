@@ -50,7 +50,7 @@ export function SyncStatus({ status: s, recoveries }: Props) {
           setOpen(true);
         }}
       >
-        <small role="status" id="status" data-live={state === "live" && !s?.storageError} title={s?.detail || text}>
+        <small role="status" id="status" data-saving={state === "pending" && !s?.storageError} data-live={state === "live" && !s?.storageError} title={s?.detail || text}>
           {text}
         </small>
       </button>
