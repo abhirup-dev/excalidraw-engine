@@ -981,3 +981,44 @@ test("desktop load, reload, toolbar/CLI fit, Library and Comments keep drawings 
     await rm(scratch, { recursive: true, force: true });
   }
 }, 30000);
+
+test("embedded Mac mode without native toolbar keeps header slim with compact controls and dialogs", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "embedded-slim-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  try {
+    await page.addInitScript(() => {
+      Object.assign(window, { webkit: { messageHandlers: { boardComments: { postMessage() {} } } } });
+    });
+    await fetch(engine.base + "/v2/boards/embedded-slim", { method: "POST" });
+    await page.goto(engine.base + "/b/embedded-slim");
+    await page.locator("#status[data-live=true]").waitFor();
+    const header = (await page.locator("#app > header.embedded").boundingBox())!;
+    expect(header.height).toBeGreaterThanOrEqual(30);
+    expect(header.height).toBeLessThanOrEqual(34);
+    expect(await page.getByRole("button", { name: "Back", exact: true }).count()).toBe(0);
+    expect(await page.getByRole("button", { name: "Comments", exact: true }).count()).toBe(0);
+    expect(await page.locator("header strong:visible").count()).toBe(0);
+    for (const name of ["Fit drawing", "Share board"]) {
+      const box = (await page.getByRole("button", { name, exact: true }).boundingBox())!;
+      expect(box.height).toBeLessThanOrEqual(26);
+      expect(box.y).toBeGreaterThanOrEqual(header.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(header.y + header.height);
+    }
+    await page.getByRole("button", { name: "Share board", exact: true }).click();
+    const shareDialog = page.getByRole("dialog", { name: "Share board" });
+    await shareDialog.waitFor();
+    await shareDialog.getByRole("button", { name: "Close" }).click();
+    await shareDialog.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: /Sync details/ }).click();
+    const syncDialog = page.getByRole("dialog", { name: "Board sync" });
+    await syncDialog.waitFor();
+    await syncDialog.getByRole("button", { name: "Close" }).click();
+    await syncDialog.waitFor({ state: "hidden" });
+  } finally {
+    await page.close();
+    await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 20000);

@@ -396,17 +396,13 @@ form.launch input[aria-invalid="true"] {
     min-height: 32px;
     height: 32px;
     max-height: 34px;
-    padding: 0 10px;
+    padding: 0 10px 0 6px;
     gap: 4px;
   }
   #app > header.embedded button.sync-trigger {
     height: 22px;
     min-height: 22px;
     padding: 0 6px;
-    margin-left: -6px;
-  }
-  #app > header.embedded .title:has(.contents) button.sync-trigger {
-    margin-left: 0;
   }
   #app > header.embedded > button {
     width: 24px;
