@@ -1,6 +1,9 @@
 import type { ExcalidrawImperativeAPI as API } from "@excalidraw/excalidraw/types";
 import { targets, type Shape } from "../client/annotations/model";
-export const isPhone = matchMedia("(max-width:699px)");
+import { nativeToolbar } from "../client/native-bridge";
+
+// The native sidebar and inspector can shrink a desktop canvas to phone width.
+export const isPhone = matchMedia(nativeToolbar ? "not all" : "(max-width:699px)");
 // Delay selection until a tap can no longer become a comment gesture.
 // Hand off movement to Excalidraw using the original press coordinates.
 export function gestures(api: API, comment: (id?: string) => void) {

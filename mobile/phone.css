@@ -39,7 +39,7 @@
     background: transparent;
     color: var(--ab-ink);
   }
-  body:not(.classic-editor) #editor :is(.App-bottom-bar, .App-toolbar-content) {
+  html:not(.native-toolbar) body:not(.classic-editor) #editor :is(.App-bottom-bar, .App-toolbar-content) {
     display: none !important;
   }
 

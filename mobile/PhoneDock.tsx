@@ -1,3 +1,4 @@
+import { nativeToolbar } from "../client/native-bridge";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ExcalidrawImperativeAPI as API } from "@excalidraw/excalidraw/types";
 import { gestures, isPhone } from "./phone-gestures";
@@ -217,7 +218,7 @@ export function PhoneDock({
       );
     setPanel(null);
   }
-  if (sheet || locked) return null;
+  if (nativeToolbar || sheet || locked) return null;
   return (
     <div className="phone-ui">
       <button

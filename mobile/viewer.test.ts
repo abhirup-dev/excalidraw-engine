@@ -887,6 +887,10 @@ test("embedded Mac board keeps its URL and routes native menu toggles to the liv
       expect(await page.evaluate(() => (window as any).toggleBoardShare())).toBe(true);
       await share.waitFor({ state });
     }
+    await page.setViewportSize({ width: 680, height: 900 });
+    expect(await page.locator(".phone-ui:visible").count()).toBe(0);
+    expect(await page.locator("#editor").evaluate(el => el.getBoundingClientRect().top)).toBe(0);
+    await page.getByTestId("toolbar-lock").waitFor({ state: "visible" });
     expect(page.url()).toBe(url);
   } finally {
     await page.close();
