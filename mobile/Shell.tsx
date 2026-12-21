@@ -1,5 +1,7 @@
 import { nativeComments, registerShare } from "../client/native-bridge";
 import React from "react";
+import { parseBoardPath } from "../client/board-address";
+import { recentBoards, updateRecent } from "./board-history";
 
 export function Header({
   children,
@@ -50,18 +52,27 @@ export function Header({
   );
 }
 
-export function Launch({ onSubmit }: { onSubmit: (raw: string) => boolean }) {
-  const [invalid, setInvalid] = React.useState(false);
+export function Launch({ onSubmit, native, initial, needsBrowser }: {
+  onSubmit: (raw: string) => boolean;
+  native: boolean;
+  initial: string;
+  needsBrowser: (url: string) => boolean;
+}) {
+  const [recent, setRecent] = React.useState(() => native ? recentBoards() : []);
+  const [invalid, setInvalid] = React.useState(!!initial && !parseBoardPath(initial));
+  const [value, setValue] = React.useState(() => parseBoardPath(initial)?.url ?? "");
+  const parsed = parseBoardPath(value.trim());
+  const external = parsed && needsBrowser(parsed.url);
   return (
     <form
-      className="launch"
+      className={native ? "launch android-home" : "launch"}
       noValidate
-      onSubmit={(e) => {
-        e.preventDefault();
-        const input = e.currentTarget.querySelector("input")!;
-        if (!onSubmit(input.value.trim())) {
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (external) return;
+        if (!onSubmit(value.trim())) {
           setInvalid(true);
-          input.focus();
+          event.currentTarget.querySelector("input")?.focus();
         }
       }}
     >
@@ -71,7 +82,7 @@ export function Launch({ onSubmit }: { onSubmit: (raw: string) => boolean }) {
         </svg>
       </span>
       <h1>Agent Boards</h1>
-      <p>Open a shared board link or paste one below. Connect to your tailnet first.</p>
+      <p>{native ? "Paste a board link or share one to Agent Boards from another app." : "Open a shared board link or paste one below. Connect to your tailnet first."}</p>
       <input
         type="url"
         inputMode="url"
@@ -84,14 +95,34 @@ export function Launch({ onSubmit }: { onSubmit: (raw: string) => boolean }) {
         required
         aria-invalid={invalid}
         aria-describedby={invalid ? "link-error" : undefined}
-        onInput={() => setInvalid(false)}
+        value={value}
+        onChange={event => { setValue(event.target.value); setInvalid(false); }}
       />
       {invalid && (
         <div id="link-error" role="alert">
           Paste a board address ending in /b/ followed by its board ID.
         </div>
       )}
-      <button type="submit">Open board</button>
+      {external ? <>
+        <p>This host requires a browser. Drafts saved in the app stay here.</p>
+        <a className="external-board" href={parsed.url}>Open in browser</a>
+      </> : <button type="submit">Open board</button>}
+      {recent.length > 0 && <section className="recents">
+        <h2>Recent boards</h2>
+        {recent.map(({ board, url }) => (
+          <div key={url}>
+            <button type="button" onClick={() => {
+              if (needsBrowser(url)) { setValue(url); setInvalid(false); }
+              else onSubmit(url);
+            }}>
+              <strong>{board}</strong>
+              <span>{new URL(url).host}</span>
+            </button>
+            <button type="button" aria-label={`Remove ${board} on ${new URL(url).host} from recents`}
+              onClick={() => { updateRecent(url, true); setRecent(recent.filter(b => b.url !== url)); }}>×</button>
+          </div>
+        ))}
+      </section>}
     </form>
   );
 }

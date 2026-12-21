@@ -1,3 +1,4 @@
+import { isPhone as phone } from "./phone-gestures";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import "./text-focus.css";
 
@@ -6,7 +7,6 @@ export function installTextFocus(api: ExcalidrawImperativeAPI): {
   edit: (id: string) => void;
   dispose: () => void;
 } {
-  const phone = window.matchMedia("(max-width: 699px)");
   const viewport = window.visualViewport;
   let editor: HTMLTextAreaElement | null = null;
   let original = "";

@@ -7,3 +7,17 @@ test("board links select a direct socket and isolate browser origins and drafts"
  expect(parseBoardPath(url,"http://other")).toBeNull();
  for(const bad of ["file:///b/x",url+"#secret",url+"?x",host+"/b/a%2fb","http://user@host/b/x",host+"/boards/old"]) expect(parseBoardPath(bad)).toBeNull();
 });
+
+import { requiresBrowser } from "./board-history";
+
+test("Android direct HTTP access stays within this build's network policy", () => {
+  const suffix = ["example.ts.net"];
+  const link = (host: string) => `http://${host}:3077/b/demo`;
+  expect(requiresBrowser(link("machine.example.ts.net"), suffix)).toBe(false);
+  expect(requiresBrowser(link("machine.example.ts.net"), [])).toBe(true);
+  expect(requiresBrowser("https://other.test/b/demo", [])).toBe(false);
+  for (const host of ["otherexample.ts.net", "example.ts.net.test", "machine", "10.0.2.2", "100.64.1.2"]) {
+    expect(requiresBrowser(link(host), suffix)).toBe(true);
+  }
+  expect(requiresBrowser(link("10.0.2.2"), [...suffix, "10.0.2.2"])).toBe(false);
+});

@@ -26,6 +26,10 @@ const result = await Bun.build({
       }),
   conditions: ["production"],
   define: {
+    __ANDROID_HTTP_HOSTS__: JSON.stringify(native ? [
+      process.env.BOARDS_ANDROID_TAILNET_SUFFIX,
+      process.env.BOARDS_ANDROID_EMULATOR_ALIAS === "1" && "10.0.2.2",
+    ].filter(Boolean) : null),
     "process.env.AGENT_BOARDS_RELEASE_VERSION": JSON.stringify(process.env.AGENT_BOARDS_RELEASE_VERSION ?? ""),
     "process.env.NODE_ENV": '"production"',
   },

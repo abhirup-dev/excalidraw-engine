@@ -8,6 +8,7 @@ import React from "react";
 import { bindBoardLock } from "../client/board-lock";
 import { SyncStatus, viewerVersion } from "./SyncStatus";
 import type { SessionStatus } from "../client/session";
+import { requiresBrowser, updateRecent } from "./board-history";
 import { Header, Launch } from "./Shell";
 import { editingBlocked } from "../client/browser-session";
 import { connectBoard, loadSnapshot } from "../client/web-board";
@@ -97,12 +98,22 @@ function home() {
   document.title = "Agent Boards";
   launch("");
 }
+declare const __ANDROID_HTTP_HOSTS__: string[] | null;
+function needsBrowser(url: string) {
+  return native && requiresBrowser(url, __ANDROID_HTTP_HOSTS__);
+}
 function launch(raw: string) {
   const link = readLink(raw);
-  if (!link) {
-    if (current) return;
+  if (!link || needsBrowser(link.url)) {
+    if (current && !link) return;
+    if (current) leave();
+    document.title = "Agent Boards";
     root.render(
       <Launch
+        key={raw}
+        native={native}
+        initial={raw}
+        needsBrowser={needsBrowser}
         onSubmit={(value) => {
           if (!readLink(value)) return false;
           nav.open(value);
@@ -120,6 +131,7 @@ function launch(raw: string) {
   document.title = board + " · Agent Boards";
   let api: ExcalidrawImperativeAPI;
   const { socket: socketUrl, reviewScope } = boardConnection(link);
+  let remembered = false;
   const loading = loadSnapshot(board, socketUrl);
   function notice(message: string) {
     const el = document.getElementById("notice")!;
@@ -175,6 +187,10 @@ function launch(raw: string) {
       report(status) {
         document.getElementById("editor")!.inert = editingBlocked(status);
         report(status);
+        if (native && !remembered && status.state === "live") {
+          remembered = true;
+          updateRecent(url);
+        }
         if (embedded && status.state === "live" && window.parent !== window)
           window.parent.postMessage({ type: "agent-board-ready" }, "*");
       },

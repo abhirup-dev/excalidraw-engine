@@ -70,7 +70,7 @@ export function PhoneDock({
   const [sheet, setSheet] = useState(false);
   const taps = useRef<ReturnType<typeof gestures> | null>(null);
   const focus = useRef<ReturnType<typeof installTextFocus> | null>(null);
-  const drag = useRef<{ x: number; y: number } | null>(null),
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null),
     suppress = useRef(0);
   useEffect(() => {
     focus.current = installTextFocus(api);
@@ -190,9 +190,25 @@ export function PhoneDock({
   function toggle(next: Panel) {
     setPanel((old) => (old === next ? null : next));
   }
-  function button(k: Key, label: string, fn: () => void, active = false, aria = label) {
+  function button(
+    k: Key,
+    label: string,
+    fn: () => void,
+    active = false,
+    aria = label,
+    extra?: { expanded?: boolean; pressed?: boolean; popup?: "dialog" },
+  ) {
     return (
-      <button type="button" key={label} className={active ? "active" : ""} aria-label={aria} onClick={fn}>
+      <button
+        type="button"
+        key={label}
+        className={active ? "active" : ""}
+        aria-label={aria}
+        aria-expanded={extra?.expanded}
+        aria-pressed={extra?.pressed}
+        aria-haspopup={extra?.popup}
+        onClick={fn}
+      >
         {icon(k)}
         <span>{label}</span>
       </button>
@@ -200,6 +216,14 @@ export function PhoneDock({
   }
   const selected = state.ids.length > 0,
     editable = ["rectangle", "ellipse", "diamond", "arrow", "text"].includes(state.type);
+  const selectedElements = selected ? api.getSceneElements().filter((e) => state.ids.includes(e.id)) : [];
+  const isStrokeOnly = (type: string) => type === "text" || type === "arrow" || type === "line" || type === "freedraw";
+  const allStrokeOnly = selectedElements.length > 0 && selectedElements.every((e) => isStrokeOnly(e.type));
+  const paletteColors = allStrokeOnly ? colors.filter((c) => c !== "transparent") : colors;
+  const currentColors = new Set(
+    selectedElements.map((e) => (isStrokeOnly(e.type) ? e.strokeColor : e.backgroundColor)),
+  );
+  const activeColor = currentColors.size === 1 ? [...currentColors][0] : undefined;
   function history(redo = false) {
     document
       .querySelector<HTMLButtonElement>(
@@ -210,12 +234,11 @@ export function PhoneDock({
   function style(c: string) {
     const elements = api.getSceneElements().filter((e) => state.ids.includes(e.id));
     for (const e of elements)
-      api.mutateElement(
-        e,
-        e.type === "text" || e.type === "arrow" || e.type === "line" || e.type === "freedraw"
-          ? { strokeColor: c }
-          : { backgroundColor: c, fillStyle: "solid" },
-      );
+      if (isStrokeOnly(e.type)) {
+        if (c !== "transparent") api.mutateElement(e, { strokeColor: c });
+      } else {
+        api.mutateElement(e, { backgroundColor: c, fillStyle: "solid" });
+      }
     setPanel(null);
   }
   if (nativeToolbar || sheet || locked) return null;
@@ -225,6 +248,7 @@ export function PhoneDock({
         type="button"
         className="phone-overflow"
         aria-label={classic ? "Return to dock" : "Board options"}
+        aria-expanded={!classic ? panel === "menu" : undefined}
         onClick={() => (classic ? returnToDock() : toggle("menu"))}
       >
         {icon(classic ? "close" : "more")}
@@ -239,7 +263,7 @@ export function PhoneDock({
                 aria-label="Dismiss tools"
                 onClick={() => setPanel(null)}
               />
-              <section className="phone-palette" aria-labelledby="phone-palette-title">
+              <section className="phone-palette" data-panel={panel} aria-labelledby="phone-palette-title">
                 <div className="palette-title">
                   <strong id="phone-palette-title">
                     {panel === "draw" ? "Draw" : panel === "style" ? "Colour" : "Board options"}
@@ -259,23 +283,42 @@ export function PhoneDock({
                           setPanel(null);
                         },
                         state.tool === k,
+                        tools[k],
+                        { pressed: state.tool === k },
                       ),
                     )}
                   </div>
                 )}
                 {panel === "style" && (
-                  <div className="colors">
-                    {colors.map((c, i) => (
-                      <button
-                        type="button"
-                        key={c}
-                        aria-label={["Yellow", "Violet", "Blue", "Green", "Pink", "Clear fill"][i]}
-                        style={{ backgroundColor: c }}
-                        onClick={() => style(c)}
-                      >
-                        {c === "transparent" ? icon("close") : null}
-                      </button>
-                    ))}
+                  <div className="colors" data-count={paletteColors.length}>
+                    {paletteColors.map((c) => {
+                      const label =
+                        c === "#ffec99"
+                          ? "Yellow"
+                          : c === "#d0bfff"
+                            ? "Violet"
+                            : c === "#a5d8ff"
+                              ? "Blue"
+                              : c === "#b2f2bb"
+                                ? "Green"
+                                : c === "#ffc9c9"
+                                  ? "Pink"
+                                  : "Clear fill";
+                      const isSelected = activeColor === c;
+                      return (
+                        <button
+                          type="button"
+                          key={c}
+                          className={isSelected ? "active" : ""}
+                          aria-label={label}
+                          aria-pressed={isSelected}
+                          style={{ backgroundColor: c }}
+                          onClick={() => style(c)}
+                        >
+                          {c === "transparent" ? icon("close") : null}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
                 {panel === "menu" && (
@@ -306,14 +349,17 @@ export function PhoneDock({
             className="phone-dock"
             aria-label="Board controls"
             onPointerDown={(e) => {
-              drag.current = { x: e.clientX, y: e.clientY };
+              drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
               (e.target as Element).setPointerCapture(e.pointerId);
             }}
-            onPointerCancel={() => (drag.current = null)}
+            onPointerCancel={(e) => {
+              if (drag.current?.id === e.pointerId) drag.current = null;
+            }}
             onPointerUp={(e) => {
               const d = drag.current;
+              if (!d || d.id !== e.pointerId) return;
               drag.current = null;
-              if (d && d.y - e.clientY > 32 && d.y - e.clientY > Math.abs(d.x - e.clientX)) {
+              if (d.y - e.clientY > 32 && d.y - e.clientY > Math.abs(d.x - e.clientX)) {
                 suppress.current = performance.now() + 350;
                 open(selected ? state.ids[0] : undefined);
               }
@@ -330,8 +376,12 @@ export function PhoneDock({
                 {button("close", "Close", canvas)}
                 {editable
                   ? button("text", "Edit text", () => focus.current?.edit(state.ids[0]), !panel)
-                  : button("draw", "Draw", () => toggle("draw"))}
-                {button("style", "Style", () => toggle("style"), panel === "style")}
+                  : button("draw", "Draw", () => toggle("draw"), panel === "draw", "Draw", {
+                      expanded: panel === "draw",
+                    })}
+                {button("style", "Style", () => toggle("style"), panel === "style", "Style", {
+                  expanded: panel === "style",
+                })}
                 {button(
                   "comments",
                   "Comment",
@@ -342,13 +392,16 @@ export function PhoneDock({
               </>
             ) : (
               <>
-                {button("canvas", "Canvas", canvas, state.tool === "hand" && !panel)}
+                {button("canvas", "Canvas", canvas, state.tool === "hand" && !panel, "Canvas", {
+                  pressed: state.tool === "hand" && !panel,
+                })}
                 {button(
                   "draw",
                   tools[state.tool as keyof typeof tools] ?? "Draw",
                   () => toggle("draw"),
                   panel === "draw" || state.tool !== "hand",
                   "Draw",
+                  { expanded: panel === "draw" },
                 )}
                 {button("comments", "Comments", () => open())}
                 {button("fit", "Fit", fit, false, "Fit drawing")}

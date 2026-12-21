@@ -39,14 +39,21 @@ verify_apk() {
   diff -qr -x cordova.js -x cordova_plugins.js dist "$tmp/$variant/assets/public"
 
   "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$tmp/manifest"
+  rg -q 'android.intent.action.SEND' "$tmp/manifest"
+  if rg -q '/boards/' "$tmp/manifest"; then
+    echo "Obsolete board path or hard-coded host in $variant" >&2
+    return 1
+  fi
   if [[ -z $suffix ]]; then
-    if rg -q 'networkSecurityConfig|usesCleartextTraffic' "$tmp/manifest" ||
+    if rg -q 'networkSecurityConfig|usesCleartextTraffic|android:host' "$tmp/manifest" ||
       unzip -Z1 "$apk" "$network" > /dev/null 2>&1; then
       echo "Unexpected cleartext policy in $variant APK" >&2
       return 1
     fi
     return
   fi
+  rg -Fq "*.$suffix" "$tmp/manifest"
+  rg -Fq '"/b/"' "$tmp/manifest"
   rg -qx 'application-debuggable' "$tmp/badging"
   rg -q 'android:networkSecurityConfig' "$tmp/manifest"
   if rg -q 'usesCleartextTraffic' "$tmp/manifest"; then

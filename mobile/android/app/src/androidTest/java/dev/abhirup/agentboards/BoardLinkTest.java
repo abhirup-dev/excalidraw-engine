@@ -20,9 +20,16 @@ public class BoardLinkTest {
     }
 
     @Test public void onlyHandlesBoardPathsOnConfiguredHost() {
-        String origin = "https://mtpl-10440.tail5d69e.ts.net:9443";
-        assertTrue(resolves(origin + "/boards/demo#token"));
-        assertFalse(resolves(origin + "/other"));
-        assertFalse(resolves("https://other.invalid:9443/boards/demo#token"));
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        int id = context.getResources().getIdentifier("board_suffix", "string", context.getPackageName());
+        if (id != 0) {
+            String origin = "http://desktop." + context.getString(id) + ":3077";
+            assertTrue(resolves(origin + "/b/demo"));
+            assertFalse(resolves(origin + "/boards/demo"));
+            assertFalse(resolves(origin + "/other"));
+        }
+        assertFalse(resolves("https://other.invalid/b/demo"));
+        Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(context.getPackageName());
+        assertNotNull(share.resolveActivity(context.getPackageManager()));
     }
 }

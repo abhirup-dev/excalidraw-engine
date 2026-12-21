@@ -627,6 +627,12 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(await page.evaluate(() => !!(window as any).agentComments)).toBe(false);
     expect(opened).toEqual(["first", "second"]);
+    const portrait = page.viewportSize()!;
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.locator(".phone-dock").waitFor({ timeout: 2000 });
+    const sync = (await page.locator("header .sync-trigger").boundingBox())!;
+    expect(Math.min(sync.width, sync.height)).toBeGreaterThanOrEqual(48);
+    await page.setViewportSize(portrait);
     const hardwareBack = () => page.evaluate(() => (window as any).backButton({ canGoBack: false }));
     const btn = (name: string) => page.getByRole("button", { name, exact: true });
     await page.locator(".phone-dock").getByLabel("Draw", { exact: true }).tap();
@@ -643,6 +649,9 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     await btn("Canvas").waitFor();
     await hardwareBack();
     await page.getByLabel("Board link").waitFor();
+    expect(await page.locator(".recents strong").allTextContents()).toEqual(["second", "first"]);
+    await page.getByRole("button", { name: /Remove second on/ }).tap();
+    expect(await page.locator(".recents strong").allTextContents()).toEqual(["first"]);
     await hardwareBack();
     expect(await page.evaluate(() => (window as any).minimized)).toBe(true);
     await page.getByRole("textbox", { name: "Board link" }).fill(links[0]);

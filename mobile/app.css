@@ -515,3 +515,56 @@ form.launch input[aria-invalid="true"] {
   padding: 7px 12px;
   cursor: pointer;
 }
+
+/* The Android launcher is a full screen, with room for the keyboard and recents. */
+form.android-home {
+  width: min(100%, 520px);
+  margin: 0 auto;
+  grid-template-columns: minmax(0, 1fr);
+  padding: clamp(24px, 7dvh, 72px) clamp(16px, 5vw, 32px) 24px;
+  gap: 12px;
+  background: transparent;
+  border: 0;
+}
+.android-home .external-board {
+  display: grid;
+  place-items: center;
+  min-height: 48px;
+  background: var(--ab-primary);
+  color: var(--ab-on-primary);
+  font: var(--ab-label);
+  border-radius: 24px;
+  text-decoration: none;
+}
+.recents h2 {
+  margin: 16px 0 8px;
+  font: var(--ab-title);
+}
+.recents > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  align-items: center;
+  border-bottom: 1px solid var(--ab-line);
+}
+form.launch .recents button {
+  background: transparent;
+  color: var(--ab-muted);
+  font: 400 22px var(--ab-font);
+  padding: 0;
+}
+form.launch .recents button:first-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  text-align: start;
+  gap: 3px;
+  border-radius: 8px;
+  padding: 12px 4px;
+  font: var(--ab-meta);
+}
+.recents strong {
+  color: var(--ab-ink);
+  font: var(--ab-strong);
+  overflow-wrap: anywhere;
+}
+.recents span { overflow-wrap: anywhere; }
+form.launch .recents button:active { background: var(--ab-tonal); }

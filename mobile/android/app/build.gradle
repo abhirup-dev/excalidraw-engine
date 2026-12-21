@@ -20,7 +20,7 @@ android {
         applicationId "dev.abhirup.agentboards"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 7
+        versionCode 8
         versionName engineVersion
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -33,6 +33,8 @@ android {
         if (tailnetSuffix != null) {
             tailnet {
                 initWith debug
+                manifestPlaceholders = [boardSuffix: tailnetSuffix]
+                resValue 'string', 'board_suffix', tailnetSuffix
                 applicationIdSuffix '.tailnet'
                 matchingFallbacks = ['debug']
             }
