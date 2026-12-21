@@ -11,17 +11,30 @@ export const wantsHtml = (req: Request): boolean =>
 const CHUNK = /^chunk-[0-9a-z]{8}\.js$/;
 const ASSET = /^(?:viewer\.(?:js|css)|chunk-[0-9a-z]{8}\.js|fonts\/(?:[\w-]+\/)*[\w-]+\.woff2|[\w-]+\.woff2)$/;
 
-function headers(host: string, type?: string): Record<string, string> {
+type Embed = { mode: "view" | "edit"; origins: ReadonlySet<string> };
+
+function ancestors(embed?: Embed) {
+  if (!embed) return "; frame-ancestors 'none'";
+  if (embed.mode === "view") return ""; // Permit local HTML parents as well as websites.
+  // Only explicitly trusted web origins can frame a writable editor.
+  const trusted = [...embed.origins].filter((value) => {
+    const url = URL.parse(value);
+    return url && /^https?:$/.test(url.protocol) && !value.includes("*") && value === url.origin;
+  });
+  return "; frame-ancestors " + ["'self'", ...trusted].join(" ");
+}
+
+function headers(host: string, type?: string, embed?: Embed): Record<string, string> {
   return {
     ...(type ? { "Content-Type": type } : {}),
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
-    "X-Frame-Options": "DENY",
+    ...(!embed && { "X-Frame-Options": "DENY" }),
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy":
       `default-src 'self'; script-src 'self'; connect-src 'self' ws://${host} data: blob:; ` +
       "style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; worker-src 'self' blob:; " +
-      "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      `object-src 'none'; base-uri 'none'${ancestors(embed)}`,
   };
 }
 
@@ -70,14 +83,14 @@ export async function viewerAsset(
 }
 
 /** The viewer page for one board. */
-export async function boardPage(root: string, host: string, shareUrl?: string): Promise<Response> {
+export async function boardPage(root: string, host: string, shareUrl?: string, embed?: Embed): Promise<Response> {
   const file = Bun.file(join(root, "index.html"));
   if (!(await file.exists()))
     return new Response("The web viewer is not built. Run: (cd mobile && bun run build)\n", {
       status: 503,
       headers: { "Content-Type": "text/plain; charset=utf-8" },
     });
-  const page = new Response(file, { headers: headers(host, "text/html; charset=utf-8") });
+  const page = new Response(file, { headers: headers(host, "text/html; charset=utf-8", embed) });
   if (!shareUrl) return page;
   return new HTMLRewriter().on("head", {
     element(head) { head.append(`<link rel="canonical" href="${esc(shareUrl)}">`, { html: true }); },

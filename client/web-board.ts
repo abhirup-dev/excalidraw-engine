@@ -24,6 +24,7 @@ export function connectBoard({
   fit,
   notice,
   discussion,
+  viewOnly = false,
   loading,
   report,
   offsets,
@@ -35,7 +36,8 @@ export function connectBoard({
   socketUrl: string;
   fit: () => void;
   notice: (message: string) => void;
-  discussion: { start(): void; stop(): void };
+  discussion?: { start(): void; stop(): void };
+  viewOnly?: boolean;
   loading: ReturnType<typeof loadSnapshot>;
   report: (status: SessionStatus) => void;
   offsets?: () => CameraInsets;
@@ -77,7 +79,7 @@ export function connectBoard({
     api.updateScene({ collaborators: new Map(peers) } as Parameters<typeof api.updateScene>[0]);
   }
   function publish() {
-    if (timer !== undefined || stopped) return;
+    if (viewOnly || timer !== undefined || stopped) return;
     timer = window.setTimeout(() => {
       timer = undefined;
       const state = api.getAppState();
@@ -136,12 +138,13 @@ export function connectBoard({
           conflicts.slice(0, 3).join(". ") + (conflicts.length > 3 ? " and " + (conflicts.length - 3) + " more." : "."),
         );
     },
-    caps: ["presence"],
+    viewOnly,
+    caps: viewOnly ? [] : ["presence"],
     binding,
     notice,
     fit,
     loading,
-    ready: discussion.start,
+    ...(discussion && { ready: discussion.start }),
     onMessage(msg) {
       if (msg.type === "presence") {
         if (msg.left) peers.delete(msg.session);
@@ -187,7 +190,7 @@ export function connectBoard({
       window.clearTimeout(timer);
       window.clearTimeout(highlight);
       session.stop();
-      discussion.stop();
+      discussion?.stop();
       camera.stop();
     },
   };

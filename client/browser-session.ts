@@ -12,6 +12,7 @@ export function editingBlocked({ rev, state }: SessionStatus) {
 
 export function browserSession(
   opts: Pick<SessionOptions, "url" | "board" | "caps" | "onMessage" | "onStatus" | "onRecovery" | "onAck" | "onDelta"> & {
+    viewOnly?: boolean;
     kind: string;
     version: string;
     binding: ExcalidrawBinding;
@@ -38,13 +39,17 @@ export function browserSession(
     if (box) void box.close().finally(() => storage.close());
   }
   async function start() {
-    const id = localStorage.getItem("agentboards:install") ?? randomId();
-    localStorage.setItem("agentboards:install", id);
+    // A display-only iframe never claims or replays an editor's drafts.
+    let id = randomId();
+    if (!opts.viewOnly) {
+      id = localStorage.getItem("agentboards:install") ?? id;
+      localStorage.setItem("agentboards:install", id);
+      box = await storage.claim(key);
+    }
     const client = { id, kind, version };
-    box = await storage.claim(key);
     const initial = await opts.loading;
     if (stopped) {
-      await box.close();
+      await box?.close();
       storage.close();
       return;
     }
@@ -65,7 +70,7 @@ export function browserSession(
       url,
       board,
       client,
-      outbox: box,
+      ...(box && { outbox: box }),
       ...(caps && { caps }),
       ...(onMessage && { onMessage }),
       ...(onStatus && { onStatus }),
@@ -84,7 +89,7 @@ export function browserSession(
           stop();
           return;
         }
-        if (!fitted && opts.accept && session) {
+        if (!opts.viewOnly && !fitted && opts.accept && session) {
           binding.attach(session);
           recover();
         }
@@ -95,10 +100,10 @@ export function browserSession(
         }
       },
     });
-    if (!opts.accept) binding.attach(session);
+    if (!opts.viewOnly && !opts.accept) binding.attach(session);
     session.start(initial);
     if (stopped) return;
-    if (!opts.accept) recover();
+    if (!opts.viewOnly && !opts.accept) recover();
     opts.ready?.();
   }
   void start().catch((error) => {

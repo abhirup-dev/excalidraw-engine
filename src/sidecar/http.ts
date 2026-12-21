@@ -184,7 +184,8 @@ export function sidecarFetch(
     // Browsers: the board list, a board's viewer page, and the viewer's static files.
     if (opts.viewerDir && req.method === "GET") {
       if (pathname === "/" && wantsHtml(req)) return boardList(boards.list(), host, `${BUILD.version} (${BUILD.git})`);
-      const page = BOARD_PAGE.exec(pathname)?.[1];
+      const embed = /^\/embed\/([^/]+)\/?$/.exec(pathname);
+      const page = embed?.[1] ?? BOARD_PAGE.exec(pathname)?.[1];
       if (page && wantsHtml(req)) {
         let id: string;
         try {
@@ -193,6 +194,11 @@ export function sidecarFetch(
           return reject("Board not found", 404);
         }
         if (!isLocalBoardId(id) || !boards.exists(id)) return reject("Board not found", 404);
+        if (embed) {
+          const mode = searchParams.get("mode") ?? "view";
+          if (searchParams.getAll("mode").length > 1 || (mode !== "view" && mode !== "edit")) return reject("Expected view or edit", 400);
+          return boardPage(opts.viewerDir, host, undefined, { mode, origins: extraOrigins });
+        }
         const origin = LOOPBACK_HOSTS.includes(new URL(req.url).hostname) ? opts.shareOrigin?.() : undefined;
         return boardPage(opts.viewerDir, host, origin && new URL("/b/" + id, origin).href);
       }

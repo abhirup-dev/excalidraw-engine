@@ -38,6 +38,8 @@ function subscribeTheme(change: () => void) {
 }
 const native = Capacitor.isNativePlatform();
 const readLink = (raw: string) => parseBoardPath(raw, native ? undefined : location.origin);
+const embedded = !native && location.pathname.startsWith("/embed/");
+const viewOnly = embedded && new URLSearchParams(location.search).get("mode") !== "edit";
 const root = createRoot(document.getElementById("app")!);
 const globals = window as Window & {
   agentBoardSync?: ReturnType<typeof connectBoard>;
@@ -149,12 +151,14 @@ function launch(raw: string) {
     // The native inspector resizes the canvas. The web comments panel moves the camera itself.
     controller = fitController(api, offsets, () => !nativeComments && !!globals.agentComments?.visible);
     window.addEventListener("agent-comments-visibility", controller.released);
-    const discussion = discussionSession(socketUrl, reviewScope, notice, reviewStatus, (value) => {
+    const discussion = viewOnly ? undefined : discussionSession(socketUrl, reviewScope, notice, reviewStatus, (value) => {
       if (!window.agentComments && value) ensureComments(reviewScope);
       else window.dispatchEvent(new Event("review-changed"));
     });
-    window.currentReview = discussion.current;
-    window.submitReview = discussion.submit;
+    if (discussion) {
+      window.currentReview = discussion.current;
+      window.submitReview = discussion.submit;
+    }
     globals.agentBoardSync = connectBoard({
       api,
       board,
@@ -162,6 +166,7 @@ function launch(raw: string) {
       fit,
       notice,
       discussion,
+      viewOnly,
       loading,
       offsets,
       restoreElements,
@@ -169,6 +174,8 @@ function launch(raw: string) {
       report(status) {
         document.getElementById("editor")!.inert = editingBlocked(status);
         report(status);
+        if (embedded && status.state === "live" && window.parent !== window)
+          window.parent.postMessage({ type: "agent-board-ready" }, "*");
       },
     });
   }
@@ -182,6 +189,7 @@ function launch(raw: string) {
   function Status() {
     const [status, report] = React.useState<SessionStatus>();
     React.useImperativeHandle(statusRef, () => report, []);
+    if (viewOnly) return <small role="status">{status?.state === "live" ? "Live · View only" : status?.state ?? "Connecting"}</small>;
     return <SyncStatus status={status} recoveries={recoveries} />;
   }
   function Board() {
@@ -190,20 +198,28 @@ function launch(raw: string) {
     const [ready, setReady] = React.useState(false);
     return (
       <React.Fragment>
-        <Header url={url} sync={<Status />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
+        {embedded ? (
+          <div className="embed-bar">
+            <strong>{board}</strong><Status />
+            <button type="button" onClick={fitAll}>Fit</button>
+            <a href={url} target="_blank" rel="noopener noreferrer">Open board ↗</a>
+          </div>
+        ) : <Header url={url} sync={<Status />} onBack={nav.back} onFit={fitAll} onComments={() => comment()}>
           {ready ? (
             <Contents board={board} api={api} register={registerContents} fit={fit} offsets={offsets} />
           ) : (
             <strong>{board}</strong>
           )}
-        </Header>
+        </Header>}
         <div id="notice" hidden role="alert" />
         <div id="editor" inert>
           <Excalidraw
+            viewModeEnabled={viewOnly || undefined}
+            zenModeEnabled={viewOnly || undefined}
             onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
               connect(editor, (s) => statusRef.current?.(s));
-              registerComments(
+              if (!viewOnly) registerComments(
                 () => comment(),
                 () => {
                   const open = editor.getAppState().openSidebar;
@@ -215,16 +231,17 @@ function launch(raw: string) {
             }}
             theme={theme === "system" ? systemTheme : theme}
             onThemeChange={setTheme}
-            handleKeyboardGlobally={true}
+            handleKeyboardGlobally={!embedded}
           >
-            <BoardMenu theme={theme} />
+            {!viewOnly && <BoardMenu theme={theme} />}
           </Excalidraw>
-          {ready && <EditorControls api={api} />}
+          {ready && !viewOnly && <EditorControls api={api} />}
         </div>
-        {ready && <PhoneDock registerBack={registerBack} api={api} fit={fitAll} comment={comment} />}
+        {ready && !viewOnly && <PhoneDock registerBack={registerBack} api={api} fit={fitAll} comment={comment} />}
       </React.Fragment>
     );
   }
   root.render(<Board key={link.url} />);
 }
-await nav.start();
+if (embedded) launch(location.origin + location.pathname.replace("/embed/", "/b/"));
+else await nav.start();

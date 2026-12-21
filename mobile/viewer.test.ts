@@ -1,3 +1,4 @@
+import { boardEmbed } from "../client/embed";
 import { capture, reviewThreads, reviewExample } from "./visual-review";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -1085,6 +1086,56 @@ test("Hand double-click targets a comment in the browser and native Mac inspecto
     }
   } finally {
     await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("iframe follows editor changes without sharing drafts or exposing editing by default", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "boards-embed-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  const page = await browser.newPage();
+  try {
+    const base = engine.base;
+    expect((await fetch(base + "/v2/boards/sample", { method: "POST" })).status).toBe(201);
+    const html = (path: string) => fetch(base + path, { headers: { Accept: "text/html" } });
+    expect((await html("/b/sample")).headers.get("x-frame-options")).toBe("DENY");
+    expect((await html("/embed/sample?mode=view&mode=edit")).status).toBe(400);
+    expect((await html("/embed/sample?mode=edit")).headers.get("content-security-policy"))
+      .toContain("frame-ancestors 'self'");
+    const poster = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const htmlPage = boardEmbed(base + "/b/sample", poster);
+    await page.setContent(htmlPage);
+    await page.locator("main.live iframe").waitFor({ timeout: 8000 });
+    const view = page.frames()[1]!;
+    await view.getByText("Live · View only").waitFor({ timeout: 8000 });
+    expect(await view.evaluate(() => (window as any).reviewEditor.getAppState().viewModeEnabled)).toBe(true);
+    expect(await view.evaluate(() => localStorage.getItem("agentboards:install"))).toBeNull();
+    const host = await browser.newPage({ viewport: { width: 900, height: 620 } });
+    try {
+      await host.goto(base + "/");
+      await host.setContent('<iframe width="840" height="560" src="' + base + '/embed/sample?mode=edit"></iframe>');
+      const edit = host.frames()[1]!;
+      await edit.getByRole("status").filter({ hasText: "Live" }).waitFor({ timeout: 8000 });
+      await edit.locator('[data-testid="toolbar-rectangle"]').click({ timeout: 2500 });
+      const box = (await edit.locator("#editor").boundingBox())!;
+      await host.mouse.move(box.x + 410, box.y + 245);
+      await host.mouse.down();
+      await host.mouse.move(box.x + 470, box.y + 295, { steps: 5 });
+      await host.mouse.up();
+      await view.waitForFunction(() => (window as any).reviewEditor.getSceneElements()[0]?.type === "rectangle",
+        undefined, { timeout: 5000 });
+    } finally {
+      await host.close();
+    }
+    await page.goto("about:blank");
+    await page.setContent('<meta http-equiv="Content-Security-Policy" content="frame-src https:">' + htmlPage);
+    await page.getByRole("button", { name: "Zoom in" }).click({ timeout: 2500 });
+    expect(await page.locator("img.zoom").isVisible()).toBe(true);
+    expect(await page.locator("iframe").isVisible()).toBe(false);
+  } finally {
+    await page.close();
+    engine.proc.kill();
+    await engine.proc.exited;
     await rm(scratch, { recursive: true, force: true });
   }
 }, 30000);

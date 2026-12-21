@@ -471,3 +471,31 @@ form.launch input[aria-invalid="true"] {
   color: var(--color-primary);
   border-radius: 6px;
 }
+
+.embed-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--ab-surface);
+  color: var(--ab-ink);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ab-line);
+  font: 13px system-ui, sans-serif;
+}
+.embed-bar strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.embed-bar :is(a, button) {
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: transparent;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.embed-bar :is(a, button):hover { text-decoration: underline; }
