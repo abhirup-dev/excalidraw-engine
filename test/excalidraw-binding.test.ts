@@ -165,6 +165,32 @@ test("an element mid-gesture sends nothing until the gesture ends, then one set 
   expect(session.sent).toHaveLength(2);
 });
 
+test("an ack during the next pen stroke keeps the editor's live points through scene repair", () => {
+  const editor = new FakeEditor();
+  const session = new FakeSession();
+  const binding = new ExcalidrawBinding({
+    editor, coalesceMs: 0, restore: (elements) => structuredClone(elements),
+  });
+  binding.attach(session);
+  const stroke = (id: string) => complete({ id, type: "freedraw", x: 1, y: 2, points: [[0, 0], [3, 4]] }, 1) as CanonicalElement;
+  const first = stroke("first");
+  editor.draw(first);
+  const pen = stroke("pen");
+  editor.state = { newElement: pen };
+  editor.draw(pen);
+  session.ack("t1");
+  binding.handlers.onAck?.({
+    type: "ack", board: "b", id: "t1", rev: 1, results: [],
+    elements: [bumped(first, { index: "a1" })], blocks: [],
+  });
+  expect(editor.get("first")?.index).toBe("a1");
+  expect(editor.get("pen")).toBe(pen as unknown as EditorElement);
+  // Excalidraw continues mutating the same object held by its pointer handler.
+  Object.assign(pen, { points: [[0, 0], [3, 4], [7, 8]], version: 3 });
+  editor.setState({});
+  expect(session.sent[1]).toEqual([{ op: "create", element: expect.objectContaining({ id: "pen", points: pen.points }) }]);
+});
+
 test("a new element being drawn is created once the drawing ends", () => {
   const { editor, session, binding } = local();
   binding.handlers.onSnapshot?.(snapshot([]), { epochChanged: false });

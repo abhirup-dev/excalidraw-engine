@@ -654,7 +654,15 @@ export class ExcalidrawBinding {
       elements,
       this.opts.displayUnknown ? (element) => this.types.has(element.type) : undefined,
     );
-    return this.opts.restore?.(cleaned) ?? cleaned;
+    // Excalidraw's pointer handler appends points to the original object until
+    // pen-up. Restoring it during an unrelated ack detaches that live stroke.
+    const drawing = this.editor.getAppState().newElement;
+    const index = drawing ? cleaned.findIndex((el) => el.id === drawing.id && el.type === "freedraw") : -1;
+    if (index < 0 || !this.opts.restore) return this.opts.restore?.(cleaned) ?? cleaned;
+    const [stroke] = cleaned.splice(index, 1);
+    const restored = [...this.opts.restore(cleaned)];
+    restored.splice(index, 0, stroke!);
+    return restored;
   }
 
   private merge(
