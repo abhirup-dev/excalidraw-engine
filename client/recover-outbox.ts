@@ -5,7 +5,9 @@ import { type LeaseOptions, OutboxSlotsBusy, outboxKey } from "./outbox.ts";
 import { Session, type SessionOptions } from "./session.ts";
 
 export function watchAbandoned(
-  options: Pick<SessionOptions, "url" | "board" | "client" | "onWarning" | "onRecovery">,
+  options: Pick<SessionOptions, "url" | "board" | "client" | "onWarning" | "onRecovery"> & {
+    onChange?: () => void;
+  },
   storage = () => new IndexedDbStorage(),
   leases: LeaseOptions = {},
   interval = 5000,
@@ -22,6 +24,7 @@ export function watchAbandoned(
       const box = await disk.claim(outboxKey(options.url, options.board), leases, true);
       try {
         if (stopped || !box.list().length) return;
+        let lastPending = box.list().length;
         await new Promise<void>((resolve) => {
           cancel = resolve;
           const session = new Session({
@@ -29,6 +32,15 @@ export function watchAbandoned(
             outbox: box,
             onNack: (n) => warn(n.message),
             onStatus: (s) => {
+              if (s.pending !== lastPending) {
+                lastPending = s.pending;
+                void box
+                  .flush()
+                  .catch(() => {})
+                  .then(() => {
+                    if (!stopped) options.onChange?.();
+                  });
+              }
               if (s.state === "incompatible") clearInterval(timer);
               if (s.storageError || s.state === "incompatible" || s.state === "read-only" || s.state === "conflict") {
                 warn(s.storageError || s.detail || "Unable to recover pending changes");
@@ -54,8 +66,10 @@ export function watchAbandoned(
     } finally {
       disk.close();
       busy = false;
+      if (!stopped) options.onChange?.();
     }
   }
+  void check();
   const timer = setInterval(() => void check(), interval);
   return () => {
     stopped = true;

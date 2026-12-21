@@ -50,6 +50,22 @@ export function connectBoard({
   if (inline) endpoint.searchParams.set("inline", inline);
   const url = endpoint.href;
   let stopped = false;
+  let offlineNotice: string | null = null;
+  function showNotice(message: string) {
+    offlineNotice = null;
+    notice(message);
+  }
+  function setOfflineNotice(message: string | null) {
+    if (message === null) {
+      if (offlineNotice === null) return;
+      offlineNotice = null;
+      notice("");
+      return;
+    }
+    if (offlineNotice === message) return;
+    offlineNotice = message;
+    notice(message);
+  }
   const transport = httpFiles(url, board);
   let painted: Promise<void> | undefined;
   const binding = new ExcalidrawBinding({
@@ -71,7 +87,7 @@ export function connectBoard({
         return stopped ? null : transport.download(id, info);
       },
     },
-    onError: (error) => notice(String(error)),
+    onError: (error) => showNotice(String(error)),
   });
   const camera = browserCamera(api, "web", offsets);
   let cursor: { x: number; y: number } | null = null;
@@ -106,7 +122,7 @@ export function connectBoard({
     version,
     onRecovery(record) {
       if (!stopped)
-        notice(
+        showNotice(
           (record.reason === "too_large" ? "An edit was too large to sync." : "Board history changed.") +
             " Download saved edits from Sync details.",
         );
@@ -139,14 +155,14 @@ export function connectBoard({
             : [],
       );
       if (conflicts.length)
-        notice(
+        showNotice(
           conflicts.slice(0, 3).join(". ") + (conflicts.length > 3 ? " and " + (conflicts.length - 3) + " more." : "."),
         );
     },
     viewOnly,
     caps: viewOnly ? [] : ["presence"],
     binding,
-    notice,
+    notice: showNotice,
     fit,
     loading,
     ...(discussion && { ready: discussion.start }),
@@ -176,8 +192,17 @@ export function connectBoard({
       }
       if (s.state === "live") publish();
       report(s);
-      if (s.state === "read-only" && s.detail) notice("Editing unavailable. " + s.detail);
-      if (s.state === "conflict" || s.state === "incompatible") notice(s.detail ?? s.state);
+      if (s.state === "read-only" && s.detail) showNotice("Editing unavailable. " + s.detail);
+      else if (s.state === "conflict" || s.state === "incompatible") showNotice(s.detail ?? s.state);
+      else if (!inline && s.rev === null && (s.state === "offline" || (offlineNotice !== null && s.state === "connecting"))) {
+        setOfflineNotice(
+          s.pending
+            ? `Board unavailable offline. ${s.pending} pending ${s.pending === 1 ? "change" : "changes"} saved for this board and will sync on reconnect.`
+            : "Board unavailable offline. Reconnect to load this board.",
+        );
+      } else if (s.rev !== null) {
+        setOfflineNotice(null);
+      }
     },
   });
   return {

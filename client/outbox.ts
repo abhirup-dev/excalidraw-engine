@@ -142,6 +142,9 @@ export const outboxKey = (url: string, board: string) => `${url}#${board}`;
 /** Slots a board's outboxes may use: more open tabs than this share the last one's lock wait. */
 export const MAX_SLOTS = 16;
 
+/** All storage slot keys for one board on one engine, in slot order. */
+export const slotKeys = (base: string) => Array.from({ length: MAX_SLOTS }, (_, i) => (i === 0 ? base : `${base}#${i + 1}`));
+
 export class Outbox {
   private txs: PendingTx[] = [];
   /** Storage record number of each queued transaction, by id. */
@@ -200,7 +203,7 @@ export class Outbox {
     locks: OutboxLocks,
     cap: Partial<OutboxCap> = {},
   ): Promise<Outbox> {
-    const keys = Array.from({ length: MAX_SLOTS }, (_, i) => (i === 0 ? base : `${base}#${i + 1}`));
+    const keys = slotKeys(base);
     for (const key of locks.prioritize ? await locks.prioritize(keys) : keys) {
       const release = await locks.tryHold(key);
       if (!release) continue;

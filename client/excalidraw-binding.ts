@@ -353,7 +353,8 @@ export class ExcalidrawBinding {
     }
   }
 
-  private flush(): void {
+  /** Flushes any coalesced editor changes into the session immediately (elements mid-gesture still wait). */
+  flush(): void {
     try {
       this.capture();
     } catch (e) {

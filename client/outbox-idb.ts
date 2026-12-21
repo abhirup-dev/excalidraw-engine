@@ -2,7 +2,7 @@
 // (key [outbox key, seq], indexed by outbox key), each outbox's epoch in "meta", and recovery records in "recovery"
 // with generated keys.
 import { randomId } from "./id.ts";
-import { Outbox, type LeaseOptions } from "./outbox.ts";
+import { Outbox, slotKeys, type LeaseOptions } from "./outbox.ts";
 import type { OutboxStorage, PendingTx, Recovery, StoredOutbox } from "./outbox.ts";
 
 // 2: one record per transaction (version 1 stored each whole queue in "outbox"; nothing shipped used it).
@@ -69,6 +69,8 @@ function targets(tx: PendingTx): string[] {
         return ["block:" + op.block.id];
       case "block.delete":
         return ["block:" + op.id];
+      default:
+        return [];
     }
   });
 }
@@ -244,6 +246,14 @@ export class IndexedDbStorage implements OutboxStorage {
   async saveRecovery(record: Omit<Recovery, "location">): Promise<string> {
     const req = await this.locked(record.key, ["recovery"], (t) => t.objectStore("recovery").add(record));
     return `indexeddb:${this.name}/recovery/${String(req.result)}`;
+  }
+
+  /** Queued transaction count across all slots of `base` (exact board address), optionally excluding one slot. */
+  async pendingCount(base: string, excludeKey?: string): Promise<number> {
+    const index = (await this.store("tx", "readonly")).index("key");
+    const keys = slotKeys(base).filter((k) => k !== excludeKey);
+    const counts = await Promise.all(keys.map((k) => done(index.count(k))));
+    return counts.reduce((sum, n) => sum + n, 0);
   }
 
   /** Every recovery record kept, oldest first (for a surface's "recovered edits" screen). */
