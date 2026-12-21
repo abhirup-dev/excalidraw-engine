@@ -35,13 +35,13 @@ export async function editableBoard(name: string, scene: { elements: unknown[]; 
 body{margin:0;color:var(--foreground,CanvasText)}
 #mount .excalidraw{--island-bg-color:var(--card,Canvas);--color-surface-low:var(--secondary,ButtonFace);--text-primary-color:var(--foreground,CanvasText)}
 #mount{position:relative;height:570px;overflow:hidden;isolation:isolate;touch-action:none;border-radius:var(--radius,10px)}
-#tools{display:flex;align-items:center;gap:8px;margin-bottom:8px;font:13px var(--font-sans,system-ui)}
-#tools span{flex:1;color:var(--muted-foreground,inherit)}
+#tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;font:13px var(--font-sans,system-ui)}
+#tools span{flex:1 1 80px;color:var(--muted-foreground,inherit)}
 #tools button{cursor:pointer;border:1px solid var(--border,#8887);border-radius:7px;background:var(--secondary,transparent);color:inherit;padding:6px 11px;font:inherit}
 #tools button:hover{background:var(--accent,#9993)}
 </style></head><body>
 <div id="tools"><span id="state">${live ? "Connecting…" : "Local copy · save before closing"}</span>
-<button id="local" ${live ? "" : "hidden"}>Work locally</button><button id="fit">Fit</button><button id="save">Save copy</button></div>
+<button id="local" ${live ? "" : "hidden"}>Work locally</button><button id="fit">Fit</button><button id="save">Save copy</button><button id="lock" disabled>Unlock to edit</button></div>
 <div id="mount">Loading editor…</div><script type="application/json" id="scene">${data}</script>
 <script type="module">
 const bytes=Uint8Array.from(atob("${packed}"),c=>c.charCodeAt(0));

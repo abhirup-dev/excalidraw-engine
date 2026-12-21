@@ -49,7 +49,7 @@ function ready(api: ExcalidrawImperativeAPI) {
     setTimeout(() => { if (!local.hidden) local.click(); }, 5000);
     window.addEventListener("pagehide", () => connection.stop(), { once: true });
   }
-  requestAnimationFrame(() => requestAnimationFrame(controller.fit));
+  requestAnimationFrame(controller.fit);
 }
 
 // T3 rewrites its :root stylesheet on every appearance change, even when
@@ -73,7 +73,20 @@ function subscribe(change: () => void) {
 
 function InlineBoard() {
   const theme = React.useSyncExternalStore(subscribe, appearance);
+  const [locked, setLocked] = React.useState(true);
+  const [api, setApi] = React.useState<ExcalidrawImperativeAPI | null>(null);
+  React.useLayoutEffect(() => {
+    if (!api) return;
+    const button = document.getElementById("lock") as HTMLButtonElement;
+    button.disabled = false;
+    button.textContent = locked ? "Unlock to edit" : "Lock";
+    button.onclick = () => setLocked(value => !value);
+    api.setActiveTool({ type: locked ? "hand" : "selection" });
+    return () => { button.onclick = null; };
+  }, [api, locked]);
   return <Excalidraw
+    onExcalidrawAPI={setApi}
+    viewModeEnabled={locked}
     theme={theme}
     initialData={{ elements: initial.elements, files: initial.files, appState: { currentItemFontFamily: 1 } }}
     onInitialize={ready}

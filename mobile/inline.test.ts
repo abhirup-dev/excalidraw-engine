@@ -7,7 +7,7 @@ import { chromiumExecutable } from "../test/support/chromium";
 import { spawnEngine } from "../test/support/engine-process";
 import { editableBoard } from "./build-inline";
 
-test("opaque inline editor follows host theme in place and persists edits across reload", async () => {
+test("inline editor opens in pan mode, requires unlock, follows theme and relocks on reload", async () => {
   const dir = await mkdtemp(join(tmpdir(), "inline-board-"));
   const key = crypto.randomUUID();
   const engine = await spawnEngine(dir, { env: { AGENT_BOARDS_INLINE: "sample:" + key } });
@@ -29,7 +29,12 @@ test("opaque inline editor follows host theme in place and persists edits across
     const frame = page.frames()[1]!;
     expect(await frame.evaluate(() => window.origin)).toBe("null");
     await frame.getByText("Live · r0").waitFor();
-    await frame.locator('[data-testid="toolbar-rectangle"]').click();
+    const unlock = frame.getByRole("button", { name: "Unlock to edit" });
+    const rectangle = frame.locator('[data-testid="toolbar-rectangle"]');
+    await unlock.waitFor();
+    expect(await rectangle.isVisible()).toBe(false);
+    await unlock.click();
+    await rectangle.click();
     await page.mouse.move(555, 245);
     await page.mouse.down();
     await page.mouse.move(630, 312, { steps: 5 });
@@ -46,9 +51,31 @@ test("opaque inline editor follows host theme in place and persists edits across
     await frame.locator(".excalidraw:not(.theme--dark)").waitFor();
     expect(await canvas!.evaluate(node => node.isConnected)).toBe(true);
     expect(await zoom.innerText()).toBe(before);
+    await frame.getByRole("button", { name: "Lock", exact: true }).click();
+    await unlock.waitFor();
+    expect(await rectangle.isVisible()).toBe(false);
+    await unlock.click();
+    await rectangle.waitFor();
     await page.reload();
-    await page.frames()[1]!.getByText("Live · r1").waitFor();
+    const reopened = page.frames()[1]!;
+    await reopened.getByText("Live · r1").waitFor();
+    await reopened.getByRole("button", { name: "Unlock to edit" }).waitFor();
+    const surface = reopened.locator("canvas.interactive");
+    await page.mouse.move(364, 330);
+    expect(await surface.evaluate(node => getComputedStyle(node).cursor)).toBe("grab");
+    await page.mouse.dblclick(364, 330);
+    await page.keyboard.press("f");
+    expect(await reopened.locator("textarea:visible").count()).toBe(0);
+    expect(await reopened.locator('[data-testid="toolbar-rectangle"]').isVisible()).toBe(false);
+    const pixels = () => reopened.locator("canvas.static").evaluate(node => (node as HTMLCanvasElement).toDataURL());
+    const original = await pixels();
+    await page.mouse.down();
+    await page.mouse.move(480, 400, { steps: 8 });
+    await page.mouse.up();
+    expect((await pixels()) !== original).toBe(true);
+    await reopened.getByText("Live · r1").waitFor();
     const snapshot = await (await fetch(url + "/snapshot")).json();
+    expect(snapshot.rev).toBe(1);
     expect(snapshot.elements[0].type).toBe("rectangle");
   } finally {
     host.stop(true);
