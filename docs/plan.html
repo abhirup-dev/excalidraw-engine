@@ -109,7 +109,7 @@
 <section class="slide">
   <div class="kicker">How links work</div>
   <h2>A link is just the machine's Tailscale address plus the board</h2>
-  <div class="link">http://<b>omarchy.tail5d69e.ts.net</b>:3077/b/<i>osi-lab</i></div>
+  <div class="link">http://<b>board-host.example.ts.net</b>:3077/b/<i>osi-lab</i></div>
   <p>Any client opens it: the first part finds the machine, the last part finds the board. Open the address without a board to see every board on that machine. Clients on the same machine just use <code>localhost:3077</code>.</p>
   <p class="muted">No Tailscale routes or extra setup: the service listens on the machine's normal Tailscale address. I tested a direct connection to Omarchy from the Mac and it works.</p>
   <table>

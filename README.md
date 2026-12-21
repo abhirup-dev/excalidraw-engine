@@ -1,5 +1,7 @@
 # excalidraw-engine (Agent Boards)
 
+> **Development checkout.** Use a trusted network. The engine has no per-user access controls. Anyone who can reach its listener can edit boards. Set `AGENT_BOARDS_LISTEN=127.0.0.1` for local use.
+
 See the [HTTP v2 guide](docs/HTTP-v2.md) for request examples, retry rules and public package imports.
 
 Agents use the `board` CLI and people use the web viewer to edit the same Excalidraw board.
@@ -83,11 +85,9 @@ AGENT_BOARDS_PORT=4077 AGENT_BOARDS_LISTEN=127.0.0.1 AGENT_BOARDS_CONFIG="$root/
 One engine runs per store directory: a second start exits with code 3 and names the running pid and version; a lock
 left by a dead engine is taken over.
 
-## macOS (untested in the base-platform run)
+## macOS
 
-The same steps apply; `daemon install` writes a launchd agent (`~/Library/LaunchAgents/dev.abhirup.agent-boards.plist`)
-instead of a systemd unit and `daemon start` bootstraps it. The plist is unit-tested only; nothing was run on a Mac
-in this phase. `canvas open` opens the Agent Boards Mac app there and the browser elsewhere.
+The source install uses a launchd agent at `~/Library/LaunchAgents/dev.abhirup.agent-boards.plist`. Use `board open --board my-board` for the browser. The [skill launcher](skills/excalidraw-live/scripts/open-board) also opens the same board in Agent Boards when installed on this Mac.
 
 ## Running the engine
 
@@ -118,7 +118,7 @@ access control. It binds 127.0.0.1 and the machine's Tailscale IPv4 (never `0.0.
 
 | Open | URL |
 |---|---|
-| Board list (browser) | `http://<machine>:3077/` e.g. `http://omarchy:3077/` or `http://omarchy.tail5d69e.ts.net:3077/` |
+| Board list (browser) | `http://<machine>:3077/` e.g. `http://omarchy:3077/` or `http://board-host.example.ts.net:3077/` |
 | One board, live | `http://<machine>:3077/b/<board>` |
 | On the same machine | `http://localhost:3077/b/<board>` |
 

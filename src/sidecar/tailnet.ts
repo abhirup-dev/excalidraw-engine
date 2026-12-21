@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { z } from "zod";
 
 export interface Tailnet {
-  /** Tailscale IPv4, e.g. 100.66.99.67. */
+  /** Tailscale IPv4, e.g. 100.64.0.10. */
   readonly ip: string;
   /** MagicDNS name without the trailing dot, e.g. host.example.ts.net (null without MagicDNS). */
   readonly dnsName: string | null;

@@ -20,7 +20,7 @@ The owner is not available. Never stop to ask. When a choice is needed, take the
 | Thing | Value |
 |---|---|
 | Repo | `~/Codes/Personal/excalidraw-engine` (HTTPS remote; `gh` is the git credential helper; no SSH key) |
-| Tailscale | IPv4 `100.66.99.67`, MagicDNS `omarchy.tail5d69e.ts.net` (short `omarchy`) |
+| Tailscale | IPv4 `100.64.0.10`, MagicDNS `board-host.example.ts.net` (short `omarchy`) |
 | Firewall | nftables input policy drop, but `tailscale0` is accepted. Don't change it. |
 | Existing `tailscale serve` routes | Belong to other apps. Don't touch. |
 | Bun, bd | via mise (`~/.local/share/mise/shims`) |
@@ -62,7 +62,7 @@ bd dolt push
 
 1. Acceptance criteria met, each checked.
 2. `bun run check` green in the worktree (typecheck + all tests). Lint with biome once CI has it.
-3. For anything the viewer or the network path touches: the browser smoke passes against the **tailnet address** (`http://100.66.99.67:<port>/…` or `http://omarchy.tail5d69e.ts.net:<port>/…`), not only localhost. localhost is a secure context and hides plain-HTTP failures.
+3. For anything the viewer or the network path touches: the browser smoke passes against the **tailnet address** (`http://100.64.0.10:<port>/…` or `http://board-host.example.ts.net:<port>/…`), not only localhost. localhost is a secure context and hides plain-HTTP failures.
 4. README/docs updated when behaviour or commands change.
 5. Merged into `abhirup/base-platform`, pushed, CI green there once CI exists (`gh run list --branch abhirup/base-platform -L1`).
 

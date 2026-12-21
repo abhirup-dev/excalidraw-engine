@@ -18,8 +18,8 @@ Evidence:
 - `/health` and `excalidraw canvas status` report version 0.2.0-dev, git sha, startedAt.
 - Mac snapshot (copy): backup → restore into a fresh state dir → 27/27 boards open with the source element counts;
   links.sqlite (comments) restored; scripts/verify-restore.ts.
-- `http://omarchy:3077/` lists boards; browser smoke `--strict` passes against `http://100.66.99.67:3077/b/fixture-base`,
-  `http://omarchy.tail5d69e.ts.net:3077/b/fixture-base` and `http://omarchy:3077/b/fixture-base` (0 console errors).
+- `http://omarchy:3077/` lists boards; browser smoke `--strict` passes against `http://100.64.0.10:3077/b/fixture-base`,
+  `http://board-host.example.ts.net:3077/b/fixture-base` and `http://omarchy:3077/b/fixture-base` (0 console errors).
 
 Decisions taken on defaults (needs-owner):
 - eng-2xt.19.15: GitHub refuses `.github/workflows/` pushes (gh token has no `workflow` scope). The workflow is at
@@ -49,7 +49,7 @@ Evidence:
 - Migration: `excalidraw import --from <copy of Mac boards>` imported 27/27 boards with matching counts, a re-run
   skipped all 27, sources byte-identical. Rollback drill: store moved aside, the engine served the 27 untouched
   legacy files. docs/IMPORT.md.
-- Browser smoke `--strict` against `http://omarchy.tail5d69e.ts.net:3077/b/fixture-base`: all passed, 0 console errors.
+- Browser smoke `--strict` against `http://board-host.example.ts.net:3077/b/fixture-base`: all passed, 0 console errors.
 
 Notes:
 - The engine now persists only to `<store_dir>` (default `~/.local/state/agent-boards`); `<boards_dir>` is read for
@@ -253,7 +253,7 @@ startup failure and rollback outside the checkout (Actions 50514629478, no publi
 The live store's schema 5 backup upgraded to 7 in isolation with identical element JSON, a clean integrity
 check and no foreign-key errors. Snapshots from before schema 6 can only pin bytes still available at upgrade.
 
-Three runs of `CONFORMANCE_HOST=omarchy.tail5d69e.ts.net bun test/e2e/benchmark.ts` in Chromium on
+Three runs of `CONFORMANCE_HOST=board-host.example.ts.net bun test/e2e/benchmark.ts` in Chromium on
 the 2,402-element OSI fixture used a fresh engine and browser per run. Durations are milliseconds.
 
 | Run | Cold to live | Warm to live | Ordinary paint p95 | Queued paint p95 |
@@ -301,7 +301,7 @@ on that version pending independent review. No publication or tag was made.
   a compatible selection on activation failure. Release dry run 50518380379
   exercised both compatibility outcomes without publishing.
 
-Run `CONFORMANCE_HOST=omarchy.tail5d69e.ts.net bun test/e2e/benchmark.ts --check`
+Run `CONFORMANCE_HOST=board-host.example.ts.net bun test/e2e/benchmark.ts --check`
 after building the mobile viewer. Each invocation starts a disposable engine
 and browser. The opt-in check exits nonzero for cold readiness over 4 s,
 either warm readiness over 1 s or either peer p95 over 150 ms.
@@ -343,7 +343,7 @@ The engine owns the shared CLI and board API. Client integrations can proceed
 against that boundary. Real-device performance remains deferred to Android.
 
 Omarchy validated the pre-activation archive at
-`/home/abhirup/scratch/agent-boards/pre-3079ea0-R4Qror/before.tar.gz`
+`~/scratch/agent-boards/pre-3079ea0-R4Qror/before.tar.gz`
 (SHA-256 `dd2792c597c76ecb6e89509fba20a5cfb164f31b6812a6e8898e306788b2d596`).
 The clean clone passed 507 tests. GitHub Actions passed [CI](https://github.com/abhirup-dev/excalidraw-engine/actions/runs/50519261953)
 and [board conformance](https://github.com/abhirup-dev/excalidraw-engine/actions/runs/50519262029).

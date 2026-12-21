@@ -3,7 +3,7 @@
 [Contract frozen at v0.2.0](PROTOCOL-v2.md#contract-freeze) · WebSocket protocol 2 · Agent API 1.
 
 Use the engine origin, such as `http://127.0.0.1:3077` locally or
-`http://omarchy.tail5d69e.ts.net:3077` on the tailnet. The viewer lives at
+`http://board-host.example.ts.net:3077` on the tailnet. The viewer lives at
 `/b/ID`. Everyone who can reach the listener can edit. Keep it on trusted
 networks. Use JSON bodies with `Content-Type: application/json` and give
 each writer a stable `X-Client-Id` for retry tracking.
