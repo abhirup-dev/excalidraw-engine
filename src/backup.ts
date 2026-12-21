@@ -1,11 +1,6 @@
-// Backup and restore of one host's board state: the canonical store (boards.db and its image blobs, where boards
-// persist), every file in the legacy boards dir (scenes with their snapshots, blocks and inline images) and the
-// links/comments database, as one .tar.gz with a manifest of sizes and hashes.
-// Restore verifies the archive, refuses while an engine holds the state, and moves the current state aside
-// (<dir>.pre-restore-<time>) instead of deleting it. A restored store starts a new history on every board (a fresh
-// epoch, no tx rows: clients resync from a full snapshot). A backup without a store (version 1) restored over a store
-// moves that store aside too and imports the restored boards dir into a fresh one, since the store would otherwise
-// win over the restored files.
+// Backup and restore the canonical SQLite store and image blobs, together with
+// archived board files and the discussions database. Restore verifies the archive,
+// keeps the previous state beside each destination and starts a new board history.
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
@@ -38,13 +33,12 @@ import type { Config } from "./config.ts";
 import { guardBlobs } from "./core/blobs.ts";
 import { openDatabase } from "./core/schema.ts";
 import { SqliteStore } from "./core/store.ts";
-import type { ImportReport } from "./legacy-import.ts";
 import { guardStore, liveLockOwner, lockPath, restoreJournal } from "./sidecar/lock.ts";
 import { BUILD } from "./version.ts";
 
 export { BACKUP_FORMAT, BACKUP_VERSION, type Manifest, type ManifestFile } from "./backup-schema.ts";
 
-type Paths = Pick<Config, "boardsDir" | "linksDb"> & Partial<Pick<Config, "storeDir">>;
+type Paths = Pick<Config, "boardsDir" | "linksDb" | "storeDir">;
 
 /** A consistent copy of a SQLite database, even while another process writes it. */
 function copyDatabase(from: string, to: string): void {
@@ -98,6 +92,8 @@ function verifyBlobs(root: string) {
 
 /** Writes a backup archive to `file`. Safe while the engine runs (board files are replaced atomically). */
 export function backup(file: string, paths: Paths): Manifest {
+  const storeDb = join(paths.storeDir, "boards.db");
+  if (!existsSync(storeDb)) throw Error(`No board store at ${storeDb}`);
   const stage = mkdtempSync(join(tmpdir(), "agent-boards-backup-"));
   try {
     const boards = listFiles(paths.boardsDir);
@@ -129,25 +125,22 @@ export function backup(file: string, paths: Paths): Manifest {
       }
       linksDb = entry(stage, "links.sqlite");
     }
-    let store: ManifestFile[] | null = null;
-    const storeDb = paths.storeDir && join(paths.storeDir, "boards.db");
-    if (paths.storeDir && storeDb && existsSync(storeDb)) {
-      // Exclude physical deletion until the snapshot and its immutable files are staged.
-      const release = guardBlobs(join(paths.storeDir, "blobs"));
-      try {
-        // The database first: blobs are written before the rows that reference them, so every referenced blob is
-        // already on disk when they are copied next (blob files are immutable, named by their hash).
-        copyDatabase(storeDb, join(stage, "store", "boards.db"));
-        const blobs = listFiles(join(paths.storeDir, "blobs"), "blobs");
-        for (const rel of blobs) {
-          mkdirSync(dirname(join(stage, "store", rel)), { recursive: true });
-          cpSync(join(paths.storeDir, rel), join(stage, "store", rel));
-        }
-        verifyBlobs(join(stage, "store"));
-        store = ["boards.db", ...blobs].map((rel) => entry(join(stage, "store"), rel));
-      } finally {
-        release();
+    let store: ManifestFile[];
+    // Exclude physical deletion until the snapshot and its immutable files are staged.
+    const release = guardBlobs(join(paths.storeDir, "blobs"));
+    try {
+      // The database first: blobs are written before the rows that reference them, so every referenced blob is
+      // already on disk when they are copied next (blob files are immutable, named by their hash).
+      copyDatabase(storeDb, join(stage, "store", "boards.db"));
+      const blobs = listFiles(join(paths.storeDir, "blobs"), "blobs");
+      for (const rel of blobs) {
+        mkdirSync(dirname(join(stage, "store", rel)), { recursive: true });
+        cpSync(join(paths.storeDir, rel), join(stage, "store", rel));
       }
+      verifyBlobs(join(stage, "store"));
+      store = ["boards.db", ...blobs].map((rel) => entry(join(stage, "store"), rel));
+    } finally {
+      release();
     }
     const manifest = backupManifestSchema.parse({
       format: BACKUP_FORMAT,
@@ -178,7 +171,7 @@ export function readBackup(file: string): { dir: string; manifest: Manifest } {
     };
     for (const f of manifest.boards) check(join(dir, "boards"), f);
     if (manifest.linksDb) check(dir, manifest.linksDb);
-    for (const f of manifest.store ?? []) check(join(dir, "store"), f);
+    for (const f of manifest.store) check(join(dir, "store"), f);
     return { dir, manifest };
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
@@ -192,8 +185,6 @@ export interface RestoreResult {
   readonly previous: { readonly boardsDir?: string; readonly linksDb?: string; readonly storeDir?: string };
   /** Boards given a new epoch in the restored store. */
   readonly rotated: readonly string[];
-  /** A backup without a store restored over one: the import of the restored boards dir into a fresh store. */
-  readonly imported?: ImportReport;
 }
 
 /** Every board in the store at `storeDir` starts a new history (see Store.rotateEpoch). */
@@ -224,9 +215,9 @@ function physicalPath(path: string): string {
 function checkDestinations(paths: Paths) {
   const targets = [
     paths.boardsDir,
-    ...(paths.storeDir
-      ? [paths.storeDir, restoreJournal(paths.storeDir), resolve(paths.storeDir) + ".ownership.sqlite"]
-      : []),
+    paths.storeDir,
+    restoreJournal(paths.storeDir),
+    resolve(paths.storeDir) + ".ownership.sqlite",
     ...["", "-wal", "-shm", "-journal"].map((suffix) => paths.linksDb + suffix),
   ];
   for (const normalize of [(path: string) => resolve(path), physicalPath]) {
@@ -242,64 +233,58 @@ function checkDestinations(paths: Paths) {
 /** Replaces the state at `paths` with the archive's. The engine must be stopped. */
 export async function restore(file: string, paths: Paths, now = new Date()): Promise<RestoreResult> {
   checkDestinations(paths);
-  const release = paths.storeDir ? guardStore(lockPath(paths.storeDir)) : undefined;
+  const archive = readBackup(file);
   try {
-    return await restoreOwned(file, paths, now);
+    const lock = lockPath(paths.storeDir);
+    const release = guardStore(lock);
+    try {
+      const owner = liveLockOwner(lock);
+      if (owner)
+        throw Error(
+          `The board engine (pid ${owner.pid}) is using ${paths.storeDir}. Stop it first: excalidraw daemon stop`,
+        );
+      return restoreOwned(file, paths, now, archive);
+    } finally {
+      release();
+    }
   } finally {
-    release?.();
+    rmSync(archive.dir, { recursive: true, force: true });
   }
 }
 
-async function restoreOwned(file: string, paths: Paths, now: Date): Promise<RestoreResult> {
-  const owner = paths.storeDir ? liveLockOwner(lockPath(paths.storeDir)) : null;
-  if (owner)
-    throw new Error(
-      `The board engine (pid ${owner.pid}) is using ${paths.storeDir}. Stop it first: excalidraw daemon stop`,
-    );
-  const { dir, manifest } = readBackup(file);
+function restoreOwned(
+  file: string,
+  paths: Paths,
+  now: Date,
+  { dir, manifest }: ReturnType<typeof readBackup>,
+): RestoreResult {
   const stamp = now.toISOString().replace(/[:.]/g, "-");
   const previous: { boardsDir?: string; linksDb?: string; storeDir?: string } = {};
   const undo: Array<() => void> = [];
-  const journal = paths.storeDir ? restoreJournal(paths.storeDir) : undefined;
+  const journal = restoreJournal(paths.storeDir);
   const moves: RestoreMove[] = [];
   let published = false;
   function clearJournal() {
-    if (journal && published) rmSync(journal, { force: true });
+    if (published) rmSync(journal, { force: true });
   }
   try {
-    // Prepare the complete replacement in the extracted archive. The live
-    // store stays guarded and untouched through migration and async import.
-    const boards = join(dir, "boards"),
-      store = join(dir, "store");
+    // Prepare the complete replacement while the live store stays guarded and untouched.
+    const boards = join(dir, "boards");
+    const store = join(dir, "store");
     if (!manifest.boards.length) mkdirSync(boards, { recursive: true });
-    const replaceStore = paths.storeDir && (manifest.store || existsSync(paths.storeDir));
-    let rotated: string[] = [];
-    let imported: ImportReport | undefined;
-    if (replaceStore) {
-      if (manifest.store) {
-        if (!existsSync(join(store, "boards.db"))) throw Error("Missing backup database");
-        rotated = rotateEpochs(store);
-        verifyBlobs(store);
-      } else {
-        const { runImport } = await import("./legacy-import.ts");
-        const args = { from: boards, store, replace: false, dryRun: false, json: false };
-        imported = await runImport(args, { storeDir: store, boardsDir: boards });
-        if (!imported.ok) throw Error("Importing restored boards failed. Original state retained.");
-      }
-    }
+    const rotated = rotateEpochs(store);
+    verifyBlobs(store);
     function swap(path: string, source?: string, saved = path + ".pre-restore-" + stamp) {
       const existed = existsSync(path);
       if (existsSync(saved)) throw Error("Previous restore already exists: " + saved);
-      if (journal) {
-        // Publish each intention before touching either path. A killed process
-        // leaves the last complete journal outside every swapped directory.
-        moves.push({ path: resolve(path), saved: resolve(saved), existed });
-        const tmp = journal + "." + process.pid + ".tmp";
-        const record = restoreJournalSchema.parse({ archive: resolve(file), moves });
-        writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600, flag: "wx" });
-        renameSync(tmp, journal);
-        published = true;
-      }
+      // Publish each intention before touching either path. A killed process
+      // leaves the last complete journal outside every swapped directory.
+      moves.push({ path: resolve(path), saved: resolve(saved), existed });
+      const tmp = journal + "." + process.pid + ".tmp";
+      const record = restoreJournalSchema.parse({ archive: resolve(file), moves });
+      writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600, flag: "wx" });
+      renameSync(tmp, journal);
+      published = true;
       if (existed) {
         renameSync(path, saved);
         undo.push(() => renameSync(saved, path));
@@ -318,12 +303,10 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
     if (priorLinks) previous.linksDb = priorLinks;
     for (const suffix of ["-wal", "-shm", "-journal"])
       swap(paths.linksDb + suffix, undefined, paths.linksDb + ".pre-restore-" + stamp + suffix);
-    if (paths.storeDir && replaceStore) {
-      const priorStore = swap(paths.storeDir, store);
-      if (priorStore) previous.storeDir = priorStore;
-    }
+    const priorStore = swap(paths.storeDir, store);
+    if (priorStore) previous.storeDir = priorStore;
     clearJournal();
-    return { manifest, previous, rotated, ...(imported ? { imported } : {}) };
+    return { manifest, previous, rotated };
   } catch (error) {
     const failures: unknown[] = [];
     for (const revert of undo.reverse())
@@ -339,7 +322,5 @@ async function restoreOwned(file: string, paths: Paths, now: Date): Promise<Rest
       );
     clearJournal();
     throw error;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 }

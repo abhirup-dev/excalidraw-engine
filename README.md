@@ -22,7 +22,6 @@ How the pieces fit, with the V2 data flow: [docs/ARCHITECTURE.md](docs/ARCHITECT
 |---|---|
 | `src/protocol` | Shared types and checks: canonical elements, ops, Mermaid blocks, v2 messages ([PROTOCOL-v2.md](docs/PROTOCOL-v2.md)) |
 | `src/core` | The canonical store (SQLite), transactions, field merge, blobs, ingest, export; imports nothing from board, sidecar or HTTP code |
-| `src/legacy`, `src/legacy-import.ts` | v1 board files to canonical elements, and `excalidraw import` ([IMPORT.md](docs/IMPORT.md)) |
 | `src/board`, `src/canvas` | Element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
 | `src/sidecar` | The engine: V2 HTTP and WebSockets and the web viewer on 127.0.0.1 and the Tailscale IP (`:3077`), board queues, lock |
 | `src/backup.ts` | `excalidraw backup` / `restore` |
@@ -135,20 +134,14 @@ excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   #
 bun scripts/verify-restore.ts <state-dir> <work-dir>  # restore a copied state dir into a temp dir and compare
 ```
 
-A restored store starts a new history on every board: a new epoch and no remembered transactions, so connected
-clients resync from a full snapshot and their outboxes recover as after any epoch change. Restoring an old backup
-that has no store over an existing store moves that store aside as well and imports the restored board files into a
-new one.
+Backup requires an existing SQLite store. Restore requires a version 2 backup with that store. Each restored
+board starts a new epoch with no remembered transactions. Clients resync from a full snapshot and recover
+their outboxes as after any epoch change. See the [interrupted restore instructions](docs/IMPORT.md#interrupted-restore).
 
-## Importing v1 boards into the store
+## Importing an Excalidraw scene
 
-```sh
-excalidraw import --from ~/.local/state/herdr-draw/boards [--board B] [--replace] [--dry-run] [--store DIR] [--json]
-```
-
-Converts the v1 `.excalidraw` board files (shorthand, blocks, snapshots, inline images) into `<store_dir>/boards.db`
-and compares live counts, IDs, types and geometry. It also checks canonical fields and image references in live elements and snapshots. The source folder is only read, `links.sqlite` is not imported, and re-runs
-skip boards already imported. Usage, verification, rollback and the Mac-snapshot proof: [docs/IMPORT.md](docs/IMPORT.md).
+Use `board import scene.excalidraw --board NAME --if-epoch E --if-rev REV`. Get the epoch and revision
+from `board describe --board NAME`. See [the portable scene guide](docs/IMPORT.md) for image and request limits.
 
 ## Exporting a board from the store
 

@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 
 export const BACKUP_FORMAT = "agent-boards-backup";
-/** 2 adds the store (`store/boards.db`, `store/blobs/...`); version 1 archives still restore. */
+/** Version 2 archives contain the canonical store. */
 export const BACKUP_VERSION = 2;
 
 export const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/, "Expected a 64-character lowercase hex sha256 digest");
@@ -31,7 +31,7 @@ export const manifestFileSchema = z
 export const backupManifestSchema = z
   .object({
     format: z.literal(BACKUP_FORMAT),
-    version: z.int().min(1).max(BACKUP_VERSION),
+    version: z.literal(BACKUP_VERSION),
     createdAt: z.string().min(1),
     engine: z
       .object({
@@ -41,8 +41,11 @@ export const backupManifestSchema = z
       .readonly(),
     boards: z.array(manifestFileSchema).readonly(),
     linksDb: manifestFileSchema.nullable(),
-    /** The store's files, relative to `store/` in the archive (absent before version 2, null when there was none). */
-    store: z.array(manifestFileSchema).readonly().nullable().optional(),
+    /** The store files, relative to `store/` in the archive. */
+    store: z
+      .array(manifestFileSchema)
+      .readonly()
+      .refine((files) => files.some((file) => file.path === "boards.db"), "Missing backup database"),
   })
   .readonly();
 
@@ -89,12 +92,16 @@ export function parseBackupManifest(raw: unknown, file: string): Manifest {
   if (
     issue?.path.length === 1 &&
     issue.path[0] === "version" &&
-    issue.code === "too_big" &&
     typeof raw === "object" &&
     raw !== null &&
     "version" in raw
   ) {
-    throw new Error(`${file} is backup version ${String(raw.version)}; this engine reads up to ${BACKUP_VERSION}`);
+    throw new Error(
+      `${file} is backup version ${String(raw.version)}; this engine requires version ${BACKUP_VERSION} with a SQLite store`,
+    );
+  }
+  if (issue?.path[0] === "store") {
+    throw new Error(`${file} has an invalid or missing SQLite store: ${issue.message}`);
   }
   throw result.error;
 }

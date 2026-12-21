@@ -1,5 +1,5 @@
 // The canonical core and the protocol stand alone (eng-2xt.3.27): nothing src/core or src/protocol imports, directly
-// or through another module, comes from the v1 board model, the sidecar, the legacy converter, the clients or any
+// or through another module, comes from the board model, the sidecar, the clients or any
 // other HTTP code, and no module they reach handles HTTP requests itself.
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -7,15 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { Glob } from "bun";
 
 const ROOT = resolve(import.meta.dir, "..");
-const FORBIDDEN = [
-  "src/board/",
-  "src/sidecar/",
-  "src/legacy/",
-  "src/canvas/",
-  "src/daemon/",
-  "src/sharing/",
-  "client/",
-];
+const FORBIDDEN = ["src/board/", "src/sidecar/", "src/canvas/", "src/daemon/", "src/sharing/", "client/"];
 const HTTP = /\bnew Response\(|\bResponse\.json\(|\bBun\.serve\(|\(req: Request\)/;
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g;
 
@@ -30,7 +22,7 @@ function imports(file: string, text: string): string[] {
   return out;
 }
 
-test("src/core and src/protocol reach nothing from the board model, sidecar, legacy converter or HTTP code", async () => {
+test("src/core and src/protocol reach nothing from the board model, sidecar or HTTP code", async () => {
   const queue: string[] = [];
   for (const dir of ["src/core", "src/protocol"])
     for await (const f of new Glob("**/*.{ts,mjs}").scan(join(ROOT, dir))) queue.push(join(ROOT, dir, f));

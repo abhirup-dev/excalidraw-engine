@@ -17,9 +17,6 @@ const usage = `excalidraw canvas <command> --board <name> [options]
   backup F    Write boards, snapshots, images and comments to F (.tar.gz); safe while the engine runs
   export B [F]  Write board B from the SQLite store (store_dir) as a .excalidraw file to F, or stdout with no F
               (--board B export [--out F] still exports the live engine's board)
-  import --repair BOARD [--from DIR] [--dry-run] [--store DIR] [--json]
-  import --from DIR [--board B] [--replace] [--dry-run] [--store DIR] [--json]
-              Import v1 .excalidraw boards from DIR into the SQLite store (DIR is only read; see docs/IMPORT.md)
   restore F   Replace this machine's board state with backup F (engine stopped; old state kept aside)
   daemon run  Run the board engine in the foreground (one per store directory; a second start exits)
   daemon install|start|stop|restart|status   Manage the supervised engine (systemd user service / launchd)
@@ -185,35 +182,18 @@ export async function legacy(input: string[]) {
     const config = runtimeConfig();
     if (cmd === "backup") {
       const m = backup(argv[1], config);
-      const store = m.store ? `the store (${m.store.length - 1} image blobs), ` : "";
       console.log(
-        `Backed up ${store}${m.boards.length} legacy board files${m.linksDb ? " and links.sqlite" : ""} to ${argv[1]}`,
+        `Backed up the store (${m.store.length - 1} image blobs), ${m.boards.length} legacy board files${m.linksDb ? " and links.sqlite" : ""} to ${argv[1]}`,
       );
     } else {
       const r = await restore(argv[1], config);
       console.log(
-        `Restored ${r.manifest.store ? "the store, " : ""}${r.manifest.boards.length} legacy board files${r.manifest.linksDb ? " and links.sqlite" : ""} from ${argv[1]} (made ${r.manifest.createdAt})`,
+        `Restored the store, ${r.manifest.boards.length} legacy board files${r.manifest.linksDb ? " and links.sqlite" : ""} from ${argv[1]} (made ${r.manifest.createdAt})`,
       );
       for (const p of Object.values(r.previous)) console.log(`Previous state kept at ${p}`);
       if (r.rotated.length) console.log(`${r.rotated.length} boards start a new history (clients resync in full)`);
-      if (r.imported)
-        console.log(`The backup had no store: imported ${r.imported.boards.length} boards into a new one`);
     }
     return 0;
-  }
-  if (cmd === "import" && input[0] !== "canvas") {
-    // Only an explicit --board narrows the import (not EXCALIDRAW_BOARD or a Herdr terminal id).
-    const flagged = input.some((a) => a === "--board" || a.startsWith("--board="));
-    const { formatReport, parseImportArgs, runImport } = await import("../src/legacy-import.ts");
-    const args = parseImportArgs(argv.slice(1), flagged ? board : undefined);
-    const config = runtimeConfig();
-    try {
-      const report = await runImport(args, config);
-      console.log(args.json ? JSON.stringify(report, null, 2) : formatReport(report, config.linksDb));
-      return report.ok ? 0 : 1;
-    } finally {
-      (await import("../src/board/render.ts")).renderPool().close();
-    }
   }
   // `export <board> [file]` reads the store; `--board B export [--out f]` (flags only) asks the running engine.
   if (cmd === "export" && argv[1] !== undefined && !argv[1].startsWith("-")) {

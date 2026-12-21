@@ -10,6 +10,7 @@ import {
   parseBackupManifest,
   restoreJournalSchema,
 } from "../src/backup-schema.ts";
+import { openDatabase } from "../src/core/schema.ts";
 import { acquireLock, liveLockOwner, lockPath, readLock, restoreJournal } from "../src/sidecar/lock.ts";
 import { BoardSaver } from "../src/sidecar/save.ts";
 import { FIXTURE_BOARD, REVIEW_PATH, SCENE_PATH } from "./fixtures/base.ts";
@@ -20,7 +21,12 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const quiet = () => {};
 
 function seed(root: string) {
-  const paths = { boardsDir: join(root, "boards"), linksDb: join(root, "mobile", "links.sqlite") };
+  const paths = {
+    boardsDir: join(root, "boards"),
+    linksDb: join(root, "mobile", "links.sqlite"),
+    storeDir: join(root, "store"),
+  };
+  openDatabase(join(paths.storeDir, "boards.db")).close();
   mkdirSync(paths.boardsDir, { recursive: true });
   // The shared fixture: text, bound arrows, an inline image, a frame, layers and a Mermaid block.
   copyFileSync(SCENE_PATH, join(paths.boardsDir, `${FIXTURE_BOARD}.excalidraw`));
@@ -63,7 +69,11 @@ test("backup and restore round-trip boards, images, blocks, snapshots and commen
   ]);
   expect(manifest.linksDb).not.toBeNull();
 
-  const target = { boardsDir: join(scratch, "target", "boards"), linksDb: join(scratch, "target", "links.sqlite") };
+  const target = {
+    boardsDir: join(scratch, "target", "boards"),
+    linksDb: join(scratch, "target", "links.sqlite"),
+    storeDir: join(scratch, "target", "store"),
+  };
   const result = await restore(file, target);
   expect(result.previous).toEqual({});
   for (const name of [`${FIXTURE_BOARD}.excalidraw`, "with-snapshot.excalidraw"])
@@ -83,7 +93,7 @@ test("restore keeps the previous state aside and refuses while an engine holds t
   const source = seed(join(scratch, "source2"));
   const file = join(scratch, "state2.tar.gz");
   backup(file, source);
-  const target = { ...seed(join(scratch, "target2")), storeDir: join(scratch, "target2", "store") };
+  const target = seed(join(scratch, "target2"));
   writeFileSync(join(target.boardsDir, "local-only.excalidraw"), "{}");
   // A live engine (our own pid) owns the target's store.
   mkdirSync(target.storeDir, { recursive: true });
@@ -106,19 +116,22 @@ test("a corrupt or foreign archive is rejected before anything is touched", asyn
   const bad = join(scratch, "bad.tar.gz");
   Bun.spawnSync(["tar", "-czf", bad, "-C", dir, "."]);
   rmSync(dir, { recursive: true, force: true });
-  const target = { boardsDir: join(scratch, "target3", "boards"), linksDb: join(scratch, "target3", "l.sqlite") };
+  const target = {
+    boardsDir: join(scratch, "target3", "boards"),
+    linksDb: join(scratch, "target3", "l.sqlite"),
+    storeDir: join(scratch, "target3", "store"),
+  };
   await expect(restore(bad, target)).rejects.toThrow(/hash mismatch/);
   expect(existsSync(target.boardsDir)).toBe(false);
 });
 
 test("the store (boards.db and image blobs) is backed up consistently and restored, previous store kept", async () => {
-  const { openDatabase } = await import("../src/core/schema.ts");
   const { SqliteStore } = await import("../src/core/store.ts");
   const { BlobStore } = await import("../src/core/blobs.ts");
   const { applyTx } = await import("../src/core/tx.ts");
   const { complete } = await import("../src/core/ingest.ts");
   const root = join(scratch, "store-src");
-  const paths = { ...seed(root), storeDir: join(root, "store") };
+  const paths = seed(root);
   // A live writer keeps the database open (WAL) while the backup runs.
   const db = openDatabase(join(paths.storeDir, "boards.db"));
   const store = new SqliteStore(db);
@@ -139,7 +152,7 @@ test("the store (boards.db and image blobs) is backed up consistently and restor
   expect(manifest.store?.map((f) => f.path)[0]).toBe("boards.db");
   expect(manifest.store?.length).toBe(2);
 
-  const target = { ...seed(join(scratch, "store-dst")), storeDir: join(scratch, "store-dst", "store") };
+  const target = seed(join(scratch, "store-dst"));
   mkdirSync(target.storeDir, { recursive: true });
   writeFileSync(join(target.storeDir, "marker"), "old");
   const r = await restore(file, target, new Date("2026-12-19T11:00:00Z"));
@@ -156,15 +169,14 @@ test("the store (boards.db and image blobs) is backed up consistently and restor
   }
 });
 
-// eng-2xt.3.21: a restore starts a new history, and a store-less (v1) backup does not lose to an existing store.
+// eng-2xt.3.21: a restore starts a new history for the recovered store.
 test("after a restore every board has a new epoch and no tx rows, and a resuming v2 client gets a full snapshot", async () => {
-  const { openDatabase } = await import("../src/core/schema.ts");
   const { SqliteStore } = await import("../src/core/store.ts");
   const { applyTx } = await import("../src/core/tx.ts");
   const { complete } = await import("../src/core/ingest.ts");
   const { Registry } = await import("../src/sidecar/boards.ts");
   const root = join(scratch, "epoch-src");
-  const paths = { ...seed(root), storeDir: join(root, "store") };
+  const paths = seed(root);
   const db = openDatabase(join(paths.storeDir, "boards.db"));
   const store = new SqliteStore(db);
   const box = complete({ id: "box", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1);
@@ -176,7 +188,7 @@ test("after a restore every board has a new epoch and no tx rows, and a resuming
   backup(file, paths);
   db.close();
 
-  const target = { ...seed(join(scratch, "epoch-dst")), storeDir: join(scratch, "epoch-dst", "store") };
+  const target = seed(join(scratch, "epoch-dst"));
   const r = await restore(file, target);
   expect(r.rotated).toEqual(["b"]);
   const back = openDatabase(join(target.storeDir, "boards.db"));
@@ -222,85 +234,42 @@ test("after a restore every board has a new epoch and no tx rows, and a resuming
   }
 });
 
-test("a backup without a store restored over a store moves it aside and imports the restored boards", async () => {
-  const { openDatabase } = await import("../src/core/schema.ts");
-  const { SqliteStore } = await import("../src/core/store.ts");
-  const source = seed(join(scratch, "v1-src"));
-  const saver = new BoardSaver(source.boardsDir, quiet);
-  const photo = saver.load(FIXTURE_BOARD)!.elements.find((e) => e.type === "image")!;
-  saver.write("with-snapshot", [], [], {
-    snapshots: [{ name: "past", createdAt: "2026-12-01T00:00:00.000Z", elements: [{ ...photo, frameId: null }] }],
-  });
-  const file = join(scratch, "v1.tar.gz");
-  const manifest = backup(file, source); // no storeDir: what a version 1 backup holds
-  expect(manifest.store ?? null).toBeNull();
-
-  const target = { ...seed(join(scratch, "v1-dst")), storeDir: join(scratch, "v1-dst", "store") };
-  const old = openDatabase(join(target.storeDir, "boards.db"));
-  new SqliteStore(old).createBoard("stale", { now: 1 });
-  old.close();
-  const r = await restore(file, target, new Date("2026-12-19T12:00:00Z"));
-  expect(r.previous.storeDir).toBe(`${target.storeDir}.pre-restore-2026-12-19T12-00-00-000Z`);
-  expect(r.imported?.ok).toBe(true);
-  const back = openDatabase(join(target.storeDir, "boards.db"));
+test("unsupported backups leave the destination and archive untouched", async () => {
+  const source = seed(join(scratch, "unsupported-src"));
+  const file = join(scratch, "supported.tar.gz");
+  backup(file, source);
+  const { dir, manifest } = readBackup(file);
   try {
-    const { BlobStore } = await import("../src/core/blobs.ts");
-    const blobs = new BlobStore(back, join(target.storeDir, "blobs"));
-    const id = photo.fileId as string;
-    expect(blobs.file("with-snapshot", id)).toBeNull();
-    const pinned = blobs.snapshotFile("with-snapshot", "past", id)!;
-    expect(blobs.get(pinned.hash)?.length).toBeGreaterThan(0);
-    const ids = new SqliteStore(back).boardList().map((b) => b.id);
-    expect(ids).toEqual([FIXTURE_BOARD, "with-snapshot"].sort());
+    const target = seed(join(scratch, "unsupported-dst"));
+    const paths = [
+      join(target.storeDir, "boards.db"),
+      target.linksDb,
+      join(target.boardsDir, FIXTURE_BOARD + ".excalidraw"),
+    ];
+    const original = paths.map((path) => readFileSync(path));
+    for (const [version, store, error] of [
+      [1, undefined, /backup version 1/],
+      [2, undefined, /missing SQLite store/],
+      [2, null, /missing SQLite store/],
+      [2, [], /Missing backup database/],
+    ] as const) {
+      const archive = join(scratch, "unsupported.tar.gz");
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...manifest, version, store }));
+      expect(Bun.spawnSync(["tar", "-czf", archive, "-C", dir, "."]).exitCode).toBe(0);
+      const archiveBytes = readFileSync(archive);
+      await expect(restore(archive, target)).rejects.toThrow(error);
+      expect(paths.map((path) => readFileSync(path))).toEqual(original);
+      expect(readFileSync(archive)).toEqual(archiveBytes);
+      expect(existsSync(restoreJournal(target.storeDir))).toBe(false);
+      expect(existsSync(target.storeDir + ".ownership.sqlite")).toBe(false);
+    }
+    rmSync(join(source.storeDir, "boards.db"));
+    const missing = join(scratch, "missing-store.tar.gz");
+    expect(() => backup(missing, source)).toThrow(/No board store/);
+    expect(existsSync(missing)).toBe(false);
   } finally {
-    back.close();
+    rmSync(dir, { recursive: true, force: true });
   }
-  const kept = openDatabase(join(r.previous.storeDir as string, "boards.db"));
-  expect(new SqliteStore(kept).board("stale")).not.toBeNull();
-  kept.close();
-}, 30_000);
-
-test("restore excludes startup and maintenance across the directory swap and releases after errors", async () => {
-  const { runImport } = await import("../src/legacy-import.ts");
-  const file = join(scratch, "race.tar.gz");
-  backup(file, seed(join(scratch, "race-src")));
-  const target = { ...seed(join(scratch, "race-target")), storeDir: join(scratch, "race-target", "store") };
-  mkdirSync(target.storeDir);
-  const restoring = restore(file, target);
-  const path = lockPath(target.storeDir);
-  const competitor = () => {
-    const release = acquireLock(path, 0);
-    release();
-  };
-  expect(competitor).toThrow(/busy/);
-  await expect(
-    runImport({ from: target.boardsDir, replace: false, dryRun: false, json: false }, target),
-  ).rejects.toThrow(/busy/);
-  expect((await restoring).imported?.ok).toBe(true);
-  competitor();
-  await expect(restore(file + ".missing", target)).rejects.toThrow();
-  competitor();
-});
-
-test("import holds the guard through asynchronous conversion and releases on failure", async () => {
-  const { runImport } = await import("../src/legacy-import.ts");
-  const target = { ...seed(join(scratch, "import-race")), storeDir: join(scratch, "import-race", "store") };
-  const args = { from: target.boardsDir, board: FIXTURE_BOARD, replace: false, dryRun: false, json: false };
-  let checked = false;
-  let acquired = false;
-  const report = await runImport(args, target, async () => {
-    checked = true;
-    try {
-      const release = acquireLock(lockPath(target.storeDir), 0);
-      acquired = true;
-      release();
-    } catch {}
-    throw new Error("conversion failed");
-  });
-  expect(checked).toBe(true);
-  expect(acquired).toBe(false);
-  expect(report.ok).toBe(false);
-  acquireLock(lockPath(target.storeDir), 0)();
 });
 
 test("restore without legacy comments cannot migrate newer destination reviews", async () => {
@@ -315,46 +284,41 @@ test("restore without legacy comments cannot migrate newer destination reviews",
   expect(summary({ ...target, linksDb: result.previous.linksDb! }).review).toEqual(original);
 });
 
-for (const failure of ["migration", "import"])
-  test("failed " + failure + " preserves the complete live store and legacy state", async () => {
-    const { openDatabase } = await import("../src/core/schema.ts");
-    const { SqliteStore } = await import("../src/core/store.ts");
-    const { BlobStore } = await import("../src/core/blobs.ts");
-    const root = join(scratch, "fail-" + failure);
-    const target = { ...seed(root), storeDir: join(root, "store") };
-    const original = summary(target);
-    const db = openDatabase(join(target.storeDir, "boards.db"));
-    new SqliteStore(db).createBoard("original", { now: 1 });
-    const blobs = new BlobStore(db, join(target.storeDir, "blobs"));
-    const data = new Uint8Array([1, 2, 3]);
-    const { hash } = blobs.put(data, "image/png");
-    blobs.attach("original", "photo", hash);
-    db.close();
-    const source = { ...seed(root + "-incoming"), storeDir: join(root + "-incoming", "store") };
-    rmSync(source.linksDb);
-    if (failure === "migration") {
-      const newer = openDatabase(join(source.storeDir, "boards.db"));
-      newer.exec("PRAGMA user_version=9999");
-      newer.close();
-    } else writeFileSync(join(source.boardsDir, "invalid.excalidraw"), "{");
-    const file = root + ".tar.gz";
-    backup(file, source);
-    await expect(restore(file, target)).rejects.toThrow();
-    expect(summary(target)).toEqual(original);
-    const back = openDatabase(join(target.storeDir, "boards.db"));
-    try {
-      expect(new SqliteStore(back).board("original")).not.toBeNull();
-      expect([...new BlobStore(back, join(target.storeDir, "blobs")).get(hash)!]).toEqual([...data]);
-    } finally {
-      back.close();
-    }
-  });
+test("a failed store upgrade preserves the complete live store and archived state", async () => {
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const { BlobStore } = await import("../src/core/blobs.ts");
+  const root = join(scratch, "fail-store-upgrade");
+  const target = seed(root);
+  const original = summary(target);
+  const db = openDatabase(join(target.storeDir, "boards.db"));
+  new SqliteStore(db).createBoard("original", { now: 1 });
+  const blobs = new BlobStore(db, join(target.storeDir, "blobs"));
+  const data = new Uint8Array([1, 2, 3]);
+  const { hash } = blobs.put(data, "image/png");
+  blobs.attach("original", "photo", hash);
+  db.close();
+  const source = seed(root + "-incoming");
+  rmSync(source.linksDb);
+  const newer = openDatabase(join(source.storeDir, "boards.db"));
+  newer.exec("PRAGMA user_version=9999");
+  newer.close();
+  const file = root + ".tar.gz";
+  backup(file, source);
+  await expect(restore(file, target)).rejects.toThrow();
+  expect(summary(target)).toEqual(original);
+  const back = openDatabase(join(target.storeDir, "boards.db"));
+  try {
+    expect(new SqliteStore(back).board("original")).not.toBeNull();
+    expect([...new BlobStore(back, join(target.storeDir, "blobs")).get(hash)!]).toEqual([...data]);
+  } finally {
+    back.close();
+  }
+});
 
 test("a late swap collision rolls back boards and reviews without overwriting the saved store", async () => {
   const root = join(scratch, "collision");
-  const target = { ...seed(root), storeDir: join(root, "store") };
+  const target = seed(root);
   const before = summary(target);
-  mkdirSync(target.storeDir);
   const now = new Date("2026-12-19T12:00:00Z");
   const saved = target.storeDir + ".pre-restore-2026-12-19T12-00-00-000Z";
   writeFileSync(saved, "keep");
@@ -366,15 +330,15 @@ test("a late swap collision rolls back boards and reviews without overwriting th
   await expect(restore(file, target, now)).rejects.toThrow(/already exists/);
   expect(summary(target)).toEqual(before);
   expect(readFileSync(saved, "utf8")).toBe("keep");
+  acquireLock(lockPath(target.storeDir), 0)();
 });
 
 test("online capture excludes concurrent GC and refuses missing live or snapshot bytes", async () => {
-  const { openDatabase } = await import("../src/core/schema.ts");
   const { BlobStore } = await import("../src/core/blobs.ts");
   const { SqliteStore } = await import("../src/core/store.ts");
   const { guardBlobs } = await import("../src/core/blobs.ts");
   const root = join(scratch, "capture");
-  const paths = { ...seed(root), storeDir: join(root, "store") };
+  const paths = seed(root);
   const db = openDatabase(join(paths.storeDir, "boards.db"));
   const store = new SqliteStore(db);
   store.createBoard("b", { now: 1 });
@@ -404,7 +368,7 @@ test("online capture excludes concurrent GC and refuses missing live or snapshot
   );
   expect(Bun.spawnSync(["tar", "-czf", incomplete, "-C", dir, "."]).exitCode).toBe(0);
   rmSync(dir, { recursive: true, force: true });
-  const target = { ...seed(join(scratch, "bad-capture")), storeDir: join(scratch, "bad-capture", "store") };
+  const target = seed(join(scratch, "bad-capture"));
   const before = summary(target);
   await expect(restore(incomplete, target)).rejects.toThrow(/blob/);
   expect(summary(target)).toEqual(before);
@@ -445,8 +409,9 @@ test("SIGKILL between swaps prevents a fresh engine opening mixed state", async 
   const archive = join(scratch, "interrupt.tar.gz");
   backup(archive, seed(join(scratch, "interrupt-src")));
   const root = join(scratch, "interrupt-target");
-  const paths = { ...seed(root), storeDir: join(root, "store") };
+  const paths = seed(root);
   const env = engineEnv(root, { AGENT_BOARDS_LINKS_DB: paths.linksDb });
+  const originalStore = new Uint8Array(readFileSync(join(paths.storeDir, "boards.db")));
   const killed = Bun.spawnSync(
     [
       process.execPath,
@@ -454,11 +419,17 @@ test("SIGKILL between swaps prevents a fresh engine opening mixed state", async 
       `
    import fs from "node:fs";
    import {mock} from "bun:test";
+   const {acquireLock,lockPath}=await import("./src/sidecar/lock.ts");
+   const assert=(await import("node:assert/strict")).default;
    const original={...fs};
    const paths=JSON.parse(process.argv[2]);
    mock.module("node:fs",()=>({...original,renameSync(a,b){
+     if(a===paths.boardsDir) {
+       assert.throws(()=>acquireLock(lockPath(paths.storeDir),0), /busy/);
+       original.renameSync(a,b);
+       process.kill(process.pid,"SIGKILL");
+     }
      original.renameSync(a,b);
-     if(a===paths.boardsDir) process.kill(process.pid,"SIGKILL");
    }}));
    const {restore}=await import("./src/backup.ts");
    await restore(process.argv[1],paths);
@@ -472,7 +443,7 @@ test("SIGKILL between swaps prevents a fresh engine opening mixed state", async 
   expect(existsSync(paths.boardsDir)).toBe(false);
   const restart = Bun.spawnSync([process.execPath, "src/sidecar/main.ts"], { env, timeout: 3000 });
   expect(restart.stderr.toString() + restart.stdout.toString()).toMatch(/Interrupted restore.*pre-restore/i);
-  expect(existsSync(join(paths.storeDir, "boards.db"))).toBe(false);
+  expect(new Uint8Array(readFileSync(join(paths.storeDir, "boards.db")))).toEqual(originalStore);
   expect(() => acquireLock(lockPath(paths.storeDir), 0)).toThrow(/Interrupted restore/);
   const journal = restoreJournalSchema.parse(JSON.parse(readFileSync(restoreJournal(paths.storeDir), "utf8")));
   expect(journal.archive).toBe(archive);
@@ -484,33 +455,34 @@ test("SIGKILL between swaps prevents a fresh engine opening mixed state", async 
 
 test("backup manifest, journal and lock schemas enforce structure while preserving existing semantics", () => {
   const hash = "a".repeat(64);
-  const v1Manifest: Manifest = {
+  const validManifest: Manifest = {
     format: BACKUP_FORMAT,
-    version: 1,
+    version: 2,
     createdAt: "2026-12-20T00:00:00.000Z",
-    engine: { version: "0.1.0", git: "abc" },
+    engine: { version: "0.2.0", git: "abc" },
     boards: [{ path: "board.excalidraw", bytes: 12, sha256: hash }],
     linksDb: null,
+    store: [{ path: "boards.db", bytes: 12, sha256: hash }],
   };
-  expect(parseBackupManifest(v1Manifest, "v1.tar.gz")).toEqual(v1Manifest);
-  expect(() => parseBackupManifest({ ...v1Manifest, format: "other" }, "bad.tar.gz")).toThrow(
+  expect(parseBackupManifest(validManifest, "v2.tar.gz")).toEqual(validManifest);
+  expect(() => parseBackupManifest({ ...validManifest, format: "other" }, "bad.tar.gz")).toThrow(
     /not an Agent Boards backup/,
   );
-  expect(() => parseBackupManifest({ ...v1Manifest, version: 99 }, "future.tar.gz")).toThrow(
-    /backup version 99; this engine reads up to 2/,
+  expect(() => parseBackupManifest({ ...validManifest, version: 99 }, "future.tar.gz")).toThrow(
+    /backup version 99; this engine requires version 2/,
   );
   for (const badPath of ["../escape", "a/../../b", "a\\..\\b", "/etc/passwd", "./foo", "a\0b"]) {
     expect(() =>
-      parseBackupManifest({ ...v1Manifest, boards: [{ path: badPath, bytes: 1, sha256: hash }] }, "bad.tar.gz"),
+      parseBackupManifest({ ...validManifest, boards: [{ path: badPath, bytes: 1, sha256: hash }] }, "bad.tar.gz"),
     ).toThrow(/Unsafe path in backup/);
   }
   expect(() =>
-    parseBackupManifest({ ...v1Manifest, boards: [{ path: "a", bytes: 1, sha256: "not-hex" }] }, "bad.tar.gz"),
+    parseBackupManifest({ ...validManifest, boards: [{ path: "a", bytes: 1, sha256: "not-hex" }] }, "bad.tar.gz"),
   ).toThrow(/sha256/);
   expect(() =>
-    parseBackupManifest({ ...v1Manifest, boards: [{ path: "a", bytes: -1, sha256: hash }] }, "bad.tar.gz"),
+    parseBackupManifest({ ...validManifest, boards: [{ path: "a", bytes: -1, sha256: hash }] }, "bad.tar.gz"),
   ).toThrow();
-  expect(() => parseBackupManifest({ ...v1Manifest, version: 0 }, "bad.tar.gz")).toThrow();
+  expect(() => parseBackupManifest({ ...validManifest, version: 0 }, "bad.tar.gz")).toThrow();
   expect(() => parseBackupManifest(null, "bad.tar.gz")).toThrow();
 
   expect(restoreJournalSchema.safeParse({ archive: "", moves: [] }).success).toBe(false);
@@ -538,23 +510,26 @@ test("backup manifest, journal and lock schemas enforce structure while preservi
   expect(readLock(lockFile)).toBeNull();
 });
 
-test("verify restored file-only and store-only boards against canonical counts and blobs", async () => {
+test("verify a restored V2 board against canonical counts and blobs", async () => {
   const { verifyRestore } = await import("../scripts/verify-restore.ts");
-  const src = { ...seed(join(scratch, "verify-src")), storeDir: join(scratch, "no-store") };
-  new BoardSaver(src.boardsDir, quiet).write(
-    "labelled",
-    [{ id: "box", type: "rectangle", x: 0, y: 0, label: { text: "Generated" } }],
-    [],
-  );
-  const work = join(scratch, "verify-files");
-  const first = await verifyRestore(src, work);
-  expect(first.boards.find((b) => b.id === "labelled")?.elements).toBe(2);
-  expect(first.hashes.length).toBeGreaterThan(0);
-  expect(first.boards.some((b) => b.snapshots > 0)).toBe(true);
-  expect(first.boards.some((b) => b.blocks > 0)).toBe(true);
-  const second = await verifyRestore(
-    { ...src, boardsDir: join(scratch, "no-files"), storeDir: join(work, "fresh/store") },
-    join(scratch, "verify-db"),
-  );
-  expect(second).toEqual(first);
+  const { BlobStore } = await import("../src/core/blobs.ts");
+  const { complete } = await import("../src/core/ingest.ts");
+  const { SqliteStore } = await import("../src/core/store.ts");
+  const { applyTx } = await import("../src/core/tx.ts");
+  const src = seed(join(scratch, "verify-src"));
+  const db = openDatabase(join(src.storeDir, "boards.db"));
+  const store = new SqliteStore(db);
+  const blobs = new BlobStore(db, join(src.storeDir, "blobs"));
+  try {
+    const element = complete({ id: "box", type: "rectangle", x: 0, y: 0, width: 10, height: 10 }, 1);
+    expect(applyTx(store, "b", { id: "t1", ops: [{ op: "create", element }] }, { create: true }).ok).toBe(true);
+    const { hash } = blobs.put(new Uint8Array([1, 2, 3]), "image/png");
+    blobs.attach("b", "photo", hash);
+    expect(applyTx(store, "b", { id: "t2", ops: [{ op: "snapshot.save", name: "past" }] }).ok).toBe(true);
+  } finally {
+    db.close();
+  }
+  const got = await verifyRestore(src, join(scratch, "verify-db"));
+  expect(got.boards).toEqual([{ id: "b", elements: 1, blocks: 0, snapshots: 1 }]);
+  expect(got.hashes).toHaveLength(1);
 });

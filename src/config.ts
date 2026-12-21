@@ -7,7 +7,7 @@
 //   listen = ["127.0.0.1", "tailscale"]  # addresses to bind, never 0.0.0.0   env AGENT_BOARDS_LISTEN (comma list)
 //                                        # "tailscale" = this machine's Tailscale IPv4, re-checked every 30 s
 //   state_dir = "~/.local/state/herdr-draw"  # boards/ and logs/ live here    env AGENT_BOARDS_STATE_DIR
-//   boards_dir = "<state_dir>/boards"   # v1 board files, read-only fallback  env AGENT_BOARDS_BOARDS_DIR
+//   boards_dir = "<state_dir>/boards"   # archived board files kept in backups  env AGENT_BOARDS_BOARDS_DIR
 //   logs_dir = "<state_dir>/logs"                                             env AGENT_BOARDS_LOGS_DIR
 //   public_origin = "http://host:3077"  # how other machines reach this one env AGENT_BOARDS_PUBLIC_ORIGIN
 //   store_dir = "~/.local/state/agent-boards"  # boards.db + blobs/ (the store)  env AGENT_BOARDS_STORE_DIR

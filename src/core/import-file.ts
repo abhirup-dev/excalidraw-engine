@@ -1,7 +1,4 @@
-// Loads a .excalidraw scene of canonical elements into the store atomically (docs/PLATFORM-PROPOSAL.md
-// section 2.4: `board import` is the only way in). Canonical only: shorthand (`label`, `start`, `end`) and other
-// non-canonical elements are refused, not converted. The legacy importer (shorthand conversion, herdrDraw blocks,
-// snapshots) builds on this.
+// Loads canonical elements from a portable Excalidraw scene atomically.
 import { type CanonicalElement, elementProblems, isBoardId } from "../protocol/index.ts";
 import type { BlobStore } from "./blobs.ts";
 import { detachMedia } from "./media.ts";
