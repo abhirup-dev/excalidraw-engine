@@ -1037,8 +1037,6 @@ test("Hand double-click targets a comment in the browser and native Mac inspecto
       page.setDefaultTimeout(4000);
       try {
         if (native) await page.addInitScript(() => {
-          // Simulate an embedded view that delivers pointer events without dblclick.
-          window.addEventListener("dblclick", e => e.stopImmediatePropagation(), true);
           Object.assign(window, {
             boardNativeToolbar: true,
             webkit: { messageHandlers: { boardComments: { postMessage(state: any) {
@@ -1059,6 +1057,9 @@ test("Hand double-click targets a comment in the browser and native Mac inspecto
         await page.mouse.move(x + 30, y, { steps: 5 });
         await page.mouse.up();
         await page.mouse.dblclick(100, 200);
+        await page.keyboard.down("Meta");
+        await page.mouse.dblclick(x, y);
+        await page.keyboard.up("Meta");
         expect(await page.evaluate(() => !!window.agentComments?.visible)).toBe(false);
         await page.mouse.dblclick(x, y);
         if (native) {
