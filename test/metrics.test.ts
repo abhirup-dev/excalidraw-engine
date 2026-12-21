@@ -13,7 +13,7 @@ test("structured log rotation and journald preserve JSON record boundaries", () 
         "-e",
         'import {logger} from "./src/log/log.mjs";logger("sidecar")({event:"commit",board:"b",session:"s",tx:"t",client:"c",rev:1,duration:2,bytes:20});',
       ],
-      { env: { ...process.env, HERDR_DRAW_LOGS: dir, JOURNAL_STREAM: "1:2" } },
+      { env: { ...process.env, AGENT_BOARDS_LOGS_DIR: dir, JOURNAL_STREAM: "1:2" } },
     );
     const line = readFileSync(join(dir, "sidecar.log"), "utf8");
     expect(JSON.parse(line)).toMatchObject({

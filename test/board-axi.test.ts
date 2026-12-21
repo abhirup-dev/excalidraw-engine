@@ -11,9 +11,9 @@ async function run(args: string[], input = "", cli = "board", target = origin) {
       ...process.env,
       BOARD_URL: target,
       BOARD: "",
-      EXCALIDRAW_BOARD: "",
+      AGENT_BOARDS_BOARD: "",
       HC_TERMINAL_ID: "",
-      CANVAS_SIDECAR_PORT: String(engine.server.port),
+      AGENT_BOARDS_PORT: String(engine.server.port),
     },
     stdin: "pipe",
     stdout: "pipe",
@@ -75,7 +75,7 @@ test("read-only home, scoped help, output formats and validation before IO", asy
     trap.stop(true);
   }
 });
-test("executable dry-run, conflicts, recovery and byte-clean legacy output", async () => {
+test("executable dry-run, conflicts, recovery and JSON export", async () => {
   const scope = ["--board", "axi"];
   expect((await run(["create", ...scope])).code).toBe(0);
   const list = await run(["list", "--fields", "id", "--json"]);
@@ -93,7 +93,7 @@ test("executable dry-run, conflicts, recovery and byte-clean legacy output", asy
   const preview = await run(["apply", apply, ...scope, "--if-epoch", epoch, "--dry-run", "--json"]);
   expect(preview.code).toBe(0);
   expect(JSON.parse(preview.text)).toMatchObject({ rev: 1, dryRun: true, touched: ["card"] });
-  expect(decode((await run(["board", "status", ...scope], "", "excalidraw")).text)).toMatchObject({ rev: 1 });
+  expect(decode((await run(["status", ...scope])).text)).toMatchObject({ rev: 1 });
   const longText = "alpha ".repeat(200);
   expect(
     (await run(["add", JSON.stringify({ type: "text", id: "long", x: 20, y: 40, text: longText }), ...scope])).code,
@@ -103,15 +103,14 @@ test("executable dry-run, conflicts, recovery and byte-clean legacy output", asy
   expect(detail.text).toContain("--full");
   const expanded = await run(["get", "long", "--full", "--json", ...scope]);
   expect(JSON.parse(expanded.text).element.text).toBe(longText);
-  const raw = await run(["canvas", "export", ...scope], "", "excalidraw");
+  const raw = await run(["export", "--json", ...scope]);
   expect(raw.err).toBe("");
   expect(JSON.parse(raw.text).elements[0].id).toBe("card");
-  const legacy = await run(
-    ["canvas", "add", "-", ...scope],
+  const stdin = await run(
+    ["add", "-", ...scope],
     JSON.stringify([{ id: "next", type: "ellipse", x: 20, y: 20 }]),
-    "excalidraw",
   );
-  expect(legacy.code).toBe(0);
+  expect(stdin.code).toBe(0);
   expect(JSON.parse((await run(["get", "next", ...scope, "--json"])).text).rev).toBe(3);
 });
 test("version stays on the startup path and the CLI bundle excludes jsdom at startup", async () => {
@@ -227,83 +226,11 @@ test("a stale epoch cannot clear a recovered board at the same revision or read 
 
 test("board canvas cannot bypass explicit creation via a legacy read or write", async () => {
   for (const args of [["status"], ["add", '{"id":"oops","type":"rectangle","x":1,"y":2}']]) {
-    for (const cli of ["board", "excalidraw"]) {
-      const result = await run(
-        [...(cli === "board" ? [] : ["board"]), "canvas", ...args, "--board", "mistyped"],
-        "",
-        cli,
-      );
-      expect(result.code).toBe(2);
-      expect(engine.boards.exists("mistyped")).toBe(false);
-    }
+    const result = await run(["canvas", ...args, "--board", "mistyped"]);
+    expect(result.code).toBe(2);
+    expect(engine.boards.exists("mistyped")).toBe(false);
   }
 });
-
-test("bare and canvas aliases accept legacy stdin patches and arrange flags, board retains v2 syntax", async () => {
-  for (const prefix of [[], ["canvas"]]) {
-    const board = prefix.length ? "prefixed" : "bare";
-    const legacy = (args: string[], input = "") => run([...prefix, ...args, "--board", board], input, "excalidraw");
-    const result = await legacy(
-      ["apply", "-"],
-      JSON.stringify({
-        create: [
-          { id: "a", type: "rectangle", x: 20, y: 0 },
-          { id: "b", type: "rectangle", x: 40, y: 0 },
-        ],
-      }),
-    );
-    expect(result.code, result.err).toBe(0);
-    expect(JSON.parse(result.text)).toMatchObject({ created: 2 });
-    const aligned = await legacy(["arrange", "align", "--ids", "a,b", "--to", "left"]);
-    expect(JSON.parse(aligned.text)).toMatchObject({ aligned: true, successCount: 2 });
-    expect(engine.boards.read(board).shorthandElement("b").x).toBe(20);
-    expect((await legacy(["apply", "-"], "{}")).code).toBe(2);
-    const v2 = await run(
-      ["board", "arrange", "-", "--board", board, "--json"],
-      '[{"id":"a","x":19,"y":40}]',
-      "excalidraw",
-    );
-    expect(v2.code).toBe(0);
-    expect(engine.boards.read(board).shorthandElement("a").x).toBe(19);
-  }
-}, 15000);
-
-test("legacy apply is atomic across create, update and delete on a v2 board", async () => {
-  const scope = ["--board", "atomic"];
-  await run(["create", ...scope]);
-  const apply = (patch: object) => run(["canvas", "apply", "-", ...scope], JSON.stringify(patch), "excalidraw");
-  const create = [
-    { id: "a", type: "rectangle", x: 10, y: 10 },
-    { id: "b", type: "rectangle", x: 20, y: 20 },
-  ];
-  expect((await apply({ create, update: [{ id: "missing", x: 20 }] })).code).not.toBe(0);
-  expect(engine.boards.revision("atomic")?.rev).toBe(0);
-  expect(engine.boards.read("atomic").shorthandElements()).toHaveLength(0);
-  const result = await apply({ create, update: [{ id: "a", set: { x: 30 } }], delete: ["b"] });
-  expect(result.code, result.err).toBe(0);
-  expect(engine.boards.revision("atomic")?.rev).toBe(1);
-  expect(engine.boards.read("atomic").shorthandElements()).toMatchObject([{ id: "a", x: 30 }]);
-}, 15000);
-
-test("both CLI grammars edit the same elements through shared operations", async () => {
-  const scope = ["--board", "mixed"];
-  const modern = (...args: string[]) => run([...args, ...scope, "--json"]);
-  const old = (args: string[], input = "") => run(["canvas", ...args, ...scope], input, "excalidraw");
-  await modern("create");
-  const rect = { id: "r", type: "rectangle", x: 1, y: 2, width: 80, height: 60 };
-  expect((await old(["add", "-"], JSON.stringify(rect))).code).toBe(0);
-  expect((await modern("update", "r", '{"x":8}')).code).toBe(0);
-  expect(JSON.parse((await old(["get", "r"])).text).x).toBe(8);
-  expect((await old(["update", "r", "--set", '{"x":10}'])).code).toBe(0);
-  expect(JSON.parse((await modern("get", "r")).text).element.x).toBe(10);
-  expect((await old(["arrange", "lock", "--ids", "r,missing"])).code).not.toBe(0);
-  expect(engine.boards.read("mixed").shorthandElement("r").locked).toBeFalsy();
-  expect((await old(["delete", "r"])).code).toBe(0);
-  expect((await modern("get", "r")).code).toBe(1);
-  expect((await old(["import", "-", "--replace"], JSON.stringify({ elements: [rect] }))).code).toBe(0);
-  expect((await modern("delete", "r")).code).toBe(0);
-  expect(engine.boards.read("mixed").shorthandElements()).toHaveLength(0);
-}, 20000);
 
 test("the live skill leads a fresh CLI session from compact graph to one scoped detail", async () => {
   const skill = await Bun.file("skills/excalidraw-live/SKILL.md").text();

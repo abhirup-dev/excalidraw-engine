@@ -1,7 +1,7 @@
 // herdr-draw's logs: one file per component per machine, so a problem can be traced across the CLI, the sidecar,
 // the bridge and the other machine (`herdr-draw logs`, `herdr-draw logs --machine vpsme`).
-//   $HERDR_DRAW_LOGS, default ${XDG_STATE_HOME:-~/.local/state}/herdr-draw/logs/<component>.log
-// Debug lines are on by default while herdr-draw is young; HERDR_DRAW_DEBUG=0 turns them off.
+//   $AGENT_BOARDS_LOGS_DIR, default ${XDG_STATE_HOME:-~/.local/state}/herdr-draw/logs/<component>.log
+// Debug lines are on by default while herdr-draw is young; AGENT_BOARDS_DEBUG=0 turns them off.
 // Plain JS (with JSDoc types) so the Node/Bun CLI and the Bun sidecar share it. The mods log on their own: their
 // runtime has no fs append (src/canvas-mod/log.ts, mods/*).
 import fs from "node:fs";
@@ -9,11 +9,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { loggingDirectory, settings } from "../config.ts";
 
-/** Debug logging, on unless HERDR_DRAW_DEBUG=0. shortcut: on by default for now; flip the default once stable. */
+/** Debug logging, on unless AGENT_BOARDS_DEBUG=0. shortcut: on by default for now; flip the default once stable. */
 export const DEBUG = settings.debug;
 const MAX_BYTES = 5 << 20;
 
-/** Config logs_dir / env HERDR_DRAW_LOGS, default <state_dir>/logs. */
+/** Config logs_dir / env AGENT_BOARDS_LOGS_DIR, default <state_dir>/logs. */
 export const logDir = loggingDirectory;
 
 /**

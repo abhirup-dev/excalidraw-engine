@@ -1,6 +1,6 @@
 # excalidraw-engine (Agent Boards)
 
-> **Development checkout.** Use a trusted network. The engine has no per-user access controls. Anyone who can reach its listener can edit boards. Set `AGENT_BOARDS_LISTEN=127.0.0.1` for local use.
+> **Network access.** Use a trusted network. The engine has no per-user access controls. Anyone who can reach its listener can edit boards. Set `AGENT_BOARDS_LISTEN=127.0.0.1` for local use.
 
 See the [HTTP v2 guide](docs/HTTP-v2.md) for request examples, retry rules and public package imports.
 
@@ -24,18 +24,25 @@ How the pieces fit, with the V2 data flow: [docs/ARCHITECTURE.md](docs/ARCHITECT
 | `src/core` | The canonical store (SQLite), transactions, field merge, blobs, ingest, export; imports nothing from board, sidecar or HTTP code |
 | `src/board`, `src/canvas` | Element rules, shorthand expansion, layout, Mermaid blocks, headless renderer |
 | `src/sidecar` | The engine: V2 HTTP and WebSockets and the web viewer on 127.0.0.1 and the Tailscale IP (`:3077`), board queues, lock |
-| `src/backup.ts` | `excalidraw backup` / `restore` |
+| `src/backup.ts` | `board backup` / `restore` |
 | `src/log` | Shared logger |
 | `src/excalidrawz` | Sync script bundled into the ExcalidrawZ Mac app (board sync, camera and flow helpers) |
-| `src/daemon` | systemd/launchd units and `excalidraw doctor` |
+| `src/daemon` | systemd/launchd units and `board doctor` |
 | `src/config.ts` | Config file + env (see Configuration) |
 | `client/` | v2 reference client (`Session`, `Outbox`, `ExcalidrawBinding`) and the older browser sync client and comments |
-| `cli/board.ts`, `cli/excalidraw.ts` | Public v2 CLI and compatibility commands including board commands, `daemon`, `doctor`, `link`, `backup`, `restore`, `import` |
+| `cli/board.ts` | The board CLI for V2 requests and local service administration |
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
 | `mobile/` | Web viewer (served by the engine at `/b/<board>`) and the Android (Capacitor) shell |
 | `docs/` | Architecture and protocol references, [BEADS.md](docs/BEADS.md) for issue tracking across machines |
 
-## Quick start (Linux, verified on omarchy)
+## Versioned install
+
+With Bun 1.5.0 installed, download the archive, installer and checksums from the
+[v0.3.0 release](https://github.com/abhirup-dev/excalidraw-engine/releases/tag/v0.3.0).
+From that directory run `bash install-release.sh install --integrate v0.3.0` on macOS or Linux.
+The service and `board` use the same version. The separate `engine-v0.3.0.tgz` is for Bun package consumers.
+
+## From source
 
 Needs git, Bun 1.5.0 (the pinned version is in `.bun-version`; on omarchy it comes from mise), and a Chromium for
 the viewer tests (`$CHROMIUM_EXECUTABLE`, else `/usr/bin/chromium` / `google-chrome`, else Playwright's cache).
@@ -48,10 +55,9 @@ bun run check                         # tsc + all tests (the viewer and e2e test
 (cd mobile && bun run build)          # the web viewer the engine serves at /b/<board>
 mkdir -p ~/.local/bin
 ln -sfn "$PWD/cli/board.ts" ~/.local/bin/board
-ln -sfn "$PWD/cli/excalidraw.ts" ~/.local/bin/excalidraw
-excalidraw daemon install             # ~/.config/systemd/user/agent-boards.service, absolute paths
-excalidraw daemon start               # systemctl --user enable --now agent-boards
-excalidraw doctor                     # service, one engine, versions, port owner
+board daemon install             # ~/.config/systemd/user/agent-boards.service, absolute paths
+board daemon start               # systemctl --user enable --now agent-boards
+board doctor                     # service, one engine, versions, port owner
 board create --board my-board
 board link --board my-board              # http://<machine>.<tailnet>.ts.net:3077/b/my-board
 ```
@@ -77,7 +83,7 @@ touches the service's state:
 
 ```sh
 root=$(mktemp -d)
-AGENT_BOARDS_PORT=4077 AGENT_BOARDS_LISTEN=127.0.0.1 AGENT_BOARDS_CONFIG="$root/config.toml" AGENT_BOARDS_STATE_DIR="$root/state" AGENT_BOARDS_STORE_DIR="$root/store" AGENT_BOARDS_LINKS_DB="$root/links.sqlite" excalidraw daemon run
+AGENT_BOARDS_PORT=4077 AGENT_BOARDS_LISTEN=127.0.0.1 AGENT_BOARDS_CONFIG="$root/config.toml" AGENT_BOARDS_STATE_DIR="$root/state" AGENT_BOARDS_STORE_DIR="$root/store" AGENT_BOARDS_LINKS_DB="$root/links.sqlite" board daemon run
 ```
 
 One engine runs per store directory: a second start exits with code 3 and names the running pid and version; a lock
@@ -90,8 +96,8 @@ The source install uses a launchd agent at `~/Library/LaunchAgents/dev.abhirup.a
 ## Running the engine
 
 ```sh
-excalidraw daemon status     # also: stop, restart; logs: journalctl --user -u agent-boards
-excalidraw doctor            # exit 1 if the service, process count, versions or port owner are wrong
+board daemon status     # also: stop, restart; logs: journalctl --user -u agent-boards
+board doctor            # exit 1 if the service, process count, versions or port owner are wrong
 ```
 
 The unit runs the Bun that ran `install` (absolute path) on this checkout, with `Restart=on-failure`; after a kill
@@ -106,7 +112,7 @@ board create
 board add '{"id":"hello","type":"rectangle","x":0,"y":0,"width":240,"height":100,"label":{"text":"hi"}}'
 board describe
 board screenshot --out /tmp/smoke.png
-excalidraw link smoke
+board link --board smoke
 ```
 
 ## Opening boards (plain Tailscale addresses)
@@ -128,8 +134,8 @@ inspect the board before retrying. Reuse the transaction ID for an identical ret
 ## Backup and restore
 
 ```sh
-excalidraw backup ~/agent-boards-$(date +%F).tar.gz   # store (boards.db + image blobs), legacy board files, comments; engine may run
-excalidraw daemon stop && excalidraw restore FILE && excalidraw daemon start   # old state kept as *.pre-restore-*
+board backup ~/agent-boards-$(date +%F).tar.gz   # store (boards.db + image blobs), legacy board files, comments; engine may run
+board daemon stop && board restore-backup FILE && board daemon start   # old state kept as *.pre-restore-*
 bun scripts/verify-restore.ts <state-dir> <work-dir>  # restore a copied state dir into a temp dir and compare
 ```
 
@@ -145,19 +151,19 @@ from `board describe --board NAME`. See [the portable scene guide](docs/IMPORT.m
 ## Exporting a board from the store
 
 ```sh
-excalidraw export <board> board.excalidraw   # or with no file: the scene on stdout
+board export-store <board> board.excalidraw   # or with no file: the scene on stdout
 ```
 
 Opens `<store_dir>/boards.db` read-only (and images from `<store_dir>/blobs/`) and writes a standard `.excalidraw` file
 (`type: "excalidraw"`, `version: 2`): live elements in layer order, images in top-level `files`, Mermaid blocks under
 `herdrDraw.blocks`. The file is written atomically (temp file, fsync, rename; mode 0600). Exits 1 when the board is
 not in the store. It never migrates the store: one at a different schema from this CLI's is refused unchanged (only
-the engine upgrades the store, on start). `excalidraw --board B export [--out F]` still exports the running engine's
+the engine upgrades the store, on start). `board export --board B --json` still exports the running engine's
 copy of the board.
 
 ## Configuration
 
-Engine settings use the `AGENT_BOARDS_` prefix. The new names take precedence over compatibility aliases. `AGENT_BOARDS_PORT`, `AGENT_BOARDS_BOARDS_DIR`, `AGENT_BOARDS_LOGS_DIR`, `AGENT_BOARDS_ALLOWED_ORIGINS` and `AGENT_BOARDS_DEBUG` also accept `CANVAS_SIDECAR_PORT`, `HERDR_DRAW_BOARDS`, `HERDR_DRAW_LOGS`, `HERDR_DRAW_ALLOWED_ORIGINS` and `HERDR_DRAW_DEBUG`, respectively. Restart the daemon after changing configuration. For the CLI, use BOARD and BOARD_URL or explicit `--board` and `--target`.
+Engine settings use the `AGENT_BOARDS_` prefix. Restart the daemon after changing configuration. For the CLI, use BOARD and BOARD_URL or explicit `--board` and `--target`.
 
 `~/.config/agent-boards/config.toml` (or `$AGENT_BOARDS_CONFIG`), every key optional. Environment beats the file,
 the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, `::`) are rejected.
@@ -169,7 +175,7 @@ the file beats the default. Unknown keys and binding all interfaces (`0.0.0.0`, 
 | `state_dir` | `AGENT_BOARDS_STATE_DIR` | `$XDG_STATE_HOME/herdr-draw` (`~/.local/state/herdr-draw`) |
 | `boards_dir` | `AGENT_BOARDS_BOARDS_DIR` | `<state_dir>/boards` (explicit offline import source) |
 | `logs_dir` | `AGENT_BOARDS_LOGS_DIR` | `<state_dir>/logs` |
-| `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`excalidraw link` then uses the MagicDNS name) |
+| `public_origin` | `AGENT_BOARDS_PUBLIC_ORIGIN` | none (`board link` then uses the MagicDNS name) |
 | `store_dir` | `AGENT_BOARDS_STORE_DIR` | `$XDG_STATE_HOME/agent-boards` (the SQLite store `boards.db` and `blobs/`; the single-instance lock `.engine.lock`, which import, restore and doctor also read) |
 | `export_dir` | `AGENT_BOARDS_EXPORT_DIR` | none (mirror off). When set, the store-backed engine also writes each board one way to `<export_dir>/<board>.excalidraw` about a second after a commit (atomic writes). The folder is never read back. |
 | `tx_retention_days` | `AGENT_BOARDS_TX_RETENTION_DAYS` | `7` (how long resent v2 transactions are recognised; the engine's hourly GC trims older tx rows and tombstones past each board's horizon) |

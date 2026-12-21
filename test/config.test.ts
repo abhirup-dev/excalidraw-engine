@@ -50,10 +50,10 @@ tx_retention_days = 2
   });
   const fromEnv = loadConfig({
     ...base,
-    CANVAS_SIDECAR_PORT: "5000",
+    AGENT_BOARDS_PORT: "5000",
     AGENT_BOARDS_LISTEN: "127.0.0.1",
     AGENT_BOARDS_STATE_DIR: "/srv/state",
-    HERDR_DRAW_BOARDS: "/srv/b",
+    AGENT_BOARDS_BOARDS_DIR: "/srv/b",
     AGENT_BOARDS_PUBLIC_ORIGIN: "http://other:5000",
     AGENT_BOARDS_EXPORT_DIR: "/srv/mirror",
     AGENT_BOARDS_TX_RETENTION_DAYS: "0.5",
@@ -77,7 +77,7 @@ test("rejects bad values, unknown keys and all-interface binds", () => {
   };
   expect(bad("prot = 1")).toThrow(/unknown key "prot"/);
   expect(bad("port = 70000")).toThrow(/port/);
-  expect(bad("", { CANVAS_SIDECAR_PORT: "abc" })).toThrow(/CANVAS_SIDECAR_PORT/);
+  expect(bad("", { AGENT_BOARDS_PORT: "abc" })).toThrow(/AGENT_BOARDS_PORT/);
   expect(bad('listen = ["0.0.0.0"]')).toThrow(/all interfaces/);
   expect(bad("", { AGENT_BOARDS_LISTEN: "127.0.0.1,::" })).toThrow(/all interfaces/);
   expect(bad('public_origin = "http://x/path"')).toThrow(/origin/);

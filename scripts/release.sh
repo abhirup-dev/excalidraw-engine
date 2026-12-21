@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export COPYFILE_DISABLE=1
 cd "$(dirname "$0")/.."
 tag=${1:?expected vX.Y.Z}
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 2
@@ -19,5 +20,9 @@ echo "$tag" > "$stage/RELEASE"
 tar -C "$stage" -czf "$out/agent-boards-$tag.tar.gz" .
 (cd "$stage" && bun install --frozen-lockfile --production --ignore-scripts)
 (cd "$stage" && bun build src/excalidrawz/entry.ts --target browser --format iife --outfile "$out/agent-boards-bridge.js")
+(cd "$stage" && bun build client/annotations/comments.ts --target browser --format iife --outfile "$out/agent-comments.js")
+# Dependency consumers do not install the standalone viewer or its build tooling.
+(cd "$stage" && bun -e 'const p=await Bun.file("package.json").json();delete p.scripts;delete p.devDependencies;await Bun.write("package.json",JSON.stringify(p,null,2))' &&
+  bun pm pack --ignore-scripts --quiet --filename "$out/engine-$tag.tgz")
 cp scripts/install-release.sh "$out/"
-(cd "$out" && sha256sum "agent-boards-$tag.tar.gz" install-release.sh agent-boards-bridge.js > SHA256SUMS)
+(cd "$out" && sha256sum "agent-boards-$tag.tar.gz" install-release.sh agent-boards-bridge.js agent-comments.js "engine-$tag.tgz" > SHA256SUMS)

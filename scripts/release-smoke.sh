@@ -23,6 +23,11 @@ tar -xzf "$dir/agent-boards-$tag.tar.gz" -C "$home/source"
 [[ ! -e "$home/source/node_modules" && ! -e "$home/source/mobile/node_modules" ]]
 (cd "$home/source" && bun install --frozen-lockfile --production --ignore-scripts)
 (cd "$home/source" && bun build src/excalidrawz/entry.ts --target browser --format iife --outfile "$home/rebuilt.js")
+(cd "$home/source" && bun build client/annotations/comments.ts --target browser --format iife --outfile "$home/comments.js")
+cmp "$home/comments.js" "$dir/agent-comments.js"
+mkdir "$home/dependency"
+tar -xzf "$dir/engine-$tag.tgz" -C "$home/dependency"
+(cd "$home/dependency/package" && bun -e 'const p=await Bun.file("package.json").json();if(p.version!==process.argv[1]||p.scripts||Object.keys(p.bin).join()!=="board")process.exit(1);for(const path of Object.values(p.exports))if(!await Bun.file(path).exists())throw Error(path)' "${tag#v}")
 cmp "$home/rebuilt.js" "$dir/agent-boards-bridge.js"
 corrupt=$(mktemp -d "$home/corrupt.XXXXXXXX")
 cp "$dir"/* "$corrupt/"

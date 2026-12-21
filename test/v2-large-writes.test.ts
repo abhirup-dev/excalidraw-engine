@@ -9,7 +9,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Session } from "../client/session.ts";
-import { run } from "../src/board/cli.ts";
+import { run } from "./support/reference-cli.ts";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { BlobStore } from "../src/core/blobs.ts";
 import { Comments } from "../src/core/comments.ts";

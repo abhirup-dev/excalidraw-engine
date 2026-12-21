@@ -192,7 +192,7 @@ export class SchemaTooOld extends Error {
     readonly supported: number,
   ) {
     super(
-      `${path} has schema ${found}, older than this engine's ${supported}, and reading does not migrate it. Start the engine (excalidraw daemon restart) to upgrade it, then try again; the database was not changed.`,
+      `${path} has schema ${found}, older than this engine's ${supported}, and reading does not migrate it. Start the engine (board daemon restart) to upgrade it, then try again; the database was not changed.`,
     );
   }
 }

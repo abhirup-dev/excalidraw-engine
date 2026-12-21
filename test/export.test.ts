@@ -287,9 +287,9 @@ function cliIn(root: string) {
     XDG_CONFIG_HOME: join(root, "config"),
     AGENT_BOARDS_CONFIG: join(root, "missing-config.toml"),
     AGENT_BOARDS_STORE_DIR: root,
-    HERDR_DRAW_LOGS: join(root, "logs"),
+    AGENT_BOARDS_LOGS_DIR: join(root, "logs"),
   };
-  const cli = join(import.meta.dir, "../cli/excalidraw.ts");
+  const cli = join(import.meta.dir, "../cli/board.ts");
   const run = async (...args: string[]) => {
     const p = Bun.spawn([process.execPath, cli, ...args], { env, stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([
@@ -302,13 +302,13 @@ function cliIn(root: string) {
   return run;
 }
 
-test("CLI: excalidraw export <board> <file> reads the store; unknown boards exit 1", async () => {
+test("CLI: board export-store <board> <file> reads the store; unknown boards exit 1", async () => {
   const { root, store, blobs, db } = fresh();
   importScene(store, blobs, "base", fixture, { now });
   db.close();
   const run = cliIn(root);
   const file = join(root, "exported/base.excalidraw");
-  const r = await run("export", "base", file);
+  const r = await run("export-store", "base", file);
   expect(r.err).toBe("");
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out)).toMatchObject({ success: true, board: "base", file, elements: 16 });
@@ -317,18 +317,18 @@ test("CLI: excalidraw export <board> <file> reads the store; unknown boards exit
   expect(sorted(scene.elements)).toEqual(sorted(fixture.elements));
   expect(Object.keys(scene.files)).toEqual(["file-logo-png"]);
 
-  const stdout = await run("export", "base");
+  const stdout = await run("export-store", "base");
   expect(stdout.code).toBe(0);
   expect(JSON.parse(stdout.out).elements).toHaveLength(16);
 
-  const missing = await run("export", "nope", join(root, "nope.excalidraw"));
+  const missing = await run("export-store", "nope", join(root, "nope.excalidraw"));
   expect(missing.code).toBe(1);
-  expect(missing.err).toContain('No board "nope"');
+  expect(missing.out).toContain('No board');
   expect(existsSync(join(root, "nope.excalidraw"))).toBe(false);
 
-  const bad = await run("export", "base", "a", "b");
-  expect(bad.code).toBe(1);
-  expect(bad.err).toContain("Usage: excalidraw export <board>");
+  const bad = await run("export-store", "base", "a", "b");
+  expect(bad.code).toBe(2);
+  expect(bad.out).toContain("usage");
 });
 
 test("CLI: export never migrates; a store at another schema is refused and left as it was", async () => {
@@ -337,9 +337,9 @@ test("CLI: export never migrates; a store at another schema is refused and left 
   const path = join(root, "boards.db");
   openDatabase(path, MIGRATIONS.slice(0, SCHEMA_VERSION - 1)).close();
   const run = cliIn(root);
-  const older = await run("export", "base");
+  const older = await run("export-store", "base");
   expect(older.code).toBe(1);
-  expect(older.err).toContain("reading does not migrate it");
+  expect(older.out).toContain("reading does not migrate it");
   const after = new Database(path, { readonly: true });
   expect(userVersion(after)).toBe(SCHEMA_VERSION - 1);
   after.close();
@@ -347,7 +347,7 @@ test("CLI: export never migrates; a store at another schema is refused and left 
   const raw = new Database(path);
   raw.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
   raw.close();
-  const newer = await run("export", "base");
+  const newer = await run("export-store", "base");
   expect(newer.code).toBe(1);
-  expect(newer.err).toContain("Upgrade the engine");
+  expect(newer.out).toContain("Upgrade the engine");
 });

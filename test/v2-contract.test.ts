@@ -11,6 +11,8 @@ test("V2 contracts match the v0.2.0 baseline", async () => {
     ...baseline,
     cli: {
       ...baseline.cli,
+      "export-store": { usage: "board export-store [options] <ID> [FILE]", flags: ["--json", "-h, --help"] },
+      "restore-backup": { usage: "board restore-backup [options] <FILE>", flags: ["--json", "-h, --help"] },
 
       mermaid: {
         usage: "board mermaid [options] <FILE>",

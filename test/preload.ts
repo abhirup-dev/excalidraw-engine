@@ -16,8 +16,8 @@ Object.assign(process.env, {
   AGENT_BOARDS_STORE_DIR: join(root, "store"),
   AGENT_BOARDS_LINKS_DB: join(root, "links.sqlite"),
   AGENT_BOARDS_LISTEN: "127.0.0.1",
-  HERDR_DRAW_LOGS: join(root, "logs"),
-  HERDR_DRAW_BOARDS: join(root, "boards"),
+  AGENT_BOARDS_LOGS_DIR: join(root, "logs"),
+  AGENT_BOARDS_BOARDS_DIR: join(root, "boards"),
   HERDR_APP_HOME: join(root, "herdr"),
 });
 delete process.env.AGENT_BOARDS_EXPORT_DIR;

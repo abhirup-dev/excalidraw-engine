@@ -11,7 +11,7 @@ import type { RenderOptions, RenderResult } from "./upstream/core/render/index.j
 
 let pool: RenderPool | undefined;
 
-/** The process-wide render worker pool. `EXCALIDRAW_RENDER_TIMEOUT_MS` overrides the 30 s job timeout. */
+/** The process-wide render worker pool. `AGENT_BOARDS_RENDER_TIMEOUT_MS` overrides the 30 s job timeout. */
 export function renderPool(): RenderPool {
   const timeoutMs = Number(settings.renderTimeoutMs);
   pool ??= new RenderPool(timeoutMs > 0 ? { timeoutMs } : {});

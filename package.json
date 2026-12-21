@@ -1,17 +1,19 @@
 {
   "name": "@abhirup-dev/excalidraw-engine",
-  "version": "0.2.0-dev",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "files": [
     "src",
     "client",
     "cli",
-    "skills"
+    "skills",
+    "REVISION",
+    "RELEASE",
+    ".bun-version"
   ],
   "bin": {
-    "board": "./cli/board.ts",
-    "excalidraw": "./cli/excalidraw.ts"
+    "board": "./cli/board.ts"
   },
   "exports": {
     ".": "./src/protocol/index.ts",
@@ -37,7 +39,6 @@
     "./client/outbox-idb.ts": "./client/outbox-idb.ts",
     "./client/outbox.ts": "./client/outbox.ts",
     "./client/session.ts": "./client/session.ts",
-    "./board/cli.ts": "./src/board/cli.ts",
     "./sidecar/main.ts": "./src/sidecar/main.ts",
     "./sidecar/boards.ts": "./src/sidecar/boards.ts",
     "./sidecar/save.ts": "./src/sidecar/save.ts",
@@ -81,5 +82,8 @@
     "fake-indexeddb": "6.0.1",
     "playwright-core": "1.58.2",
     "typescript": "7.0.2"
+  },
+  "engines": {
+    "bun": "1.5.0"
   }
 }

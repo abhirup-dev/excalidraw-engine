@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run } from "../src/board/cli.ts";
+import { run } from "./support/reference-cli.ts";
 import { prepareElements } from "../src/board/editor-scene.ts";
 import { labelOverflowWarnings } from "../src/board/overflow.ts";
 import { describeScene, prepareElement, prepareUpdate } from "../src/board/prepare.ts";

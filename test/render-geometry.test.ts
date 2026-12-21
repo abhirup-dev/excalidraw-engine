@@ -182,7 +182,7 @@ test("oversized labels clear bound boxes and leave native and SVG shafts intact"
 });
 
 test("add, apply and update expose only nonempty top-level warnings", async () => {
-  const { run } = await import("../src/board/cli.ts");
+  const { run } = await import("./support/reference-cli.ts");
   const { startEngine } = await import("./support/v2-engine.ts");
   const { Registry } = await import("../src/sidecar/boards.ts");
   const boards = new Registry(convert);

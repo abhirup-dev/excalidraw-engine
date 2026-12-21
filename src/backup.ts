@@ -241,7 +241,7 @@ export async function restore(file: string, paths: Paths, now = new Date()): Pro
       const owner = liveLockOwner(lock);
       if (owner)
         throw Error(
-          `The board engine (pid ${owner.pid}) is using ${paths.storeDir}. Stop it first: excalidraw daemon stop`,
+          `The board engine (pid ${owner.pid}) is using ${paths.storeDir}. Stop it first: board daemon stop`,
         );
       return restoreOwned(file, paths, now, archive);
     } finally {

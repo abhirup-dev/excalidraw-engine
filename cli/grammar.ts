@@ -111,7 +111,9 @@ export const commands: Record<string, Spec> = {
     example: "--format png --theme dark --region 0,0,400,300 --scale 2 --out view.png",
   }),
   doctor: spec("Diagnose the local service"),
-  daemon: spec("Manage the local service", { args: "ACTION", example: "status" }),
+  daemon: spec("Manage the local service (install, run, start, stop, restart, status)", { args: "ACTION", example: "status" }),
+  "restore-backup": spec("Restore local state while the service is stopped", { args: "FILE", example: "boards.tar.gz" }),
+  "export-store": spec("Read a local board from SQLite without starting the service", { args: "ID [FILE]", example: "demo board.excalidraw" }),
   backup: spec("Back up local state", { args: "FILE", example: "boards.tar.gz" }),
 };
 
@@ -119,7 +121,7 @@ export class Usage extends Error {}
 export function check(value: unknown, message: string): asserts value {
   if (!value) throw new Usage(message);
 }
-export const local = new Set(["mermaid", "render", "doctor", "daemon", "backup"]);
+export const local = new Set(["mermaid", "render", "doctor", "daemon", "backup", "restore-backup", "export-store"]);
 export const unscoped = new Set(["home", "list", ...local]);
 
 const options: Record<string, [syntax: string, description: string]> = {

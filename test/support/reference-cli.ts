@@ -1,22 +1,18 @@
-// The board CLI: the commands, flags and output of mcp-excalidraw-server 2.1.2's CLI (`excalidraw-canvas`) that
-// the excalidraw skill uses, against one board's REST URL. Results are JSON on stdout (except `describe`, and raw
-// content without --out); diagnostics on stderr. Exit codes: 0 ok, 1 error, 2 usage, 3 board unreachable.
-//   await run(["add", "-"], { url: "http://127.0.0.1:3077/b/t72", ensure })   -> exit code
+/** Test-only reference for historical command semantics. Never shipped as a CLI. */
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runtimeConfig, settings } from "../config.ts";
-import { collectFiles } from "../core/media.ts";
-import { type Alignment, align, type Direction, distribute, duplicate, group, setLocked, ungroup } from "./arrange.ts";
-import { BoardClient, UnreachableError } from "./client.ts";
-import { portableElements } from "./operations.ts";
-import { labelOverflowWarnings } from "./overflow.ts";
-import { describeScene, prepareElement } from "./prepare.ts";
-import { renderingWarnings } from "./render.ts";
-import { sceneFile } from "./scene-file.ts";
-import { type BoardElement, isBlockId } from "./store.ts";
+import { collectFiles } from "../../src/core/media.ts";
+import { type Alignment, align, type Direction, distribute, duplicate, group, setLocked, ungroup } from "../../src/board/arrange.ts";
+import { BoardClient, UnreachableError } from "../../src/board/client.ts";
+import { portableElements } from "../../src/board/operations.ts";
+import { labelOverflowWarnings } from "../../src/board/overflow.ts";
+import { describeScene, prepareElement } from "../../src/board/prepare.ts";
+import { renderingWarnings } from "../../src/board/render.ts";
+import { sceneFile } from "../../src/board/scene-file.ts";
+import { type BoardElement, isBlockId } from "../../src/board/store.ts";
 
 export interface CliOptions {
   /** The board's base URL, e.g. http://127.0.0.1:3077/b/t72. */
@@ -593,10 +589,4 @@ export async function run(argv: string[], opts: CliOptions): Promise<number> {
     }
     return e instanceof UnreachableError ? 3 : 1;
   }
-}
-
-if (import.meta.main) {
-  // Same convention as the upstream CLI: the board URL comes from EXPRESS_SERVER_URL.
-  const url = settings.legacyUrl ?? `http://127.0.0.1:${runtimeConfig().port}/b/default`;
-  process.exitCode = await run(process.argv.slice(2), { url });
 }

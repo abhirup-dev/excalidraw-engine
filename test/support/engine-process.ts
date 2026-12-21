@@ -27,11 +27,11 @@ export function engineEnv(root: string, extra: Record<string, string> = {}): Rec
     AGENT_BOARDS_STORE_DIR: join(root, "store"),
     AGENT_BOARDS_LINKS_DB: join(root, "links.sqlite"),
     AGENT_BOARDS_LISTEN: "127.0.0.1",
-    HERDR_DRAW_LOGS: join(root, "logs"),
-    HERDR_DRAW_BOARDS: join(root, "boards"),
+    AGENT_BOARDS_LOGS_DIR: join(root, "logs"),
+    AGENT_BOARDS_BOARDS_DIR: join(root, "boards"),
     HERDR_APP_HOME: join(root, "herdr"),
-    HERDR_DRAW_ALLOWED_ORIGINS: "",
-    CANVAS_SIDECAR_PORT: "0",
+    AGENT_BOARDS_ALLOWED_ORIGINS: "",
+    AGENT_BOARDS_PORT: "0",
     ...extra,
   };
 }
@@ -60,7 +60,7 @@ export interface SpawnOptions {
 
 /** Spawns an engine rooted at `root` and resolves once its startup log line names the port it bound. */
 export async function spawnEngine(root: string, opts: SpawnOptions = {}): Promise<EngineProcess> {
-  const env = engineEnv(root, { ...(opts.port ? { CANVAS_SIDECAR_PORT: String(opts.port) } : {}), ...opts.env });
+  const env = engineEnv(root, { ...(opts.port ? { AGENT_BOARDS_PORT: String(opts.port) } : {}), ...opts.env });
   const proc = Bun.spawn([process.execPath, ...(opts.argv ?? ["src/sidecar/main.ts"])], {
     cwd: ROOT,
     env,
@@ -71,7 +71,7 @@ export async function spawnEngine(root: string, opts: SpawnOptions = {}): Promis
     proc.kill("SIGTERM");
     return proc.exited;
   };
-  const log = join(env.HERDR_DRAW_LOGS as string, "sidecar.log");
+  const log = join(env.AGENT_BOARDS_LOGS_DIR as string, "sidecar.log");
   const line = new RegExp(`pid ${proc.pid} on http://127\\.0\\.0\\.1:(\\d+)`);
   const deadline = performance.now() + (opts.timeoutMs ?? 15_000);
   for (;;) {

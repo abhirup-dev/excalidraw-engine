@@ -104,7 +104,7 @@ async function engine(state: string) {
     env: {
       AGENT_BOARDS_STATE_DIR: state,
       AGENT_BOARDS_VIEWER_DIR: viewerDir,
-      HERDR_DRAW_LOGS: join(state, "logs"),
+      AGENT_BOARDS_LOGS_DIR: join(state, "logs"),
     },
   });
   await healthy(port);

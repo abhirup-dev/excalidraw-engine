@@ -105,9 +105,8 @@ export async function reviewExample(page: Page, link: string, origin: string) {
     startElementId,
     endElementId,
   });
-  const command = Bun.spawn([process.execPath, "src/board/cli.ts", "add"], {
+  const command = Bun.spawn([process.execPath, "cli/board.ts", "add", "-", "--target", origin + "/b/device-sync"], {
     cwd: join(import.meta.dir, ".."),
-    env: { ...process.env, EXPRESS_SERVER_URL: origin + "/b/device-sync" },
     stdin: new Blob([
       JSON.stringify([
         box("mac", 92, 0, "Mac", "#d0bfff"),

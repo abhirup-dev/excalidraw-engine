@@ -47,41 +47,21 @@ export interface Config {
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-const aliases: Record<string, string> = {
-  AGENT_BOARDS_PORT: "CANVAS_SIDECAR_PORT",
-  AGENT_BOARDS_BOARDS_DIR: "HERDR_DRAW_BOARDS",
-  AGENT_BOARDS_LOGS_DIR: "HERDR_DRAW_LOGS",
-  AGENT_BOARDS_ALLOWED_ORIGINS: "HERDR_DRAW_ALLOWED_ORIGINS",
-  AGENT_BOARDS_DEBUG: "HERDR_DRAW_DEBUG",
-  AGENT_BOARDS_RENDER_TIMEOUT_MS: "EXCALIDRAW_RENDER_TIMEOUT_MS",
-  AGENT_BOARDS_RENDER_MAX_DIM: "EXCALIDRAW_RENDER_MAX_DIM",
-  AGENT_BOARDS_BOARD: "EXCALIDRAW_BOARD",
-  AGENT_BOARDS_TARGET: "BOARD_URL",
-  AGENT_BOARDS_LEGACY_URL: "EXPRESS_SERVER_URL",
-};
-function normalized(env: Env) {
-  const out = { ...env };
-  for (const [key, old] of Object.entries(aliases))
-    if (out[key] === undefined && env[old] !== undefined) out[key] = env[old];
-  return out;
-}
 // Capture one environment per process. Explicit inputs to loadConfig remain independent for tests and tools.
-const runtime = normalized(process.env);
+const runtime = { ...process.env };
 function sessionActor(provider: string, id?: string) {
   if (!id) return undefined;
   const name = provider + "-" + id;
   return /^[\x21-\x7e]{1,128}$/.test(name) ? name : provider;
 }
 export const settings = {
-  board: runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
   actorName:
     runtime.AGENT_BOARDS_ACTOR?.trim() ||
     sessionActor("codex", runtime.CODEX_THREAD_ID) ||
     sessionActor("claude", runtime.CLAUDE_CODE_SESSION_ID) ||
     "board-cli",
-  selectedBoard: runtime.BOARD || runtime.AGENT_BOARDS_BOARD || runtime.HC_TERMINAL_ID,
-  target: runtime.AGENT_BOARDS_TARGET,
-  legacyUrl: runtime.AGENT_BOARDS_LEGACY_URL,
+  selectedBoard: runtime.BOARD || runtime.AGENT_BOARDS_BOARD,
+  target: runtime.AGENT_BOARDS_TARGET ?? runtime.BOARD_URL,
   git: runtime.AGENT_BOARDS_GIT,
   debug: runtime.AGENT_BOARDS_DEBUG !== "0",
   journal: !!runtime.JOURNAL_STREAM,
@@ -90,11 +70,6 @@ export const settings = {
   allowedOrigins: runtime.AGENT_BOARDS_ALLOWED_ORIGINS ?? "",
   serviceRoot: runtime.AGENT_BOARDS_SERVICE_ROOT,
 };
-export const childEnvironment = (port: number) => ({
-  ...runtime,
-  AGENT_BOARDS_PORT: String(port),
-  CANVAS_SIDECAR_PORT: String(port),
-});
 export const serviceEnvironment = () =>
   Object.fromEntries(Object.entries(runtime).filter(([k, v]) => k.startsWith("AGENT_BOARDS_") && v !== undefined));
 let current: Config | undefined;
@@ -203,7 +178,7 @@ function readFile(path: string): ConfigFile | null {
 }
 
 export function loadConfig(input: Env = process.env): Config {
-  const env = normalized(input);
+  const env = input;
   const path = configPath(env);
   const raw = readFile(path);
   const file: ConfigFile = raw ?? {};
@@ -217,9 +192,8 @@ export function loadConfig(input: Env = process.env): Config {
   };
   const stateHome = env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local/state");
   const stateDir = str("AGENT_BOARDS_STATE_DIR", file.state_dir) ?? join(stateHome, "herdr-draw");
-  const portEnv = input.AGENT_BOARDS_PORT === undefined ? "CANVAS_SIDECAR_PORT" : "AGENT_BOARDS_PORT";
   return {
-    port: pick("AGENT_BOARDS_PORT", envPortSchema, file.port, portEnv) ?? DEFAULT_PORT,
+    port: pick("AGENT_BOARDS_PORT", envPortSchema, file.port) ?? DEFAULT_PORT,
     listen: pick("AGENT_BOARDS_LISTEN", envListenSchema, file.listen) ?? ["127.0.0.1", "tailscale"],
     stateDir,
     boardsDir: str("AGENT_BOARDS_BOARDS_DIR", file.boards_dir) ?? join(stateDir, "boards"),

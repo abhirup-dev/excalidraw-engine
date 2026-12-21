@@ -79,9 +79,8 @@ test("phone and tablet sync drawing, edits, comments and reload through the dire
       await page.getByRole("status").filter({ hasText: "Live" }).waitFor({ timeout: 15000 });
     }
     const [phone, tablet] = pages;
-    const command = Bun.spawn([process.execPath, "src/board/cli.ts", "add"], {
+    const command = Bun.spawn([process.execPath, "cli/board.ts", "add", "-", "--target", board], {
       cwd: root,
-      env: { ...process.env, EXPRESS_SERVER_URL: board },
       stdin: new Blob([
         JSON.stringify([
           {

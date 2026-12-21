@@ -288,7 +288,7 @@ describe("board screenshot CLI end-to-end", () => {
         ...process.env,
         BOARD_URL: target,
         BOARD: "",
-        EXCALIDRAW_BOARD: "",
+        AGENT_BOARDS_BOARD: "",
         HC_TERMINAL_ID: "",
       },
       stdout: "pipe",

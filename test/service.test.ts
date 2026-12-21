@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { control, install, installed, launchdPlist, systemdUnit, unitPath } from "../src/daemon/service.ts";
 import { engineEnv } from "./support/engine-process.ts";
 
-const spec = { bun: "/opt/bun/1.5.0/bin/bun", root: "/srv/agent-boards", env: { CANVAS_SIDECAR_PORT: "3999" } };
+const spec = { bun: "/opt/bun/1.5.0/bin/bun", root: "/srv/agent-boards", env: { AGENT_BOARDS_PORT: "3999" } };
 
 test("systemd unit runs the pinned bun on the repo entry with Restart=on-failure", () => {
   const unit = systemdUnit(spec);
   expect(unit).toContain("ExecStart=/opt/bun/1.5.0/bin/bun /srv/agent-boards/src/sidecar/main.ts");
   expect(unit).toContain("WorkingDirectory=/srv/agent-boards");
   expect(unit).toContain("Restart=on-failure");
-  expect(unit).toContain("Environment=CANVAS_SIDECAR_PORT=3999");
+  expect(unit).toContain("Environment=AGENT_BOARDS_PORT=3999");
   expect(unit).toContain("WantedBy=default.target");
   expect(() => systemdUnit({ ...spec, bun: "bun" })).toThrow(/absolute/);
 });
@@ -58,22 +58,19 @@ test("install writes the platform's unit and reloads systemd; control goes throu
 });
 
 test("the CLI never spawns a detached engine", () => {
-  const cli = readFileSync(join(import.meta.dir, "../cli/excalidraw.ts"), "utf8");
+  const cli = readFileSync(join(import.meta.dir, "../cli/board.ts"), "utf8");
   expect(cli).not.toContain("detached: true,\n        stdio: [");
   expect(cli).not.toMatch(/sidecar\/main\.ts"\)\], \{\s*detached/);
 });
 
-test("first-run CLI exits with copyable install and start commands and creates no unit", () => {
+test("first-run CLI exits with a service diagnostic and creates no unit", () => {
   const home = mkdtempSync(join(tmpdir(), "daemon-first-run-"));
   try {
-    const run = Bun.spawnSync([process.execPath, "cli/excalidraw.ts", "list"], {
+    const run = Bun.spawnSync([process.execPath, "cli/board.ts", "list"], {
       env: engineEnv(home, { HOME: home, PATH: home }),
     });
     expect(run.exitCode).toBe(1);
-    expect(run.stdout.toString()).toBe("");
-    const lines = run.stderr.toString().trim().split("\n");
-    expect(lines.at(-3)).toContain(process.platform === "darwin" ? "launchd" : "systemd");
-    expect(lines.slice(-2)).toEqual(["excalidraw daemon install", "excalidraw daemon start"]);
+    expect(run.stdout.toString()).toContain("board daemon status");
     expect(installed({ home })).toBe(false);
   } finally {
     rmSync(home, { recursive: true, force: true });

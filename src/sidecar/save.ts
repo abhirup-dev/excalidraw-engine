@@ -18,7 +18,7 @@ import { logger } from "../log/log.mjs";
 const debug = logger("sidecar").debug;
 const suffix = ".excalidraw";
 
-/** Where boards are saved: config boards_dir / env HERDR_DRAW_BOARDS, default <state_dir>/boards. */
+/** Where boards are saved: config boards_dir / env AGENT_BOARDS_BOARDS_DIR, default <state_dir>/boards. */
 export const boardsDir = (env?: NodeJS.ProcessEnv): string => (env ? loadConfig(env) : runtimeConfig()).boardsDir;
 
 type Log = (msg: string) => void;

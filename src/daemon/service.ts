@@ -1,5 +1,5 @@
 // Supervisor units for the board engine: a systemd user service on Linux, a launchd agent on macOS. Clients never
-// spawn the engine; they ask the supervisor (`excalidraw daemon start`) and fail with the install command otherwise.
+// spawn the engine; they ask the supervisor (`board daemon start`) and fail with the install command otherwise.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -15,7 +15,7 @@ export interface UnitSpec {
   readonly bun: string;
   /** Absolute path of the repo (or install dir) holding src/sidecar/main.ts. */
   readonly root: string;
-  /** Extra environment for the engine, e.g. CANVAS_SIDECAR_PORT. */
+  /** Extra environment for the engine, e.g. AGENT_BOARDS_PORT. */
   readonly env?: Readonly<Record<string, string>>;
 }
 
@@ -159,8 +159,8 @@ export function control(action: "start" | "stop" | "restart" | "status", ops: Se
 export const installHint = [
   "Board engine is not running. If this is your first run, install the " +
     (process.platform === "darwin" ? "launchd agent." : "systemd user service."),
-  "excalidraw daemon install",
-  "excalidraw daemon start",
+  "board daemon install",
+  "board daemon start",
 ].join("\n");
 
 type Identity = { version: string; git: string };

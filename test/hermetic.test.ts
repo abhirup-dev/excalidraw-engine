@@ -25,7 +25,7 @@ test("every test that spawns an engine uses the shared helper", async () => {
   for await (const file of new Glob("test/**/*.ts").scan(".")) {
     if (file.endsWith("support/engine-process.ts") || file.endsWith("hermetic.test.ts")) continue;
     const text = await Bun.file(file).text();
-    const spawnsEngine = /Bun\.spawn(Sync)?\(\s*\[[^\]]*(sidecar\/main\.ts|cli\/excalidraw\.ts)/s.test(text);
+    const spawnsEngine = /Bun\.spawn(Sync)?\(\s*\[[^\]]*(sidecar\/main\.ts|cli\/board\.ts",\s*"daemon",\s*"run")/s.test(text);
     if (spawnsEngine && !text.includes("support/engine-process.ts")) offenders.push(file);
   }
   expect(offenders).toEqual([]);

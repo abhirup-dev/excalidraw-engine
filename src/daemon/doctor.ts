@@ -3,7 +3,7 @@ import { statfsSync } from "node:fs";
 import { boardOrigin, tailnet } from "../sidecar/tailnet.ts";
 import { SCHEMA_VERSION } from "../core/schema.ts";
 import { PROTOCOL_VERSION } from "../protocol/v2.ts";
-// `excalidraw doctor`: is this host's board engine installed, supervised, unique, the expected version, and the
+// `board doctor`: is this host's board engine installed, supervised, unique, the expected version, and the
 // owner of its port? `diagnose` is pure (tested with faked inputs); `gather` reads the real machine.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -63,7 +63,7 @@ export function diagnose(i: DoctorInputs): Check[] {
   checks.push({
     name: "service installed",
     ok: i.unitInstalled,
-    detail: i.unitInstalled ? `${supervisor} ${SERVICE}` : `no ${supervisor}; run: excalidraw daemon install`,
+    detail: i.unitInstalled ? `${supervisor} ${SERVICE}` : `no ${supervisor}; run: board daemon install`,
   });
   if (i.unitInstalled)
     checks.push({
@@ -92,7 +92,7 @@ export function diagnose(i: DoctorInputs): Check[] {
     checks.push({
       name: "versions match",
       ok: same,
-      detail: `cli ${i.cli.version} (${i.cli.git}), engine ${i.health?.version} (${i.health?.git})${same ? "" : "; restart the engine: excalidraw daemon restart"}`,
+      detail: `cli ${i.cli.version} (${i.cli.git}), engine ${i.health?.version} (${i.health?.git})${same ? "" : "; restart the engine: board daemon restart"}`,
     });
   }
   const owners = [...new Set(i.listeners.map((l) => l.pid))];

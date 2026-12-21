@@ -12,8 +12,8 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 /** An engine through the daemon entry point on `state` (port 0; its own logs, store and config under it). */
 const engine = (state: string) =>
   spawnEngine(state, {
-    argv: ["cli/excalidraw.ts", "daemon", "run"],
-    env: { HERDR_DRAW_BOARDS: join(state, "boards") },
+    argv: ["cli/board.ts", "daemon", "run"],
+    env: { AGENT_BOARDS_BOARDS_DIR: join(state, "boards") },
   });
 
 const deadPid = async () => {
@@ -49,15 +49,15 @@ test("a second engine on the same state dir exits non-zero within 2 s, naming th
     expect(info.pid).toBe(first.pid);
     const t = performance.now();
     // Spawned directly: it must fail before it ever logs a bound port.
-    const second = Bun.spawn([process.execPath, "cli/excalidraw.ts", "daemon", "run"], {
+    const second = Bun.spawn([process.execPath, "cli/board.ts", "daemon", "run"], {
       cwd: root,
-      env: engineEnv(state, { HERDR_DRAW_LOGS: join(state, "logs-second") }),
+      env: engineEnv(state, { AGENT_BOARDS_LOGS_DIR: join(state, "logs-second") }),
       stdout: "pipe",
       stderr: "pipe",
     });
     const code = await second.exited;
     const elapsed = performance.now() - t;
-    const err = await new Response(second.stderr).text();
+    const err = await new Response(second.stdout).text();
     expect(code).not.toBe(0);
     expect(elapsed).toBeLessThan(2000);
     expect(err).toContain(`pid ${first.pid}`);
@@ -101,12 +101,12 @@ test("an engine started on port 0 records the port it bound in its lock", async 
 test("two engines with different boards dirs but the same store dir: the second refuses", async () => {
   const a = join(scratch, "same-store-a");
   const store = join(a, "store");
-  const first = await spawnEngine(a, { env: { HERDR_DRAW_BOARDS: join(a, "boards-a") } });
+  const first = await spawnEngine(a, { env: { AGENT_BOARDS_BOARDS_DIR: join(a, "boards-a") } });
   try {
     const b = join(scratch, "same-store-b");
     const second = Bun.spawn([process.execPath, "src/sidecar/main.ts"], {
       cwd: root,
-      env: engineEnv(b, { AGENT_BOARDS_STORE_DIR: store, HERDR_DRAW_BOARDS: join(b, "boards-b") }),
+      env: engineEnv(b, { AGENT_BOARDS_STORE_DIR: store, AGENT_BOARDS_BOARDS_DIR: join(b, "boards-b") }),
       stdout: "pipe",
       stderr: "pipe",
     });

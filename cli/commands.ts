@@ -111,6 +111,11 @@ function preview(value: unknown, command: string) {
   return shortened ? { ...data, help: [command + " --full"] } : data;
 }
 async function operate(cmd: string, arg: string | undefined) {
+  if (cmd === "restore-backup") {
+    const { restore } = await import("../src/backup.ts");
+    const result = await restore(arg!, runtimeConfig());
+    return { file: arg, createdAt: result.manifest.createdAt };
+  }
   if (cmd === "backup") {
     const { backup } = await import("../src/backup.ts");
     const m = backup(arg!, runtimeConfig());
@@ -121,24 +126,24 @@ async function operate(cmd: string, arg: string | undefined) {
     const checks = diagnose(await gather());
     return { ok: report(checks).ok, checks };
   }
+  if (arg === "run") {
+    (await import("../src/sidecar/main.ts")).startEngine();
+    return new Promise<never>(() => {});
+  }
+  if (arg === "install") {
+    const service = await import("../src/daemon/service.ts");
+    const { logDir } = await import("../src/log/log.mjs");
+    return { path: service.install(service.currentSpec(), logDir()), next: "board daemon start" };
+  }
   check(
     arg === "start" || arg === "stop" || arg === "restart" || arg === "status",
-    "Expected daemon start, stop, restart or status",
+    "Expected daemon install, run, start, stop, restart or status",
   );
   const service = await import("../src/daemon/service.ts");
   const r = service.control(arg);
   return { ok: r.status === 0, action: arg, detail: r.stdout || r.stderr };
 }
-export async function runBoard(args: string[], compatibility?: (args: string[]) => Promise<number>) {
-  if (compatibility && args[0] === "board") return runBoard(args.slice(1));
-  if (
-    (compatibility && args[0] === "canvas") ||
-    (compatibility &&
-      !args.some((a) => ["--target", "--if-rev", "--if-epoch", "--tx-id"].includes(a.split("=")[0]!)) &&
-      !["create", "archive", "unarchive", "changes", "wait", "log"].includes(args[0] ?? ""))
-  ) {
-    return compatibility(args);
-  }
+export async function runBoard(args: string[]) {
   let json = args.slice(0, args.includes("--") ? args.indexOf("--") : args.length).includes("--json");
   const print = (data: unknown) => console.log(json ? JSON.stringify(data) : encode(data));
   let hint = "board --help";
@@ -158,6 +163,7 @@ export async function runBoard(args: string[], compatibility?: (args: string[]) 
       await (await import("./file-cli.ts")).runFile(cmd, pos[0]!, o, print);
       return 0;
     }
+    if (cmd === "export-store") return await (await import("./export-store.ts")).exportFromStore(pos[0]!, pos[1]);
     if (local.has(cmd)) {
       const data = await operate(cmd, pos[0]);
       print(data);
