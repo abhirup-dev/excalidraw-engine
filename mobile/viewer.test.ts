@@ -1022,3 +1022,51 @@ test("embedded Mac mode without native toolbar keeps header slim with compact co
     await rm(scratch, { recursive: true, force: true });
   }
 }, 20000);
+
+test("Hand double-click targets a comment in the browser and native Mac inspector", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "hand-comment-"));
+  const engine = await spawnEngine(scratch, { env: { AGENT_BOARDS_VIEWER_DIR: buildDir! } });
+  try {
+    const url = engine.base + "/b/navigation";
+    await fetch(engine.base + "/v2/boards/navigation", { method: "POST" });
+    const shape = { id: "target", type: "rectangle", x: 0, y: 0, width: 240, height: 160, backgroundColor: "#faa" };
+    const seed = Bun.spawn([process.execPath, "cli/board.ts", "add", JSON.stringify(shape), "--target", url], { cwd: root });
+    expect(await seed.exited).toBe(0);
+    for (const native of [false, true]) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(4000);
+      try {
+        if (native) await page.addInitScript(() => { Object.assign(window, {
+          boardNativeToolbar: true,
+          webkit: { messageHandlers: { boardComments: { postMessage(state: any) {
+            if (state.visible) (window as any).inspector = state;
+          } } } },
+        }); });
+        await page.goto(url);
+        await page.locator("#status[data-live=true]").waitFor({ state: "attached" });
+        const { x, y } = await page.evaluate(() => {
+          const api = (window as any).reviewEditor;
+          api.setActiveTool({ type: "hand" });
+          const s = api.getAppState();
+          return { x: s.offsetLeft + (120 + s.scrollX) * s.zoom.value, y: s.offsetTop + (80 + s.scrollY) * s.zoom.value };
+        });
+        await page.mouse.dblclick(100, 200);
+        expect(await page.evaluate(() => !!window.agentComments?.visible)).toBe(false);
+        await page.mouse.dblclick(x, y);
+        if (native) {
+          await page.waitForFunction(() => (window as any).inspector?.composing);
+          expect(await page.evaluate(() => (window as any).inspector.targets[0].id)).toBe("target");
+        } else {
+          const input = page.getByPlaceholder("Add a comment…");
+          await input.waitFor();
+          expect(await input.evaluate(el => el.matches(":focus"))).toBe(true);
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await engine.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }
+}, 30000);

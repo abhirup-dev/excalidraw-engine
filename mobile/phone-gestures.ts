@@ -153,6 +153,20 @@ export function gestures(api: API, comment: (id?: string) => void) {
   editor.addEventListener(
     "dblclick",
     (e) => {
+      if (!isPhone.matches) {
+        // Let the OS recognize double clicks without delaying pans or selection.
+        if (!(e.target instanceof HTMLCanvasElement) || api.isDestroyed ||
+            e.button !== 0 || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey ||
+            window.agentComments?.visible) return;
+        const state = api.getAppState();
+        if (state.editingTextElement || (!state.viewModeEnabled && state.activeTool.type !== "hand")) return;
+        const id = hit(e);
+        if (!id) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        comment(id);
+        return;
+      }
       if (!available(e.target)) return;
       e.preventDefault();
       e.stopImmediatePropagation();

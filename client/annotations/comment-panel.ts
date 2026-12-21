@@ -619,7 +619,7 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
         blank.append(
           element("span", "", mobile
             ? "Tap a shape or drag across several to comment."
-            : "Choose New, then click a shape or drag across several to start a thread."),
+            : "Choose New to mark shapes, or close this panel and double-click a shape with the Hand tool."),
         );
       else
         blank.append(
@@ -732,7 +732,7 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
       search.value = "";
     }
     const replied = active && previous && active.messages.length > previous.messages.length;
-    refresh(targeted || !!replied || linked, changed);
+    refresh(targeted || !!replied || linked || (!phone() && opening && !!active), changed);
     if (phone() && (opening || changed || targeted || pickingChanged || snap !== snapBefore))
       actions.resized();
   }
