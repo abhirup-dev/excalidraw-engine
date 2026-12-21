@@ -1,4 +1,4 @@
-// Field-level merge for `set` (docs/PLATFORM-PROPOSAL.md section 2.3, decision D8).
+// Field-level merge for `set`.
 // The server applies transactions in arrival order and that order is final: a later set wins field by field, and
 // fields a set didn't name are never touched. When a set names a field that another client changed after the
 // clock the set was based on, the set still wins but its result lists that field under `overwrote`.

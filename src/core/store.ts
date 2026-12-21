@@ -1,4 +1,4 @@
-// The storage seam for the core (docs/PLATFORM-PROPOSAL.md section 2.4). The transaction engine (tx.ts) only
+// The storage seam for the core. The transaction engine (tx.ts) only
 // talks to the `Store` interface, so its logic is testable with any implementation; `SqliteStore` is the real one.
 import type { Database } from "bun:sqlite";
 import { type CanonicalElement, type DiagramBlock, GC_HORIZON_MS } from "../protocol/index.ts";

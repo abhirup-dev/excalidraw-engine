@@ -10,30 +10,26 @@ flowchart LR
     protocol["src/protocol<br/>element, op, block and v2 message types and checks"]
     core["src/core<br/>SQLite store, transactions, merge, blobs, ingest, export"]
   end
-  legacy["src/legacy<br/>offline file conversion"]
   board["src/board<br/>shorthand, layout, Mermaid, renderer"]
   sidecar["src/sidecar<br/>the engine: V2 HTTP and sockets, Live boards, lock"]
   client["client/<br/>Session, Outbox, ExcalidrawBinding"]
   core --> protocol
-  legacy --> core
-  legacy --> board
   board --> core
   sidecar --> core
   sidecar --> board
   client --> protocol
 ```
 
-- `src/core` and `src/protocol` import nothing from `src/board`, `src/sidecar`, `src/legacy`, the clients or any HTTP
+- `src/core` and `src/protocol` import nothing from `src/board`, `src/sidecar`, the clients or any HTTP
   code, directly or through another module. `test/import-boundary.test.ts` walks the imports and fails otherwise.
 - The sidecar routes board operations to `src/sidecar/agent-api.ts` and file operations to `src/sidecar/blob-routes.ts`.
-- The explicit offline file importer runs separately from board open.
 
 ## Persistence
 
 One SQLite database per store (`<store_dir>/boards.db`, WAL, `synchronous = FULL`) is the only place a board lives.
 Image bytes are content-addressed files under `<store_dir>/blobs/`. One engine process owns the store at a time
 through a SQLite ownership transaction on the sibling `<store_dir>.ownership.sqlite`. The
-`<store_dir>/.engine.lock` file identifies its process. Import and restore acquire the same guard.
+`<store_dir>/.engine.lock` file identifies its process. Restore acquires the same guard.
 Ordinary CLI calls use HTTP. Offline export opens the store read-only.
 
 | Table | Holds |

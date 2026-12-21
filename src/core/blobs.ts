@@ -1,4 +1,4 @@
-// Content-addressed image blobs (docs/PLATFORM-PROPOSAL.md sections 2.2 and 2.4).
+// Content-addressed image blobs.
 // Bytes live at <dir>/<first 2 hex>/<sha256>; the `blobs` table holds one row per hash and the `files` table maps a
 // board's fileId to a hash. A files row is the reference: a blob nobody refers to is removed by gc().
 

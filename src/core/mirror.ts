@@ -1,4 +1,4 @@
-// The optional export mirror (docs/PLATFORM-PROPOSAL.md section 2.4): after commits, each changed board is written
+// The optional export mirror: after commits, each changed board is written
 // one way to <dir>/<board>.excalidraw for QuickLook, git or ExcalidrawZ's file list. It never reads the folder.
 // Writes are debounced per board and atomic (export.ts writeExport); failures are logged, never thrown at the
 // committer.

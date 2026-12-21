@@ -1,4 +1,4 @@
-// Ingest (docs/PLATFORM-PROPOSAL.md section 2.2): turns changes to the raw model (agent shorthand such as `label`,
+// Ingest: turns changes to the raw model (agent shorthand such as `label`,
 // `start`/`end`, missing sizes, or complete editor elements) into transaction ops on complete canonical elements.
 //
 // Only what changed is prepared, plus its dependents: the bound text of a changed container (re-laid out), the

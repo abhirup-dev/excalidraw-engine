@@ -1,5 +1,4 @@
-// The client's durable queue of unacknowledged transactions (docs/PLATFORM-PROPOSAL.md "Offline outbox",
-// docs/PROTOCOL-v2.md "Client session"). The session reads and writes it synchronously; a pluggable storage keeps a
+// The client's durable queue of unacknowledged transactions (docs/PROTOCOL-v2.md "Client session"). The session reads and writes it synchronously; a pluggable storage keeps a
 // copy (memory here; client/outbox-file.ts and client/outbox-idb.ts for disk and browsers) so queued edits survive a
 // reload or a crash. The queue remembers the epoch its edits were made against: after an epoch change they are not
 // replayed but saved as a recovery record for the user.

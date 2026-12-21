@@ -1,4 +1,4 @@
-// The core transaction engine (docs/PLATFORM-PROPOSAL.md sections 2.2-2.3): a list of ops is applied to one
+// The core transaction engine: a list of ops is applied to one
 // board atomically, gets the next revision, and leaves a tx row behind (audit trail and resend dedupe).
 // Pure logic: all state goes through the injected `Store`; time and randomness are injectable.
 import { type CanonicalElement, clockOf, type DiagramBlock, elementProblems, isBoardId } from "../protocol/index.ts";

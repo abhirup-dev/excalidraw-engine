@@ -1,4 +1,4 @@
-// Diagram blocks (docs/PLATFORM-PROPOSAL.md section 2.2): Mermaid source compiled into editable elements. The block
+// Diagram blocks: Mermaid source compiled into editable elements. The block
 // keeps the source, its position and the ids of the elements it generated (each prefixed `<block id>:`).
 
 import { z } from "zod";

@@ -2,7 +2,7 @@
 
 ## Development status
 
-Use `main` as the integration branch. Keep work local and run focused tests. Publishing, deploying, pushing and dispatching workflows require an explicit request. Historical run logs are not operating instructions.
+Use `main` as the integration branch. Keep work local and run focused tests. Publishing, deploying, pushing and dispatching workflows require an explicit request. Check `bun --version` against `.bun-version` before running commands. On a Mac with Agent Boards installed, the pinned executable is `~/.local/share/agent-boards/runtime/1.5.0/bun`.
 
 ## Greenfield V2 engine
 
@@ -14,7 +14,7 @@ Build only for V2. V1 is retired. The [V2 client contract](docs/PROTOCOL-v2.md#c
 - SQLite owns board state. Preserve user files, unsent edits, backups and database integrity. Breaking the protocol never authorizes deleting user data.
 - Favor Bun primitives, maintained libraries and upstream Excalidraw APIs. Keep client adapters thin. Ask the orchestrator about unclear boundaries before adding a workaround. Pass these rules to every delegate.
 
-V2-only routing and registry cleanup landed (`eng-2xt.18.1`, `4812473`). Mac and Omarchy passed CI and browser conformance. Command-local shorthand drafts and immediate queue retirement landed in `8006aef` (`eng-2xt.18.8`). Keep reads independent of live queues. Only reconnect undo history survives disconnect, for 15 minutes. Check Beads and the checked-out code for completion and deployment status. Older proposals, runbooks and logs are historical. Use [HTTP](docs/HTTP-v2.md) and [wire protocol](docs/PROTOCOL-v2.md) for the current contracts.
+V2-only routing and registry cleanup landed (`eng-2xt.18.1`, `4812473`). Mac and Omarchy passed CI and browser conformance. Command-local shorthand drafts and immediate queue retirement landed in `8006aef` (`eng-2xt.18.8`). Keep reads independent of live queues. Only reconnect undo history survives disconnect, for 15 minutes. Check Beads and the checked-out code for completion and deployment status. Use [HTTP](docs/HTTP-v2.md) and [wire protocol](docs/PROTOCOL-v2.md) for the current contracts.
 
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 

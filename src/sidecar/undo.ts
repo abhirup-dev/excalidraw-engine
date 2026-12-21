@@ -1,4 +1,4 @@
-// Per-client server undo (docs/PROTOCOL-v2.md "Server undo", docs/PLATFORM-PROPOSAL.md section 2.3). Herdr keeps no
+// Per-client server undo (docs/PROTOCOL-v2.md "Server undo"). Herdr keeps no
 // local history, so for v2 clients with the `server-undo` cap the engine keeps an undo and a redo stack per board and
 // client id, in memory, while the board stays loaded.
 //

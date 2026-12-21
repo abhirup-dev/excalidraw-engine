@@ -1,4 +1,4 @@
-// Sync protocol v2 (docs/PROTOCOL-v2.md, docs/PLATFORM-PROPOSAL.md section 2.3): message types, limits, error codes
+// Sync protocol v2 (docs/PROTOCOL-v2.md): message types, limits, error codes
 // and validators for both directions. The engine validates client messages in socket-schema.ts; clients validate
 // what the engine sends (`serverMessageProblems`).
 import { authorSchema, messageSchema, threadSchema } from "./comments.ts";

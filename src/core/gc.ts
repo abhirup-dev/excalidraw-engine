@@ -1,4 +1,4 @@
-// Garbage collection and the resume horizon (docs/PLATFORM-PROPOSAL.md sections 2.2-2.4).
+// Garbage collection and the resume horizon.
 // Tombstones stay for the board's horizon (default 30 days, D9) so a returning client can learn about deletes.
 // After that they are removed, and the board's gcRev records the newest removed delete: a client resuming from an
 // older revision can't be told about it and gets a full snapshot instead.

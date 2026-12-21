@@ -1,5 +1,5 @@
 import { fractionalIndex, byIndex, strictlyOrdered } from "../src/protocol/order.ts";
-// excalidraw-binding (docs/PLATFORM-PROPOSAL.md section 3.1, B2-07): binds an Excalidraw editor, through its public
+// excalidraw-binding: binds an Excalidraw editor, through its public
 // imperative API only, to a client session. Local editor changes become ops (one transaction per capture); an
 // element being drawn, dragged, resized or text-edited is deferred until the gesture ends, and remote changes to it
 // are held until then too. Remote changes are applied outside undo (captureUpdate NEVER), with the client's own

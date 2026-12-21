@@ -1,4 +1,4 @@
-// The canonical board model shared by the engine and every client (docs/PLATFORM-PROPOSAL.md section 2.2).
+// The canonical board model shared by the engine and every client.
 // Shared schemas validate wire data in Bun and in the browser.
 //
 // A canonical element is a complete upstream Excalidraw element (pinned to @excalidraw/element 0.18.0-4ce8305),

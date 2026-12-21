@@ -1,4 +1,4 @@
-// The board store's SQLite schema (docs/PLATFORM-PROPOSAL.md section 2.4) and its numbered migrations.
+// The board store's SQLite schema and its numbered migrations.
 // PRAGMA user_version holds the schema number. A database newer than this engine is refused, never touched.
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";

@@ -1,6 +1,6 @@
 # Sync protocol v2
 
-The engine's acknowledged, resumable sync protocol. Design and rationale: `docs/PLATFORM-PROPOSAL.md` section 2.3.
+The engine's acknowledged, resumable sync protocol.
 Types and validators: `src/protocol/v2.ts` (messages) and `src/protocol/ops.ts` (ops), both exported from
 `src/protocol/index.ts` for the engine and for clients. Tests: `test/protocol-v2.test.ts`.
 

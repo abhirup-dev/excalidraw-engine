@@ -1,4 +1,4 @@
-// Clock and tombstone rules (docs/PLATFORM-PROPOSAL.md section 2.2). Every change moves `version` up by at least
+// Clock and tombstone rules. Every change moves `version` up by at least
 // one and picks a new `versionNonce`; that is what upstream collaboration and our resume logic rely on.
 //
 // - Editor changes carry their own clock. It is kept only when the editor edited exactly what is stored (`base`

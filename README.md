@@ -33,8 +33,7 @@ How the pieces fit, with the V2 data flow: [docs/ARCHITECTURE.md](docs/ARCHITECT
 | `cli/board.ts`, `cli/excalidraw.ts` | Public v2 CLI and compatibility commands including board commands, `daemon`, `doctor`, `link`, `backup`, `restore`, `import` |
 | `skills/excalidraw-live` | Agent skill documenting the CLI |
 | `mobile/` | Web viewer (served by the engine at `/b/<board>`) and the Android (Capacitor) shell |
-| `experiments/` | Archived prototypes, excluded from tests |
-| `docs/` | Design and plan; [BEADS.md](docs/BEADS.md) for issue tracking across machines |
+| `docs/` | Architecture and protocol references, [BEADS.md](docs/BEADS.md) for issue tracking across machines |
 
 ## Quick start (Linux, verified on omarchy)
 

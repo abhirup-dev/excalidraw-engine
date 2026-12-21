@@ -1,4 +1,4 @@
-// Ops: the changes a transaction carries (docs/PLATFORM-PROPOSAL.md section 2.3, docs/PROTOCOL-v2.md). Shared by the
+// Ops: the changes a transaction carries (docs/PROTOCOL-v2.md). Shared by the
 // engine (src/core/tx.ts applies them) and clients (which build and validate them before sending).
 import { type DiagramBlock } from "./blocks.ts";
 import { type CanonicalElement, type Clock } from "./elements.ts";

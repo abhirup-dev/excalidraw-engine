@@ -1,4 +1,4 @@
-// A board in the canonical store as a .excalidraw file (docs/PLATFORM-PROPOSAL.md section 2.4, "Export mirror").
+// A board in the canonical store as a .excalidraw file.
 // One way only: `excalidraw export` and the export mirror write these; `importScene` (import-file.ts) is the way in.
 import type { Database } from "bun:sqlite";
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";

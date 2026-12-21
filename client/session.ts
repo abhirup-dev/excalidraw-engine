@@ -1,4 +1,4 @@
-// The shared v2 client session (docs/PLATFORM-PROPOSAL.md section 3.1, docs/PROTOCOL-v2.md): one board over one
+// The shared v2 client session (docs/PROTOCOL-v2.md): one board over one
 // socket. It owns hello, subscribe (with `since` when it has a revision), chunked snapshots, resume, gap detection,
 // reconnect with backoff, sending transactions and matching their acks, and the standard status object. Surfaces
 // (web viewer, Herdr, CLI) never write their own WebSocket code. Runs in browsers and Bun: the WebSocket constructor
