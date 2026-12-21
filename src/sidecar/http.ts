@@ -20,11 +20,13 @@ const PREFLIGHT_VARY = "Origin, Access-Control-Request-Method, Access-Control-Re
 
 /** A v2 session or a discussion socket bound to one board. */
 export type SocketData = { readonly tailscale?: string } & (
-  | { readonly v2: true; readonly discussion?: never }
-  | { readonly v2?: never; readonly discussion: string }
+  | { readonly v2: true; readonly scope?: string; readonly discussion?: never }
+  | { readonly v2?: never; readonly scope?: never; readonly discussion: string }
 );
 
 export interface FetchOptions {
+  /** Opt in one sandboxed HTML attachment to a single board for this process. */
+  readonly inline?: string | undefined;
   readonly identity?: ReturnType<typeof peerLookup>;
   /** Extra host names this engine answers to (Tailscale IP, MagicDNS name, short name), without port. */
   readonly shareOrigin?: () => string | undefined;
@@ -76,6 +78,7 @@ export function sidecarFetch(
   debug: (message: string) => void,
   opts: FetchOptions = {},
 ) {
+  const [scope, secret] = opts.inline?.split(":") ?? [];
   const identity = opts.identity ?? peerLookup();
   const extraOrigins = new Set(configuredOrigins.split(",").map((origin) => origin.trim()));
   const known = (host: string | undefined, port: number | undefined) => {
@@ -91,12 +94,18 @@ export function sidecarFetch(
     const { pathname, searchParams } = new URL(req.url);
     const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
     const write = WRITE_METHODS.has(req.method);
-    if ((upgrade || write) && !allowedOrigin(req, extraOrigins)) return reject("Origin is not allowed", 403);
+    // Sandboxed frames have opaque origins. Never whitelist "null" globally.
+    const inline = scope && isLocalBoardId(scope) && secret && secret.length >= 32 &&
+      searchParams.get("inline") === secret && boards.exists(scope) ? scope : undefined;
+    const inlineFile = !!inline && (FILE_DOWNLOAD.exec(pathname) ?? FILE_UPLOAD.exec(pathname))?.[1] === inline;
+    const inlineSocket = upgrade && pathname === "/v2" && inline;
+    if (searchParams.has("inline") && !inlineSocket && !inlineFile) return reject("Invalid inline access", 403);
+    if ((upgrade || write) && !inlineSocket && !inlineFile && !allowedOrigin(req, extraOrigins)) return reject("Origin is not allowed", 403);
     const tailscale = upgrade || write ? await identity(server.requestIP?.(req)?.address) : undefined;
     const peer = tailscale ? { tailscale } : {};
     if (upgrade) {
       const discussion = DISCUSSION_SOCKET.exec(pathname)?.[1];
-      if (pathname === "/v2" && server.upgrade(req, { data: { v2: true, ...peer } })) return;
+      if (pathname === "/v2" && server.upgrade(req, { data: { v2: true, ...(inlineSocket && { scope: inlineSocket }), ...peer } })) return;
       if (discussion && isLocalBoardId(discussion) && server.upgrade(req, { data: { discussion, ...peer } })) return;
       return reject("Not a websocket endpoint", 404);
     }
@@ -157,8 +166,8 @@ export function sidecarFetch(
     const localFiles =
       !bundled &&
       origin !== null &&
-      LOOPBACK_ORIGIN.test(origin) &&
-      LOOPBACK_HOSTS.some((name) => host === `${name}:${server.port}`) &&
+      (inlineFile || (LOOPBACK_ORIGIN.test(origin) &&
+        LOOPBACK_HOSTS.some((name) => host === `${name}:${server.port}`))) &&
       (download || upload);
     if (localFiles && preflight) {
       return new Response(null, {

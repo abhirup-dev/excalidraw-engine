@@ -162,6 +162,7 @@ export function startEngine(config = runtimeConfig()) {
     return names;
   };
   const fetch = sidecarFetch(boards, settings.allowedOrigins, log.debug, {
+    inline: process.env.AGENT_BOARDS_INLINE,
     hosts: extraHosts,
     shareOrigin: () => config.publicOrigin ?? (net && servers.has(net.ip) ? boardOrigin(boundPort, null, net) : undefined),
     viewerDir: config.viewerDir,
@@ -240,7 +241,7 @@ export function startEngine(config = runtimeConfig()) {
               ws.close(4010, "Could not open discussion");
             }
           } else {
-            v2.open(ws, tailscale);
+            v2.open(ws, tailscale, ws.data.scope);
           }
         },
         message: (ws, data) => {

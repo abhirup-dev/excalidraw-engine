@@ -64,6 +64,7 @@ class Session implements V2Sub {
   client: ClientInfo = { id: "", kind: "unknown" };
   actor: import("../protocol/ops.ts").Actor = { kind: "unknown" };
   caps: string[] = [];
+  scope?: string;
   hello = false;
   closed = false;
   /** Frames are handled one at a time, in arrival order (a tx right after its sub waits for the snapshot). */
@@ -254,13 +255,14 @@ export class V2Server {
     private readonly options: V2Options = {},
   ) {}
 
-  open(ws: V2Socket, tailscale?: string): void {
+  open(ws: V2Socket, tailscale?: string, scope?: string): void {
     const s: Session = new Session(
       ws,
       () => this.end(ws, s, "unauthorized", `No hello within ${AUTH_TIMEOUT_MS / 1000} s`),
       () => this.close(ws),
       this.options.pingIntervalMs,
     );
+    if (scope) s.scope = scope;
     if (tailscale) s.actor = { ...s.actor, tailscale };
     this.sessions.set(ws, s);
   }
@@ -294,6 +296,8 @@ export class V2Server {
     const parsed = parseClientMessage(data);
     if (!parsed.ok) return this.end(ws, s, parsed.code, parsed.message);
     const m = parsed.msg;
+    if (s.scope && (("board" in m && m.board !== s.scope) || (m.type === "sub" && m.create)))
+      return this.end(ws, s, "unauthorized", "Outside the embedded board");
     if (!s.hello && m.type !== "hello") return this.end(ws, s, "hello_required", "Send hello first");
     try {
       await this.handle(ws, s, m);

@@ -712,11 +712,13 @@ export function httpFiles(sessionUrl: string, board: string, fetchImpl: typeof f
   const url = new URL(sessionUrl);
   url.protocol = url.protocol === "wss:" ? "https:" : "http:";
   url.pathname = url.pathname.replace(/\/v2\/?$/, "");
+  const inline = url.searchParams.get("inline");
+  const access = inline ? "inline=" + encodeURIComponent(inline) : "";
   url.search = "";
   const base = `${url.href.replace(/\/$/, "")}/b/${encodeURIComponent(board)}/files`;
   return {
     async upload(file) {
-      const res = await fetchImpl(base, {
+      const res = await fetchImpl(access ? base + "?" + access : base, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dataURL: file.dataURL, fileId: file.id }),
@@ -724,7 +726,7 @@ export function httpFiles(sessionUrl: string, board: string, fetchImpl: typeof f
       if (!res.ok) throw new Error(`Upload of ${file.id} failed: ${res.status} ${await res.text()}`);
     },
     async download(fileId, info) {
-      const res = await fetchImpl(`${base}/${encodeURIComponent(fileId)}?v=${encodeURIComponent(info.hash)}`);
+      const res = await fetchImpl(`${base}/${encodeURIComponent(fileId)}?v=${encodeURIComponent(info.hash)}${access ? "&" + access : ""}`);
       if (!res.ok) return null;
       const bytes = new Uint8Array(await res.arrayBuffer());
       let binary = "";

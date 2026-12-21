@@ -13,6 +13,7 @@ export function editingBlocked({ rev, state }: SessionStatus) {
 export function browserSession(
   opts: Pick<SessionOptions, "url" | "board" | "caps" | "onMessage" | "onStatus" | "onRecovery" | "onAck" | "onDelta"> & {
     viewOnly?: boolean;
+    ephemeral?: boolean;
     kind: string;
     version: string;
     binding: ExcalidrawBinding;
@@ -25,7 +26,7 @@ export function browserSession(
 ) {
   const { url, board, binding, notice, kind, version, caps, onMessage, onStatus } = opts;
   const key = outboxKey(url, board);
-  const storage = new IndexedDbStorage();
+  const storage = opts.ephemeral || opts.viewOnly ? undefined : new IndexedDbStorage();
   let session: Session | undefined, box: Outbox | undefined;
   let stopRecovery: (() => void) | undefined;
   let stopped = false,
@@ -36,12 +37,12 @@ export function browserSession(
     binding.stop();
     session?.stop();
     stopRecovery?.();
-    if (box) void box.close().finally(() => storage.close());
+    if (box) void box.close().finally(() => storage?.close());
   }
   async function start() {
     // A display-only iframe never claims or replays an editor's drafts.
     let id = randomId();
-    if (!opts.viewOnly) {
+    if (storage) {
       id = localStorage.getItem("agentboards:install") ?? id;
       localStorage.setItem("agentboards:install", id);
       box = await storage.claim(key);
@@ -50,7 +51,7 @@ export function browserSession(
     const initial = await opts.loading;
     if (stopped) {
       await box?.close();
-      storage.close();
+      storage?.close();
       return;
     }
     const onRecovery = (record: Recovery) => {
@@ -64,6 +65,7 @@ export function browserSession(
       }
     };
     function recover() {
+      if (!storage) return;
       stopRecovery = watchAbandoned({ url, board, client, onWarning: notice, onRecovery });
     }
     session = new Session({
@@ -109,13 +111,14 @@ export function browserSession(
   void start().catch((error) => {
     if (!stopped) notice(String(error));
     stop();
-    if (!box) storage.close();
+    if (!box) storage?.close();
   });
   return {
     get status() {
       return session?.status ?? { state: "connecting" as const };
     },
     async recoveries(): Promise<Omit<Recovery, "location">[]> {
+      if (!storage) return [];
       const keys = new Set(Array.from({ length: MAX_SLOTS }, (_, i) => (i === 0 ? key : `${key}#${i + 1}`)));
       const reader = new IndexedDbStorage();
       try {

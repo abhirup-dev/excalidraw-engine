@@ -25,6 +25,7 @@ export function connectBoard({
   notice,
   discussion,
   viewOnly = false,
+  inline,
   loading,
   report,
   offsets,
@@ -38,13 +39,16 @@ export function connectBoard({
   notice: (message: string) => void;
   discussion?: { start(): void; stop(): void };
   viewOnly?: boolean;
+  inline?: string;
   loading: ReturnType<typeof loadSnapshot>;
   report: (status: SessionStatus) => void;
   offsets?: () => CameraInsets;
   restoreElements: typeof restore;
   version: string;
 }) {
-  const url = new URL("/v2", socketUrl).href;
+  const endpoint = new URL("/v2", socketUrl);
+  if (inline) endpoint.searchParams.set("inline", inline);
+  const url = endpoint.href;
   let stopped = false;
   const transport = httpFiles(url, board);
   let painted: Promise<void> | undefined;
@@ -97,6 +101,7 @@ export function connectBoard({
   const session = browserSession({
     url,
     board,
+    ephemeral: !!inline,
     kind: "web",
     version,
     onRecovery(record) {
