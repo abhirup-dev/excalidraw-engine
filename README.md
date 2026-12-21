@@ -38,9 +38,9 @@ How the pieces fit, with the V2 data flow: [docs/ARCHITECTURE.md](docs/ARCHITECT
 ## Versioned install
 
 With Bun 1.5.0 installed, download the archive, installer and checksums from the
-[v0.3.0 release](https://github.com/abhirup-dev/excalidraw-engine/releases/tag/v0.3.0).
-From that directory run `bash install-release.sh install --integrate v0.3.0` on macOS or Linux.
-The service and `board` use the same version. The separate `engine-v0.3.0.tgz` is for Bun package consumers.
+[v0.4.0 release](https://github.com/abhirup-dev/excalidraw-engine/releases/tag/v0.4.0).
+From that directory run `bash install-release.sh install --integrate v0.4.0` on macOS or Linux.
+The service and `board` use the same version. The separate `engine-v0.4.0.tgz` is for Bun package consumers.
 
 ## From source
 

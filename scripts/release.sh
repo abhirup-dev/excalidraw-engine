@@ -5,6 +5,11 @@ cd "$(dirname "$0")/.."
 tag=${1:?expected vX.Y.Z}
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 2
 [[ $(bun --version) == "$(cat .bun-version)" ]] || exit 1
+# Public builds must agree with the version Android reads from package.json.
+if [[ $tag != v0.0.0-* && $tag != "v$(bun -p 'require("./package.json").version')" ]]; then
+  echo "Release tag must match package.json" >&2
+  exit 2
+fi
 mkdir -p "${2:?output directory}"
 out=$(cd "$2" && pwd)
 stage=$(mktemp -d)
