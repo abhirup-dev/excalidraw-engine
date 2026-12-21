@@ -1,7 +1,7 @@
 // Run against a quiescent state copy. The work directory must be empty.
 import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { backup, restore } from "../src/backup.ts";
@@ -28,25 +28,17 @@ function inventory(store: string) {
 export async function verifyRestore(src: { boardsDir: string; storeDir: string; linksDb: string }, work: string) {
   mkdirSync(work, { recursive: true });
   assert.equal(readdirSync(work).length, 0, "Use an empty work directory");
-  const expected = existsSync(join(src.storeDir, "boards.db")) ? inventory(src.storeDir) : undefined;
+  const expected = inventory(src.storeDir);
   const archive = join(work, "backup.tar.gz");
   const root = join(work, "fresh");
   const dst = { storeDir: join(root, "store"), boardsDir: join(root, "boards"), linksDb: join(root, "links.sqlite") };
   backup(archive, src);
   // Restore validates bytes against each live and snapshot blob hash.
   mkdirSync(dst.storeDir, { recursive: true });
-  const restored = await restore(archive, dst);
+  await restore(archive, dst);
   const got = inventory(dst.storeDir);
   assert.ok(got.boards.length, "No boards verified");
-  if (expected) assert.deepEqual(got, expected);
-  else {
-    const rows = restored.imported?.boards ?? [];
-    assert.equal(rows.length, got.boards.length);
-    for (const row of rows) {
-      assert.ok(row.ok && !row.dropped?.length && !row.rejected, row.board);
-      assert.equal(got.boards.find((b) => b.id === row.board)?.elements, row.expected, row.board);
-    }
-  }
+  assert.deepEqual(got, expected);
   const engine = await spawnEngine(root, { env: { AGENT_BOARDS_BOARDS_DIR: dst.boardsDir } });
   try {
     for (const b of got.boards) {

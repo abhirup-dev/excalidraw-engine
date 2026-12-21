@@ -16,7 +16,7 @@ const engine = await spawnEngine(root, {
   env: { BENCH_TRACE: trace, AGENT_BOARDS_LISTEN: host === "127.0.0.1" ? host : "127.0.0.1,tailscale" },
 });
 try {
-  await seedBoard(engine.base, "large", "experiments/t3-embed/live/OSI-network-lab.excalidraw");
+  await seedBoard(engine.base, "large", "test/fixtures/large.excalidraw");
   const base = "http://" + host + ":" + engine.port;
   const executablePath = chromiumExecutable();
   const browser = await chromium.launch(executablePath ? { executablePath } : {});
@@ -207,7 +207,7 @@ try {
       assert.equal(failures.length, 0, JSON.stringify({ measurements, limits }));
     }
     if (process.argv.includes("--record"))
-      await Bun.write("docs/benchmark.json", JSON.stringify(result, null, 2) + "\n");
+      await Bun.write("artifacts/benchmark.json", JSON.stringify(result, null, 2) + "\n");
   } finally {
     await browser.close();
   }

@@ -75,7 +75,7 @@ function stats(values: number[]) {
   };
 }
 try {
-  await seedBoard(engine.origin, board, "experiments/t3-embed/live/OSI-network-lab.excalidraw");
+  await seedBoard(engine.origin, board, "test/fixtures/large.excalidraw");
   await registry.v2Subscribe(editor, board);
   const seed = await registry.v2Transact(editor, {
     type: "tx",

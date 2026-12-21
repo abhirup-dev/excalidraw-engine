@@ -1,3 +1,3 @@
 [test]
 preload = ["./test/preload.ts"]
-pathIgnorePatterns = ["experiments/**", "node_modules/**", "mobile/node_modules/**"]
+pathIgnorePatterns = ["node_modules/**", "mobile/node_modules/**"]
