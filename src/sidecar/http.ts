@@ -229,7 +229,7 @@ export function sidecarFetch(
     if (api?.[1] && api[2]) {
       // The engine bounds long polls at 60 seconds. Bun's shorter idle timeout drops quiet waits.
       if (req.method === "GET" && api[2] === "wait") server.timeout(req, 65);
-      const render = req.method === "POST" && api[2] === "screenshot";
+      const render = req.method === "POST" && (api[2] === "screenshot" || api[2] === "capture");
       const started = performance.now();
       try {
         const response = await agentApi(boards, req, api[1], api[2], tailscale);

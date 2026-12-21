@@ -4,6 +4,8 @@ import { acceptsGzip } from "./encoding.ts";
 import { restAuthor } from "../board/http.ts";
 import { blockId, editBlock, failure, readBody, screenshot } from "../board/domain.ts";
 import { applyPatch, type Patch, portableElements } from "../board/operations.ts";
+import { capture } from "../board/capture.ts";
+import { captureOptionsSchema } from "../board/capture-schema.ts";
 import { layoutWarnings } from "../board/layout-warnings.ts";
 import { readView } from "../board/shorthand.ts";
 import { type Board, type BoardElement, BoardError, searchElements } from "../board/store.ts";
@@ -275,8 +277,17 @@ export async function agentApi(boards: Registry, req: Request, id: string, actio
       chunks.push(value);
     }
     const text = Buffer.concat(chunks, size).toString("utf8");
-    if (action === "camera" || action === "screenshot") {
+    if (action === "camera" || action === "capture" || action === "screenshot") {
       try {
+        if (action === "capture") {
+          const options = parseRequest(captureOptionsSchema, JSON.parse(text));
+          // Read revision after the request body, before yielding to the renderer.
+          const current = boards.revision(id);
+          if (!current) throw new BoardError("Board not found", 404);
+          const board = boards.read(id);
+          const report = await capture(board.captureElements(), options, (e) => board.withImage(e));
+          return Response.json({ board: id, rev: current.rev, epoch: current.epoch, ...report });
+        }
         const o = readBody(text);
         if (action === "camera") return Response.json(await boards.camera(id, o));
         const board = boards.read(id);

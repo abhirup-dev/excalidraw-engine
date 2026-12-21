@@ -111,7 +111,7 @@ export BOARD=smoke
 board create
 board add '{"id":"hello","type":"rectangle","x":0,"y":0,"width":240,"height":100,"label":{"text":"hi"}}'
 board describe
-board screenshot --out /tmp/smoke.png
+board capture --out /tmp/smoke.png
 board link --board smoke
 ```
 

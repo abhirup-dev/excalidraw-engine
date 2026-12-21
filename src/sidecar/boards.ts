@@ -171,6 +171,10 @@ class BoardView {
     return elements;
   }
 
+  captureElements(): BoardElement[] {
+    return this.canon.liveElements(this.id);
+  }
+
   shorthandElements(): BoardElement[] {
     return layerOrder(projectShorthand(this.canonicalElements()));
   }

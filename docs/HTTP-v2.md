@@ -74,6 +74,25 @@ the old cursor and read a fresh export. Equal revision numbers can refer to
 different histories. Never retry stale destructive requests with `force`.
 Invalid requests return 400. Agent errors include `code` and `message`.
 
+## Check or render a scene
+
+`POST /v2/boards/guide/capture` with `{}` checks the entire live scene without a viewer.
+Choose at most one scope. Use `elementIds` (an array of IDs with bound labels included
+automatically), `groupId`, `frameId`, or a rectangular `region` in board coordinates.
+Add `format` to render the same revision. Images support light or dark themes and
+PNG supports scale 1–4.
+
+```json
+{"region":{"x":0,"y":0,"width":240,"height":120},"format":"png","scale":2}
+```
+
+The result includes `board`, `epoch`, `rev`, element `count`, `bounds` and `findings`.
+Each finding gives a code, element ID and detail. Checks cover missing image data
+and references, text and frame clipping, label fit and overlapping unrotated text.
+Intentional clipping can trigger a finding. Review the render for visual quality.
+When requested, `image.data` contains base64 PNG or SVG markup. Renderer warnings
+are independent of geometry findings. Empty scopes omit the image.
+
 ## Start or reply to a comment
 
 Use `POST comment` with `{"target":"box","text":"Check spacing","ifEpoch":"E"}`

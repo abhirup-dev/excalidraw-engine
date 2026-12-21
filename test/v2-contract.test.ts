@@ -11,6 +11,25 @@ test("V2 contracts match the v0.2.0 baseline", async () => {
     ...baseline,
     cli: {
       ...baseline.cli,
+      capture: {
+        usage: "board capture [options]",
+        flags: [
+          "--board <ID>",
+          "--format <TYPE>",
+          "--frame-id <ID>",
+          "--full",
+          "--group <ID>",
+          "--ids <IDS>",
+          "--json",
+          "--out <FILE>",
+          "--region <X,Y,W,H>",
+          "--scale <N>",
+          "--strict",
+          "--target <URL>",
+          "--theme <THEME>",
+          "-h, --help",
+        ],
+      },
       "export-store": { usage: "board export-store [options] <ID> [FILE]", flags: ["--json", "-h, --help"] },
       "restore-backup": { usage: "board restore-backup [options] <FILE>", flags: ["--json", "-h, --help"] },
 

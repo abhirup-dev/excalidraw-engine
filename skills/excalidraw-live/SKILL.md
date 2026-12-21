@@ -19,7 +19,7 @@ For a new task, choose a unique ID, set BOARD in the shell and run `board create
 2. Use the epoch from describe in place of E. Preview against that epoch and revision. For example, on an empty board run `board add '{"id":"api","type":"rectangle","x":40,"y":60,"width":180,"height":80,"label":{"text":"API"}}' --if-epoch E --if-rev 0 --dry-run`. Inspect the derived label and overlap warnings. Dry runs leave the revision unchanged.
 3. Repeat without `--dry-run` to commit. For retries, specify the same unique `--tx-id` for the same edit. Record the returned revision. Use incremental commands such as `board update api '{"x":240}' --if-epoch E --if-rev 1`. Substitute the latest revision in every example. JSON can also come from a file or stdin with `-`.
 4. On a stale revision, read `board changes --epoch E --since 1` and `board describe`. Preserve edits by others, recalculate the patch and preview at the new revision. Use `board wait --epoch E --since 2 --timeout 30000` for further edits or comments. Timeout is in milliseconds. If the epoch changed or history expired, read a fresh export.
-5. Inspect `board screenshot --format png --out review.png` (or `--format svg`) for clipping and overlap. It renders headlessly with no connected viewer. Correct issues and check again. Use `board camera '{"action":"fit"}'` only when a viewer is connected. Report unsynced changes explicitly.
+5. Inspect `board capture --out review.png` (or `--out review.svg`) for clipping and overlap. It renders headlessly with no connected viewer. Correct issues and check again. Use `board camera '{"action":"fit"}'` only when a viewer is connected. Report unsynced changes explicitly.
 
 ## Open and share
 
@@ -40,6 +40,19 @@ Save a checkpoint with `board snapshot before` ahead of large changes. Restore w
 
 Use `board block put flow 'flowchart LR; A-->B'` (or `-` for stdin) for editable Mermaid, including `flowchart`, `sequence`, `state`, `gantt`, `sankey`, `pie`, `xychart`, and `mindmap`. See [structured formats](references/visual-formats-structured.md) for stdin diagram and chart examples. Use `board block list` to discover diagrams and `board block source flow` for their source. Use `board link --share` to obtain the engine’s advertised address. With no engine, use `board mermaid flow.mmd --out flow.excalidraw` and `board render flow.excalidraw --out flow.png`.
 
+## Check the drawing
+
+Run `board capture` after edits. Compare the returned epoch and revision to the edit receipt. Use `--full` for all findings or `--strict` to fail on findings or an empty scope. Inspect the image too. Geometry checks can miss poor contrast, rotated text collisions and visual clutter. Font substitutions appear separately in image warnings.
+
+Use one scope at a time. A region shows neighboring content in canvas coordinates. An ID selection isolates elements and bound labels. Omit the scope for the whole board.
+
+```sh
+board capture --ids title,card --out card.png
+board capture --group legend --out legend.svg
+board capture --frame-id checkout --out checkout.png
+board capture --region 100,80,800,600 --out detail.png
+```
+
 ## Annotate screenshots
 
 Choose the board first, for example `export BOARD=review`. Preserve the screenshot aspect ratio. Scale screenshot pixel coordinates by displayed width divided by original width. Overlay positions are relative to the image, so omit the image origin. Preview, then repeat without `--dry-run` using the same epoch and revision.
@@ -50,4 +63,4 @@ board annotate capture.png '{"id":"shot","x":100,"y":80,"width":800,"height":600
 
 Overlays accept the same shorthand as `board add`. Use `"text":"Check this"` on a rectangle or `"label":{"text":"Check this"}`. Bind an arrow with `"startElementId":"note","endElementId":"ring"` or `"start":{"id":"note"},"end":{"id":"ring"}`. Include both target shapes before the arrow in the same array.
 
-Image and overlays commit together. Use `board camera '{"action":"focus","x":100,"y":80,"width":800,"height":600}'` to frame the review for connected viewers. Check a dark crop with `board screenshot --region 100,80,800,600 --theme dark --scale 2 --out review.png`. Use `board export --json` for a portable scene including image data. When using `board upload` separately, refresh the revision before placing the image.
+Image and overlays commit together. Use `board camera '{"action":"focus","x":100,"y":80,"width":800,"height":600}'` to frame the review for connected viewers. Check a dark crop with `board capture --region 100,80,800,600 --theme dark --scale 2 --out review.png`. Use `board export --json` for a portable scene including image data. When using `board upload` separately, refresh the revision before placing the image.

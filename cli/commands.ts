@@ -8,6 +8,7 @@ import {
   boardStatusSchema,
   boardElementsSchema,
 } from "../src/board/response-schema.ts";
+import { captureOptionsSchema, captureSchema } from "../src/board/capture-schema.ts";
 import { parseScreenshotRegion, SCREENSHOT_MAX_SCALE } from "../src/board/render-schema.ts";
 import { diagramBlockSchema } from "../src/protocol/blocks.ts";
 import { boardOrigin, tailnet } from "../src/sidecar/tailnet.ts";
@@ -25,6 +26,14 @@ import { threadSchema } from "../src/protocol/comments.ts";
 import { graphSummary } from "./graph.ts";
 
 type Data = Record<string, unknown>;
+async function writeImage(path: string, image: z.infer<typeof imageSchema>) {
+  const bytes = image.format === "svg" ? image.data : Buffer.from(image.data, "base64");
+  try {
+    await Bun.write(path, bytes);
+  } catch {
+    throw new Error(`Cannot write ${path}. Choose a writable --out path.`);
+  }
+}
 function number(value: string | undefined, key: string) {
   const parsed = nonnegativeIntegerText.safeParse(value);
   check(parsed.success, "Expected --" + key + " and a nonnegative integer");
@@ -70,9 +79,21 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
     b.ifRev === undefined || (typeof b.ifEpoch === "string" && b.ifEpoch.length > 0),
     "Supply --if-epoch E with --if-rev N, or ifEpoch with ifRev in a transaction",
   );
-  if (cmd === "screenshot") {
-    b.format = o.format ?? "png";
-    check(["png", "svg"].includes(String(b.format)), "Use --format png or svg");
+  if (cmd === "screenshot" || cmd === "capture") {
+    if (cmd === "capture") {
+      if (o.ids !== undefined) b.elementIds = o.ids.split(",").map((id) => id.trim());
+      if (o.group !== undefined) b.groupId = o.group;
+      if (o["frame-id"] !== undefined) b.frameId = o["frame-id"];
+      check(!o.format || o.out, "Supply --out FILE with --format");
+      if (o.out) {
+        check(o.out !== "-", "Supply --out FILE.png or FILE.svg");
+        const ext = /\.(png|svg)$/i.exec(o.out)?.[1]?.toLowerCase();
+        check(!ext || !o.format || ext === o.format, "Match --format to the --out filename");
+        b.format = o.format ?? ext;
+        check(b.format, "Use --out FILE.png or FILE.svg, or supply --format png or svg");
+      }
+    } else b.format = o.format ?? "png";
+    check(!b.format || ["png", "svg"].includes(String(b.format)), "Use --format png or svg");
     if (o.theme !== undefined) {
       check(o.theme === "light" || o.theme === "dark", "Use --theme light or dark");
       b.theme = o.theme;
@@ -90,6 +111,11 @@ async function payload(cmd: string, pos: string[], o: Record<string, string>) {
       );
       b.scale = scale;
     }
+  }
+  if (cmd === "capture") {
+    const parsed = captureOptionsSchema.safeParse(b);
+    if (!parsed.success) throw new Usage(parsed.error.issues[0]?.message ?? "Invalid capture options");
+    return parsed.data;
   }
   if (commands[cmd]!.flags.includes("tx-id")) {
     b.id = o["tx-id"] ?? b.id ?? crypto.randomUUID();
@@ -282,13 +308,14 @@ export async function runBoard(args: string[]) {
       new Error(
         "Invalid engine response for " +
           cmd +
-          (method === "GET" ? "." : ". Outcome unknown. Inspect the board before retrying."),
+          (method === "GET" || cmd === "capture" ? "." : ". Outcome unknown. Inspect the board before retrying."),
       );
     const response = z.looseObject({}).safeParse(raw);
     if (!response.success) throw invalid();
     const data = response.data;
     if (!res.ok) {
-      if (res.status === 404) hint = "board list --target " + host;
+      if (res.status === 404)
+        hint = cmd === "capture" && data.error ? "board describe" + scope : "board list --target " + host;
       if (res.status === 409)
         hint =
           cmd === "block" && data.code === "conflict" && pos[1]
@@ -371,10 +398,42 @@ export async function runBoard(args: string[]) {
         .safeParse(data).success
     )
       throw invalid();
-    if (cmd === "screenshot" && (!imageSchema.safeParse(data).success || data.format !== body?.format)) throw invalid();
-    if (cmd === "screenshot" && o.out) {
-      const bytes = data.format === "svg" ? String(data.data) : Buffer.from(String(data.data), "base64");
-      await Bun.write(o.out, bytes);
+    if (cmd === "capture") {
+      const parsed = captureSchema.safeParse(data);
+      if (!parsed.success || parsed.data.board !== board) throw invalid();
+      const { count, bounds, findings, image, rev, epoch } = parsed.data;
+      if ((count && o.out && !image) || (image && (!count || !o.out || image.format !== body?.format))) throw invalid();
+      if (image && o.out) await writeImage(o.out, image);
+      const shown = o.full ? findings : findings.slice(0, 8);
+      const filter = ["ids", "frame-id", "group", "region"]
+        .map((k) => (o[k] ? " --" + k + " " + Bun.$.escape(o[k]!) : ""))
+        .join("");
+      print({
+        board,
+        rev,
+        epoch,
+        count,
+        bounds,
+        status: !count ? "empty" : findings.length ? "review" : "clear",
+        ...(image ? { file: o.out, width: image.width, height: image.height, warnings: image.warnings ?? [] } : {}),
+        totalFindings: findings.length,
+        findings: shown,
+        ...(!count
+          ? { help: ["No elements in scope. No file written.", "board describe" + scope] }
+          : shown.length < findings.length
+            ? { help: ["board capture" + scope + filter + " --full"] }
+            : {}),
+      });
+      return (!count && o.out) || (o.strict && (!count || findings.length)) ? 1 : 0;
+    }
+    if (cmd === "screenshot") {
+      const result = imageSchema.safeParse(data);
+      if (!result.success || data.format !== body?.format) throw invalid();
+      if (!o.out) {
+        print(data);
+        return 0;
+      }
+      await writeImage(o.out, result.data);
       const warnings = Array.isArray(data.warnings) && data.warnings.length ? { warnings: data.warnings } : {};
       print({ file: o.out, width: data.width, height: data.height, ...warnings });
       return 0;

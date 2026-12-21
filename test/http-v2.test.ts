@@ -240,10 +240,10 @@ test("compressed snapshot validates epoch and revision and resumes through an in
 test("public HTTP guide examples execute on a fresh board and reject stale history", async () => {
   const guide = await Bun.file("docs/HTTP-v2.md").text();
   const examples = [...guide.matchAll(/```json\n([^\n]+)\n```/g)].map((m) => JSON.parse(m[1]!));
-  expect(examples).toHaveLength(2);
+  expect(examples).toHaveLength(3);
   expect(await call("guide", {})).toMatchObject({ status: 201 });
   const { epoch } = await call("guide/describe");
-  for (const example of examples) expect(example.ifEpoch).toBe("E");
+  for (const example of examples.slice(0, 2)) expect(example.ifEpoch).toBe("E");
   const add = { ...examples[0], ifEpoch: epoch };
   expect(await call("guide/add", { ...add, dryRun: true })).toMatchObject({ rev: 0, dryRun: true, touched: ["card"] });
   expect(await call("guide/add", add)).toMatchObject({ rev: 1, touched: ["card"] });
@@ -251,6 +251,9 @@ test("public HTTP guide examples execute on a fresh board and reject stale histo
   expect(await call("guide/tx", { ...examples[1], ifEpoch: "old" })).toMatchObject({ status: 409 });
   expect(await call("guide/tx", { ...examples[1], ifEpoch: epoch })).toMatchObject({ rev: 2, touched: ["card"] });
   expect(await call("guide/get?id=card")).toMatchObject({ element: { x: 90 } });
+  expect(await call("guide/capture", examples[2])).toMatchObject({
+    rev: 2, count: 1, findings: [], image: { format: "png", width: 480, height: 240 },
+  });
 });
 
 test("an empty clear has a durable receipt but its preview leaves no receipt", async () => {

@@ -106,6 +106,10 @@ export const commands: Record<string, Spec> = {
     args: "JSON",
     example: `'{"action":"fit"}'`,
   }),
+  capture: spec("Check a live scene and optionally save its PNG or SVG without a viewer", {
+    flags: "out format theme region scale ids frame-id group full strict",
+    example: "--region 0,0,800,600 --out review.png",
+  }),
   screenshot: spec("Render without a viewer", {
     flags: "format out theme region scale",
     example: "--format png --theme dark --region 0,0,400,300 --scale 2 --out view.png",
@@ -143,6 +147,9 @@ const options: Record<string, [syntax: string, description: string]> = {
   at: ["--at <X,Y>", "Place or move a Mermaid block at x,y"],
   "expect-source": ["--expect-source <SOURCE>", "Update only if the block source matches text, a file, or - for stdin"],
   theme: ["--theme <THEME>", "Light or dark"],
+  ids: ["--ids <IDS>", "Isolate comma-separated element IDs and their bound labels"],
+  group: ["--group <ID>", "Isolate a group including nested members"],
+  strict: ["--strict", "Exit 1 for findings or an empty selection"],
   region: ["--region <X,Y,W,H>", "Crop to canvas coordinates x,y,w,h"],
   scale: ["--scale <N>", "Output scale"],
   padding: ["--padding <N>", "Padding in pixels"],
@@ -277,6 +284,8 @@ export function help(cmd: string) {
       !unscoped.has(cmd) && "Select a board with --board ID or BOARD.",
       spec.args.includes("JSON") && "JSON accepts inline data, a file or - for stdin.",
       cmd === "wait" && "--timeout defaults to 30000 milliseconds.",
+      cmd === "capture" &&
+        "Check the whole board or choose one of --ids, --group, --frame-id, --region. Add --out FILE.png or FILE.svg for an image. --full lists every finding.",
       cmd === "screenshot" && "--format defaults to png, --theme defaults to light, --scale defaults to 1.",
       cmd === "block" &&
         "block list/get/source read blocks; put/move/detach/remove write. SOURCE and --expect-source accept inline Mermaid, a file or - for stdin. block source prints raw Mermaid by default.",
