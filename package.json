@@ -28,6 +28,7 @@
     "./board-address": "./client/board-address.ts",
     "./web-board": "./client/web-board.ts",
     "./navigation": "./client/navigation.ts",
+    "./board-lock": "./client/board-lock.ts",
     "./fit": "./client/fit.ts",
     "./discussion": "./client/discussion.ts",
     "./native-bridge": "./client/native-bridge.ts",

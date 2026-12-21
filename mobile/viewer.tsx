@@ -5,6 +5,7 @@ import "./boot";
 import { BoardMenu, EditorControls } from "./EditorControls";
 import { Contents } from "./Contents";
 import React from "react";
+import { bindBoardLock } from "../client/board-lock";
 import { SyncStatus, viewerVersion } from "./SyncStatus";
 import type { SessionStatus } from "../client/session";
 import { Header, Launch } from "./Shell";
@@ -196,6 +197,10 @@ function launch(raw: string) {
     const systemTheme = useBoardTheme();
     const [theme, setTheme] = React.useState<"light" | "dark" | "system">("system");
     const [ready, setReady] = React.useState(false);
+    const [locked, setLocked] = React.useState(embedded);
+    React.useLayoutEffect(() => {
+      if (ready && !viewOnly) return bindBoardLock(api, locked, () => setLocked(true));
+    }, [ready, locked]);
     return (
       <React.Fragment>
         {embedded ? (
@@ -214,7 +219,7 @@ function launch(raw: string) {
         <div id="notice" hidden role="alert" />
         <div id="editor" inert>
           <Excalidraw
-            viewModeEnabled={viewOnly || undefined}
+            viewModeEnabled={locked}
             zenModeEnabled={viewOnly || undefined}
             onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
@@ -235,9 +240,12 @@ function launch(raw: string) {
           >
             {!viewOnly && <BoardMenu theme={theme} />}
           </Excalidraw>
+          {ready && locked && !viewOnly && (
+            <button className="unlock-board" type="button" onClick={() => setLocked(false)}>Unlock to edit</button>
+          )}
           {ready && !viewOnly && <EditorControls api={api} />}
         </div>
-        {ready && !viewOnly && <PhoneDock registerBack={registerBack} api={api} fit={fitAll} comment={comment} />}
+        {ready && !viewOnly && <PhoneDock locked={locked} registerBack={registerBack} api={api} fit={fitAll} comment={comment} />}
       </React.Fragment>
     );
   }

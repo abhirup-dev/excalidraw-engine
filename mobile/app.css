@@ -499,3 +499,19 @@ form.launch input[aria-invalid="true"] {
   white-space: nowrap;
 }
 .embed-bar :is(a, button):hover { text-decoration: underline; }
+
+#editor > .unlock-board {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  background: var(--ab-surface);
+  color: var(--ab-ink);
+  border: 1px solid var(--ab-line);
+  box-shadow: var(--ab-shadow);
+  border-radius: 8px;
+  font: var(--ab-body);
+  padding: 7px 12px;
+  cursor: pointer;
+}

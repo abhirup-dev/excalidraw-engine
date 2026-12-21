@@ -1,5 +1,6 @@
 import "./boot";
 import React from "react";
+import { bindBoardLock } from "../client/board-lock";
 import { createRoot } from "react-dom/client";
 import { connectBoard } from "../client/web-board";
 import { editingBlocked } from "../client/browser-session";
@@ -81,16 +82,11 @@ function InlineBoard() {
     button.disabled = false;
     button.textContent = locked ? "Unlock to edit" : "Lock";
     button.onclick = () => setLocked(value => !value);
-    api.setActiveTool({ type: locked ? "hand" : "selection", locked: false });
-    return () => { button.onclick = null; };
-  }, [api, locked]);
-  // Excalidraw's padlock and Q normally pin the active tool. In an embed
-  // both are requests to return to the same pan-only mode as the header.
-  React.useLayoutEffect(() => {
-    if (!api || locked) return;
-    return api.onStateChange(["activeTool"], () => {
-      if (api.getAppState().activeTool.locked) setLocked(true);
-    });
+    const off = bindBoardLock(api, locked, () => setLocked(true));
+    return () => {
+      off?.();
+      button.onclick = null;
+    };
   }, [api, locked]);
   return <Excalidraw
     onExcalidrawAPI={setApi}

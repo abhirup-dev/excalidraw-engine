@@ -51,11 +51,13 @@ function selection(api: API) {
   return Object.keys(s.selectedElementIds).filter((id) => s.selectedElementIds[id]);
 }
 export function PhoneDock({
+  locked,
   registerBack,
   api,
   fit,
   comment,
 }: {
+  locked: boolean;
   registerBack: (handler: () => boolean) => () => void;
   api: API;
   fit: () => void;
@@ -97,7 +99,7 @@ export function PhoneDock({
     };
     window.addEventListener("agent-comments-visibility", visibility);
     function adapt() {
-      if (!api.isDestroyed) api.setActiveTool({ type: isPhone.matches ? "hand" : "selection" });
+      if (!api.isDestroyed && !api.getAppState().viewModeEnabled) api.setActiveTool({ type: isPhone.matches ? "hand" : "selection" });
       setPanel(null);
       setClassic(false);
     }
@@ -215,7 +217,7 @@ export function PhoneDock({
       );
     setPanel(null);
   }
-  if (sheet) return null;
+  if (sheet || locked) return null;
   return (
     <div className="phone-ui">
       <button
