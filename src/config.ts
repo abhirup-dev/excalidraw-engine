@@ -68,6 +68,7 @@ export const settings = {
   renderTimeoutMs: Number(runtime.AGENT_BOARDS_RENDER_TIMEOUT_MS),
   renderMaxDim: Number(runtime.AGENT_BOARDS_RENDER_MAX_DIM),
   allowedOrigins: runtime.AGENT_BOARDS_ALLOWED_ORIGINS ?? "",
+  inline: runtime.AGENT_BOARDS_INLINE,
   serviceRoot: runtime.AGENT_BOARDS_SERVICE_ROOT,
 };
 export const serviceEnvironment = () =>

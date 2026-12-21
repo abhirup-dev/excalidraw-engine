@@ -162,7 +162,7 @@ export function startEngine(config = runtimeConfig()) {
     return names;
   };
   const fetch = sidecarFetch(boards, settings.allowedOrigins, log.debug, {
-    inline: process.env.AGENT_BOARDS_INLINE,
+    inline: settings.inline,
     hosts: extraHosts,
     shareOrigin: () => config.publicOrigin ?? (net && servers.has(net.ip) ? boardOrigin(boundPort, null, net) : undefined),
     viewerDir: config.viewerDir,
