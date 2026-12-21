@@ -1036,12 +1036,16 @@ test("Hand double-click targets a comment in the browser and native Mac inspecto
       const page = await browser.newPage();
       page.setDefaultTimeout(4000);
       try {
-        if (native) await page.addInitScript(() => { Object.assign(window, {
-          boardNativeToolbar: true,
-          webkit: { messageHandlers: { boardComments: { postMessage(state: any) {
-            if (state.visible) (window as any).inspector = state;
-          } } } },
-        }); });
+        if (native) await page.addInitScript(() => {
+          // Simulate an embedded view that delivers pointer events without dblclick.
+          window.addEventListener("dblclick", e => e.stopImmediatePropagation(), true);
+          Object.assign(window, {
+            boardNativeToolbar: true,
+            webkit: { messageHandlers: { boardComments: { postMessage(state: any) {
+              if (state.visible) (window as any).inspector = state;
+            } } } },
+          });
+        });
         await page.goto(url);
         await page.locator("#status[data-live=true]").waitFor({ state: "attached" });
         const { x, y } = await page.evaluate(() => {
@@ -1050,6 +1054,10 @@ test("Hand double-click targets a comment in the browser and native Mac inspecto
           const s = api.getAppState();
           return { x: s.offsetLeft + (120 + s.scrollX) * s.zoom.value, y: s.offsetTop + (80 + s.scrollY) * s.zoom.value };
         });
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 30, y, { steps: 5 });
+        await page.mouse.up();
         await page.mouse.dblclick(100, 200);
         expect(await page.evaluate(() => !!window.agentComments?.visible)).toBe(false);
         await page.mouse.dblclick(x, y);

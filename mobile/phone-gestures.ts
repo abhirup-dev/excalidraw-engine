@@ -33,6 +33,16 @@ export function gestures(api: API, comment: (id?: string) => void) {
     const state = api.getAppState();
     return !state.editingTextElement && ["selection", "hand"].includes(state.activeTool.type);
   }
+  // WebKit can omit dblclick while the hand tool captures the pointer.
+  // Observe taps without intercepting a single press or delaying a pan.
+  let down: PointerEvent | undefined;
+  let last: PointerEvent | undefined;
+  function navigating(e: MouseEvent) {
+    if (isPhone.matches || !(e.target instanceof HTMLCanvasElement) || api.isDestroyed ||
+        e.button !== 0 || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return false;
+    const state = api.getAppState();
+    return !state.editingTextElement && (state.viewModeEnabled || state.activeTool.type === "hand");
+  }
   function distance(a: MouseEvent, b: MouseEvent) {
     return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
   }
@@ -52,8 +62,14 @@ export function gestures(api: API, comment: (id?: string) => void) {
     (e) => {
       if (!e.isTrusted) return; // A press handed back to Excalidraw.
       if (!e.isPrimary) {
+        last = down = undefined;
         cancelPending();
         handOff();
+        return;
+      }
+      if (!isPhone.matches) {
+        down = navigating(e) && !window.agentComments?.visible ? e : undefined;
+        if (!down) last = undefined;
         return;
       }
       const first = pending;
@@ -92,6 +108,7 @@ export function gestures(api: API, comment: (id?: string) => void) {
   editor.addEventListener(
     "pointermove",
     (e) => {
+      if (down && distance(down, e) > tapSlop) down = last = undefined;
       if (press?.event.pointerId === e.pointerId && distance(press.event, e) > tapSlop) handOff();
     },
     options,
@@ -100,6 +117,7 @@ export function gestures(api: API, comment: (id?: string) => void) {
   editor.addEventListener(
     "pointercancel",
     (e) => {
+      last = down = undefined;
       if (press?.event.pointerId === e.pointerId) press = undefined;
       cancelPending();
     },
@@ -109,6 +127,19 @@ export function gestures(api: API, comment: (id?: string) => void) {
   editor.addEventListener(
     "pointerup",
     (e) => {
+      if (down) {
+        const first = last;
+        const start = down;
+        last = down = undefined;
+        if (e.pointerId !== start.pointerId || !navigating(e) || window.agentComments?.visible ||
+            distance(start, e) > tapSlop || e.timeStamp - start.timeStamp > 420) return;
+        if (first && e.pointerType === first.pointerType && e.timeStamp - first.timeStamp <= 400 &&
+            distance(first, e) <= tapSlop) {
+          const id = hit(e);
+          if (id && id === hit(first)) comment(id);
+        } else last = e;
+        return;
+      }
       const start = press;
       if (start?.event.pointerId !== e.pointerId) return;
       press = undefined;
@@ -154,17 +185,12 @@ export function gestures(api: API, comment: (id?: string) => void) {
     "dblclick",
     (e) => {
       if (!isPhone.matches) {
-        // Let the OS recognize double clicks without delaying pans or selection.
-        if (!(e.target instanceof HTMLCanvasElement) || api.isDestroyed ||
-            e.button !== 0 || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey ||
-            window.agentComments?.visible) return;
-        const state = api.getAppState();
-        if (state.editingTextElement || (!state.viewModeEnabled && state.activeTool.type !== "hand")) return;
+        if (!navigating(e)) return;
         const id = hit(e);
         if (!id) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        comment(id);
+        if (!window.agentComments?.visible) comment(id);
         return;
       }
       if (!available(e.target)) return;
