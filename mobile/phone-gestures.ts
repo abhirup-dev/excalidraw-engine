@@ -3,7 +3,7 @@ import { targets, type Shape } from "../client/annotations/model";
 import { nativeToolbar } from "../client/native-bridge";
 
 // The native sidebar and inspector can shrink a desktop canvas to phone width.
-export const isPhone = matchMedia(nativeToolbar ? "not all" : "(max-width: 699px), (pointer: coarse) and (max-height: 500px) and (max-width: 960px)");
+export const isPhone = matchMedia(nativeToolbar ? "not all" : "(max-width: 699px), (hover: none) and (max-height: 500px) and (max-width: 960px)");
 // Delay selection until a tap can no longer become a comment gesture.
 // Hand off movement to Excalidraw using the original press coordinates.
 export function gestures(api: API, comment: (id?: string) => void) {

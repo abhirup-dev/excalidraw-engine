@@ -39,6 +39,7 @@ function subscribeTheme(change: () => void) {
   return () => themeQuery.removeEventListener("change", change);
 }
 const native = Capacitor.isNativePlatform();
+if (native) document.documentElement.classList.add("android-viewer");
 const readLink = (raw: string) => parseBoardPath(raw, native ? undefined : location.origin);
 const embedded = !native && location.pathname.startsWith("/embed/");
 const viewOnly = embedded && new URLSearchParams(location.search).get("mode") !== "edit";
@@ -212,8 +213,13 @@ function launch(raw: string) {
   function Board() {
     const systemTheme = useBoardTheme();
     const [theme, setTheme] = React.useState<"light" | "dark" | "system">("system");
+    const [waiting, setWaiting] = React.useState(native);
     const [ready, setReady] = React.useState(false);
     const [locked, setLocked] = React.useState(embedded);
+    // The first snapshot can fit before Android mounts the dock. Measure it once after commit.
+    React.useLayoutEffect(() => {
+      if (native && ready && !waiting) fit();
+    }, [ready, waiting]);
     React.useLayoutEffect(() => {
       if (ready && !viewOnly) return bindBoardLock(api, locked, () => setLocked(true));
     }, [ready, locked]);
@@ -233,13 +239,17 @@ function launch(raw: string) {
           )}
         </Header>}
         <div id="notice" hidden role="alert" />
-        <div id="editor" inert>
+        <div id="editor" inert data-waiting={waiting || undefined}>
+          {waiting && <div className="board-loading" role="status">Waiting for the board…</div>}
           <Excalidraw
             viewModeEnabled={locked}
             zenModeEnabled={viewOnly || undefined}
             onPointerUpdate={({ pointer }) => globals.agentBoardSync?.pointer?.(pointer)}
             onInitialize={(editor) => {
-              connect(editor, (s) => statusRef.current?.(s));
+              connect(editor, (s) => {
+                if (native) setWaiting(s.rev === null);
+                statusRef.current?.(s);
+              });
               if (!viewOnly) registerComments(
                 () => comment(),
                 () => {
@@ -261,7 +271,7 @@ function launch(raw: string) {
           )}
           {ready && !viewOnly && <EditorControls api={api} />}
         </div>
-        {ready && !viewOnly && <PhoneDock locked={locked} registerBack={registerBack} api={api} fit={fitAll} comment={comment} />}
+        {ready && !waiting && !viewOnly && <PhoneDock locked={locked} registerBack={registerBack} api={api} fit={fitAll} comment={comment} />}
       </React.Fragment>
     );
   }

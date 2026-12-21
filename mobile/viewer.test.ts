@@ -627,9 +627,12 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(await page.evaluate(() => !!(window as any).agentComments)).toBe(false);
     expect(opened).toEqual(["first", "second"]);
+    const headerHeight = () => page.locator("#app > header").evaluate(el => el.getBoundingClientRect().height);
+    expect(await headerHeight()).toBe(40);
     const portrait = page.viewportSize()!;
     await page.setViewportSize({ width: 844, height: 390 });
     await page.locator(".phone-dock").waitFor({ timeout: 2000 });
+    expect(await headerHeight()).toBe(40);
     const sync = (await page.locator("header .sync-trigger").boundingBox())!;
     expect(Math.min(sync.width, sync.height)).toBeGreaterThanOrEqual(48);
     await page.setViewportSize(portrait);
@@ -659,6 +662,16 @@ test("Capacitor cold start, warm board switch and invalid links use the same iso
     await page.locator("header strong").filter({hasText:/^first$/}).waitFor({timeout:4000});
     await page.locator("#status[data-live=true]").waitFor({ timeout: 4000 });
     expect(opened).toEqual(["first", "second", "first"]);
+    await page.context().setOffline(true);
+    await page.evaluate((url) => (window as any).appUrlOpen({ url }), links[1]);
+    await page.locator("#notice").filter({ hasText: "Board unavailable offline" }).waitFor({ timeout: 6500 });
+    expect(await page.locator("#editor").evaluate(el => el.hasAttribute("inert"))).toBe(true);
+    expect(await page.locator(".board-loading").isVisible()).toBe(true);
+    expect(await page.locator(".phone-dock").isVisible()).toBe(false);
+    await page.context().setOffline(false);
+    await page.locator("#status[data-live=true]").waitFor({ timeout: 6500 });
+    expect(await page.locator(".board-loading").count()).toBe(0);
+    await page.locator(".phone-dock").waitFor({ timeout: 2000 });
     expect(errors).toEqual([]);
   } finally {
     await page.close();

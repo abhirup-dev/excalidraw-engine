@@ -1,4 +1,4 @@
-@media (max-width: 699px), (pointer: coarse) and (max-height: 500px) and (max-width: 960px) {
+@media (max-width: 699px), (hover: none) and (max-height: 500px) and (max-width: 960px) {
   /* Height (56px) and position are set by text-focus.ts from the visual viewport. */
   .text-focus-bar {
     position: fixed;

@@ -79,7 +79,7 @@ export function createPanel(root: ShadowRoot, actions: Actions) {
   panel.append(handle, header, status, toolbar, list);
   root.append(style, panel);
   const events = new AbortController();
-  const mql = matchMedia("(max-width: 699px), (pointer: coarse) and (max-height: 500px) and (max-width: 960px)");
+  const mql = matchMedia("(max-width: 699px), (hover: none) and (max-height: 500px) and (max-width: 960px)");
   const phone = () => mql.matches;
   // Bottom sheet detents (px of visible sheet height).
   let snap: Snap = "half";

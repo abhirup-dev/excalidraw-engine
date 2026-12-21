@@ -568,3 +568,37 @@ form.launch .recents button:first-child {
 }
 .recents span { overflow-wrap: anywhere; }
 form.launch .recents button:active { background: var(--ab-tonal); }
+
+/* Preserve editor measurements while the Android WebView waits for its first scene. */
+#editor[data-waiting] > :not(.board-loading) {
+  visibility: hidden;
+}
+.board-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: var(--ab-body);
+  color: var(--ab-muted);
+}
+
+/* Keep the same single row on Android tablets, where the full toolbar fits. */
+@media (min-width: 700px) {
+  .android-viewer #app > header {
+    height: 40px;
+    min-height: 40px;
+    padding-block: 0;
+    background: var(--ab-bg);
+  }
+  .android-viewer #app > header .title {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .android-viewer #app > header strong { font: 600 14px/18px system-ui, sans-serif; }
+  .android-viewer #app > header > button {
+    background: transparent;
+    color: var(--ab-ink);
+    padding-inline: 8px;
+  }
+}
