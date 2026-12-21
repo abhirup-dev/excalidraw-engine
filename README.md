@@ -43,7 +43,6 @@ Tailscale is optional: without it the engine serves only `localhost`.
 
 ```sh
 git clone https://github.com/abhirup-dev/excalidraw-engine.git && cd excalidraw-engine
-git switch abhirup/integrate-simplification
 bun install                           # also installs mobile/ (postinstall)
 bun run check                         # tsc + all tests (the viewer and e2e tests build their own bundle)
 (cd mobile && bun run build)          # the web viewer the engine serves at /b/<board>
@@ -209,10 +208,9 @@ strict restart mode (`test/e2e/smoke.test.ts`).
 
 ## Continuous integration
 
-The active workflows in `.github/workflows/` are `ci.yml` (lint, engine and viewer types, tests), `phase2.yml` (chaos and browser conformance) and `release.yml` (dry runs and tag publication). See [release and rollback](ci/README.md).
+GitHub Actions runs only on manual dispatch. The available checks are lint and tests, board conformance, and a packaging smoke test. [Workflow details](ci/README.md).
 
-Run `bun run test:chaos` for 1,000 seeded two-client scenarios, or `bun run test:chaos 20` for the push CI sample.
+Run `bun run test:chaos` for 1,000 seeded two-client scenarios, or `bun run test:chaos 20` for a quick sample.
 Each scenario uses a separate board. One client queues edits offline while the other writes. The test checks both
 copies, kills the disposable daemon with SIGKILL every 20 boards and verifies every acknowledged create from a
-fresh connection. A final backup and restore exercises epoch recovery. The full CI job runs nightly once this
-workflow is on the default branch.
+fresh connection. A final backup and restore exercises epoch recovery.

@@ -1,18 +1,12 @@
-# CI
+# Local checks and manual workflows
 
-The GitHub Actions workflow is `.github/workflows/ci.yml` (lint + `bun run check` on every push, weekly clean-clone job).
-`bun run ci` runs the same gate locally.
+Run focused tests locally while developing. All three GitHub Actions workflows are manual and read-only. Pushes, tags and pull requests trigger no jobs.
 
-Note: omarchy's `gh` token has no `workflow` scope, so changes to `.github/workflows/` must be pushed from a machine whose token has it (the owner's Mac), or after `gh auth refresh -s workflow` on omarchy.
+- `ci.yml` runs a frozen install, lint and `bun run check` in a clean checkout.
+- `phase2.yml` runs browser conformance and 20 chaos scenarios. Use `bun run test:chaos 1000` locally for the longer run.
+- `release.yml` checks packaging, install and rollback with a fixed dry-run version. It cannot publish releases.
 
-The sole conformance workflow is `.github/workflows/phase2.yml`. Its browser job runs `bun run test:conformance`. It builds the viewer from the checkout and starts
-two separate headless Chromium processes, an isolated daemon with the shared fixture, and both the v2 board CLI and legacy canvas CLI.
-Failures include the timed-out step and editor state. Use `CONFORMANCE_HOST` to repeat against a tailnet hostname
-on a machine with Tailscale. The chaos job runs 20 scenarios per push and 1,000 nightly.
-
-## Release and rollback
-
-The release workflow packages a pinned Bun engine and built web viewer. Changes to the workflow or release scripts on the integration branch exercise the dry-run tag without publishing. Only a pushed version tag such as `v1.2.3` publishes a GitHub Release. Manual runs also skip publication.
+## Installing an existing release and rolling back
 
 Download the matching archive, SHA256SUMS and installer from the private release into the same directory. Verify the checksums with `shasum -a 256 -c SHA256SUMS`. With the pinned Bun on PATH, run `bash install-release.sh install v1.2.3`. The installer stages dependencies in a separate directory, switches the current symlink atomically and restarts the service. The CLI is under `~/.local/share/agent-boards/current/cli/board.ts`.
 

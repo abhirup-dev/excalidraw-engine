@@ -52,7 +52,7 @@ if [ -z "$repo" ]; then
 fi
 cd "$repo"
 [ -f .beads/config.yaml ] && [ -f .beads/metadata.json ] ||
-  die "$PWD has no tracked .beads/ (config.yaml, metadata.json). Check out a branch that has it, e.g. git switch abhirup/base-platform"
+  die "$PWD has no tracked .beads/ (config.yaml, metadata.json). Check out a branch that has it, e.g. git switch main"
 chmod 700 .beads # bd warns on 0755
 
 # 2. the git remote must carry the Dolt data ref

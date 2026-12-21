@@ -1,23 +1,14 @@
-name: Release Agent Boards
-on:
-  push:
-    tags: ['v[0-9]*']
-    branches: [abhirup/base-platform, abhirup/integrate-simplification]
-    paths: [".github/workflows/release.yml", "scripts/release*.sh", "scripts/install-release.sh", "package.json", "bun.lock", "mobile/package.json", "mobile/bun.lock", "src/excalidrawz/**", "src/protocol/**", "client/session.ts"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Version to package without publishing
-        required: true
-        default: v0.0.0-dry-run
+name: Packaging smoke test
+on: workflow_dispatch
 permissions:
-  contents: write
+  contents: read
+
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.0.0-dry-run' }}
+      TAG: v0.0.0-dry-run
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -27,7 +18,3 @@ jobs:
       - run: scripts/release.sh "$TAG" "$RUNNER_TEMP/dist"
       - name: Verify install and rollback away from the checkout
         run: scripts/release-smoke.sh "$TAG" "$RUNNER_TEMP/dist"
-      - if: github.event_name == 'push' && github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" --verify-tag --generate-notes "$RUNNER_TEMP/dist"/*

@@ -16,8 +16,7 @@ For day-to-day commands run `bd prime`.
 `sync.remote` is HTTPS (commit e371b86) so any machine with GitHub HTTPS credentials can clone it. A machine
 may keep its own SSH Dolt remote pointing at the same repo; that is fine.
 
-`.beads/` is tracked on `abhirup/base-platform` and its branches, not on `main` yet. Check out one of those
-branches before setting up.
+Use the tracked Beads configuration on `main`.
 
 Git worktrees of a checkout share that checkout's database (`bd where` inside a worktree prints the main
 checkout's `.beads`), so you set up once per clone, not per worktree.
@@ -33,7 +32,7 @@ Prerequisites:
 ```sh
 git clone https://github.com/abhirup-dev/excalidraw-engine.git
 cd excalidraw-engine
-git switch abhirup/base-platform
+git switch main
 scripts/beads-setup.sh            # add --hooks to also run git config core.hooksPath .beads/hooks
 ```
 
